@@ -834,14 +834,16 @@ def gmail_correspondents_sql(accounts_relation: str = '@gmail_sync_state') -> st
     """One aggregation for the engine cache and the read-only benchmark.
 
     CASE keeps the order: the planner would otherwise read the stored payload
-    of every message in the mailbox before asking who sent it.
+    of every message in the mailbox before asking who sent it. The accounts are
+    read once, as an array: asked again for every message, they kept the whole
+    scan on one worker (production, 2026-12-26: 21 s cached, 4 s as an array).
     """
     return f"""SELECT lower(COALESCE(NULLIF(substring(rcpt FROM '<([^>]+)>'), ''), rcpt)) AS addr,
                      count(*) AS n_sent_to,max(m.internal_date) AS last_sent_at
         FROM @gmail_messages m CROSS JOIN LATERAL unnest(m.to_addresses) rcpt
         WHERE CASE WHEN m.from_address ILIKE '%%' || m.account || '%%'
-                     OR EXISTS (SELECT 1 FROM {accounts_relation} s
-                                WHERE s.account <> '' AND m.from_address ILIKE '%%' || s.account || '%%')
+                     OR m.from_address ILIKE ANY (ARRAY(SELECT '%%' || s.account || '%%'
+                                                        FROM {accounts_relation} s WHERE s.account <> ''))
                    THEN NOT {_gmail_zach_was_away('m')} ELSE false END
         GROUP BY 1"""
 

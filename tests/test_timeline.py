@@ -41,6 +41,7 @@ from personal_data_warehouse.timeline import (
     _simple_adapter,
     adapter_definition_signature,
     adapter_by_name,
+    gmail_correspondents_sql,
     timeline_context_branch_sql,
     timeline_upsert_sql,
 )
@@ -3688,6 +3689,40 @@ def test_an_away_message_is_not_taking_part_in_a_thread(warehouse):
         "away-after": "noise", "away-before": "noise", "third-notice": "noise",
         "answered": "direct", "away-only": "cc",
     }
+
+
+def test_the_people_zach_writes_to_are_counted_in_one_pass_over_his_accounts(warehouse):
+    """Mail from any synced account counts, whichever mailbox holds the copy. The
+    account list is read once: a lookup per message keeps the scan on one worker."""
+    _ensure_all_source_tables(warehouse)
+    for account in ("z@x.test", "other@y.test", ""):
+        warehouse._command("INSERT INTO @gmail_sync_state (account) VALUES (%s)", (account,))
+    away = '{"headers": [{"name": "Auto-Submitted", "value": "auto-replied"}]}'
+    earlier = _NOW - timedelta(hours=1)
+    for message_id, account, sender, to, at, payload in (
+        ("own", "z@x.test", "Zach <Z@X.test>", ["Robin <Robin@example.test>", "casey@example.test"], earlier, "{}"),
+        ("other-account", "z@x.test", "other@y.test", ["robin@example.test"], _NOW, "{}"),
+        # A mailbox that has mail but no sync state yet still counts as his.
+        ("unlisted", "new@w.test", "new@w.test", ["taylor@example.test"], _NOW, "{}"),
+        ("away", "z@x.test", "z@x.test", ["casey@example.test"], _NOW, away),
+        ("inbound", "z@x.test", "robin@example.test", ["z@x.test"], _NOW, "{}"),
+        ("nobody", "z@x.test", "z@x.test", [], _NOW, "{}"),
+    ):
+        warehouse._command(
+            "INSERT INTO @gmail_messages (account, message_id, from_address, to_addresses, internal_date, payload_json) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (account, message_id, sender, to, at, payload),
+        )
+    sql = gmail_correspondents_sql() % {}
+    assert sorted(warehouse._query(sql)) == [
+        ("casey@example.test", 1, earlier), ("robin@example.test", 2, _NOW), ("taylor@example.test", 1, _NOW),
+    ]
+    plan = "\n".join(row[0] for row in warehouse._query("EXPLAIN " + sql))
+    assert "InitPlan" in plan and "SubPlan" not in plan, plan
+    warehouse._command("DELETE FROM @gmail_sync_state")
+    assert sorted(row[0] for row in warehouse._query(sql)) == [
+        "casey@example.test", "robin@example.test", "taylor@example.test",
+    ]
 
 
 def test_a_hosting_traffic_notice_is_noise_and_a_person_or_a_shutdown_is_not(warehouse):
