@@ -207,8 +207,13 @@ func TestScreenTimelapsePurgeProposalReviewApproval(t *testing.T) {
 	if int64FromAny(preview["descriptions"]) != 3 || int64FromAny(preview["same_content_frames"]) != 1 {
 		t.Fatalf("preview counts = %#v", preview)
 	}
-	raw, _ := json.Marshal(request)
-	if bytes.Contains(raw, []byte("4111")) {
+	// The first half of the number the frame showed (LEAKED_TEXT in the Python
+	// test). It holds a space, so no id, hash or timestamp can contain it.
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("4111 1111")) {
 		t.Fatalf("the request must carry no text the frame showed: %s", raw)
 	}
 
