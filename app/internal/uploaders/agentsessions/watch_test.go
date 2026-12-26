@@ -132,35 +132,67 @@ func TestRunnerWatchQuietWhenIdle(t *testing.T) {
 	}
 }
 
+// The bubble's clock moves only while every goroutine sleeps, so the line always
+// lands inside the window and the window always ends on time.
 func TestRunWatchShipsLinesAppendedDuringTheWindowThenExits(t *testing.T) {
 	t.Parallel()
-	env, root := cliEnv(t)
-	app := testfixtures.NewFakeApp(t)
-	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
-	transcript := filepath.Join(root, "claude", "project-a", "11111111-2222-3333-4444-555555555555.jsonl")
-	go func() {
-		for len(app.Calls()) == 0 {
-			time.Sleep(10 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		const window = time.Second
+		root := t.TempDir()
+		transcript := filepath.Join(root, "watched.jsonl")
+		// Files get real mtimes, so stamp each write with the bubble's clock.
+		if err := errors.Join(os.WriteFile(transcript, []byte("{\"n\":1}\n{\"n\":2}\n"), 0o644), os.Chtimes(transcript, time.Now(), time.Now())); err != nil {
+			t.Fatal(err)
 		}
-		f, _ := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o644)
-		f.WriteString("{\"type\":\"user\",\"n\":3}\n")
-		f.Close()
-	}()
-	args := append([]string{"--watch", "1s", "--interval", "20ms"}, stateArgs(root)...)
-	started := time.Now()
-	code, out, errOut := runCLI(t, args, env, cfg)
-	if code != 0 {
-		t.Fatalf("code=%d stderr=%q out=%q", code, errOut, out)
-	}
-	if elapsed := time.Since(started); elapsed < 900*time.Millisecond || elapsed > 5*time.Second {
-		t.Fatalf("the watch window must run for --watch, ran %s", elapsed)
-	}
-	if calls := app.Calls(); len(calls) != 2 {
-		t.Fatalf("want the initial batch and the appended line, got %d uploads", len(calls))
-	}
-	if !strings.Contains(out, "Agent sessions watch complete:") || !strings.Contains(out, "lines=3") {
-		t.Fatalf("watch summary missing: %q", out)
-	}
+		state, err := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.Close()
+		uploads := &fakeUploads{}
+		runner := newRunner(t, root, uploads, state)
+		runner.Now = nil // the bubble's clock, as in production
+
+		started := time.Now()
+		var out, errOut bytes.Buffer
+		var code int
+		var ran time.Duration
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			code = runWatch(runner, window, 20*time.Millisecond, 20*time.Millisecond, 10*time.Minute, &out, &errOut)
+			ran = time.Since(started)
+		}()
+		// Also on failure: the bubble's clock stops once the test function returns.
+		defer func() { <-exited }()
+
+		time.Sleep(window / 2)
+		synctest.Wait()
+		if len(uploads.batches) != 1 {
+			t.Fatalf("the first pass sent %d batches, want 1", len(uploads.batches))
+		}
+		f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := f.WriteString("{\"n\":3}\n")
+		if err := errors.Join(writeErr, f.Close(), os.Chtimes(transcript, time.Now(), time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		<-exited
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%q out=%q", code, errOut.String(), out.String())
+		}
+		if ran < window-20*time.Millisecond || ran > window {
+			t.Fatalf("the watch window must run for %s, ran %s", window, ran)
+		}
+		if len(uploads.batches) != 2 {
+			t.Fatalf("want the initial batch and the appended line, got %d uploads", len(uploads.batches))
+		}
+		if !strings.Contains(out.String(), "Agent sessions watch complete:") || !strings.Contains(out.String(), "lines=3") {
+			t.Fatalf("watch summary missing: %q", out.String())
+		}
+	})
 }
 
 func TestRunWatchFailsLoudlyWhenTheAppRefuses(t *testing.T) {
@@ -486,29 +518,22 @@ func TestRunWatchResetsToBaseIntervalAfterBackoffOnActivity(t *testing.T) {
 func TestRunWatchBacksOffWithNoFilesAndIgnoresFutureMtimes(t *testing.T) {
 	t.Parallel()
 	// 1) Zero files: backs off immediately from pass 1.
-	env, root := cliEnv(t)
-	if err := os.Remove(filepath.Join(root, "claude", "project-a", "11111111-2222-3333-4444-555555555555.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	app := testfixtures.NewFakeApp(t)
-	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
-	args := append([]string{"--watch", "450ms", "--interval", "20ms", "--max-interval", "200ms"}, stateArgs(root)...)
-	code, out, errOut := runCLI(t, args, env, cfg)
-	if code != 0 {
-		t.Fatalf("zero-file watch failed: code=%d stderr=%q", code, errOut)
-	}
-	if passes := parseWatchPasses(t, out); passes < 2 || passes > 4 {
-		t.Fatalf("zero-file host must back off from pass 1: %q", out)
-	}
+	root := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		// Passes at 0, 200 and 400 ms, and the last at the end of the window.
+		if passes, _ := watchPasses(t, newRunner(t, root, &fakeUploads{}, nil), 450*time.Millisecond, 20*time.Millisecond, 200*time.Millisecond); passes != 4 {
+			t.Fatalf("zero-file host must back off from pass 1: passes=%d, want 4", passes)
+		}
+	})
 
 	// 2) Future-dated mtime must not pin LatestModTime and defeat backoff.
-	futurePath := filepath.Join(root, "claude", "project-a", "future.jsonl")
+	futurePath := filepath.Join(root, "future.jsonl")
 	os.WriteFile(futurePath, []byte("{\"n\":1}\n"), 0o644)
 	farFuture := time.Now().Add(24 * time.Hour)
 	if err := os.Chtimes(futurePath, farFuture, farFuture); err != nil {
 		t.Fatal(err)
 	}
-	runner := newRunner(t, filepath.Join(root, "claude"), &fakeUploads{}, nil)
+	runner := newRunner(t, root, &fakeUploads{}, nil)
 	s, err := runner.Sync()
 	if err != nil {
 		t.Fatal(err)
@@ -516,6 +541,22 @@ func TestRunWatchBacksOffWithNoFilesAndIgnoresFutureMtimes(t *testing.T) {
 	if !s.LatestModTime.IsZero() {
 		t.Fatalf("far-future mtime must be ignored for LatestModTime, got %s", s.LatestModTime)
 	}
+}
+
+// watchPasses watches runner's files, which must all be uploaded already, for one
+// window in a synctest bubble, and returns how many passes it made. The clock
+// there stands still during a pass, so a busy machine makes as many as a quiet one.
+func watchPasses(t *testing.T, runner *Runner, window, interval, maxInterval time.Duration) (int, string) {
+	t.Helper()
+	runner.Now = nil // the bubble's clock, as in production
+	var out, errOut bytes.Buffer
+	if code := runWatch(runner, window, interval, maxInterval, 10*time.Minute, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d stderr=%q out=%q", code, errOut.String(), out.String())
+	}
+	if !strings.Contains(out.String(), "lines=0 ") {
+		t.Fatalf("expected 0 new lines on seeded watch, got %q", out.String())
+	}
+	return parseWatchPasses(t, out.String()), out.String()
 }
 
 func parseWatchPasses(t *testing.T, out string) int {
@@ -540,31 +581,29 @@ func parseWatchPasses(t *testing.T, out string) int {
 // must keep runWatch at the base interval across multiple idle passes.
 func TestRunWatchStaysAtBaseIntervalForRecentlyModifiedTranscript(t *testing.T) {
 	t.Parallel()
-	env, root := cliEnv(t)
-	app := testfixtures.NewFakeApp(t)
-	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
-	transcript := filepath.Join(root, "claude", "project-a", "11111111-2222-3333-4444-555555555555.jsonl")
-	recent := time.Now().Add(-10 * time.Second)
-	if err := os.Chtimes(transcript, recent, recent); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runCLI(t, stateArgs(root), env, cfg); code != 0 {
-		t.Fatalf("seed run failed: code=%d stderr=%q", code, errOut)
-	}
-
-	// Pass 1 uploads 0 lines; only the on-disk recent mtime keeps the watcher
-	// at 15ms instead of backing off to 250ms (which would yield <= 3 passes).
-	args := append([]string{"--watch", "300ms", "--interval", "15ms", "--max-interval", "250ms", "--idle-after", "10m"}, stateArgs(root)...)
-	code, out, errOut := runCLI(t, args, env, cfg)
-	if code != 0 {
-		t.Fatalf("code=%d stderr=%q out=%q", code, errOut, out)
-	}
-	if !strings.Contains(out, "lines=0 ") {
-		t.Fatalf("expected 0 new lines on seeded watch, got %q", out)
-	}
-	if passes := parseWatchPasses(t, out); passes < 8 {
-		t.Fatalf("recently modified transcript must stay at base interval: got passes=%d (want >=8, out=%q)", passes, out)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		transcript := filepath.Join(root, "watched.jsonl")
+		recent := time.Now().Add(-10 * time.Second)
+		if err := errors.Join(os.WriteFile(transcript, []byte("{\"n\":1}\n"), 0o644), os.Chtimes(transcript, recent, recent)); err != nil {
+			t.Fatal(err)
+		}
+		state, err := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.Close()
+		runner := newRunner(t, root, &fakeUploads{}, state)
+		if s, err := runner.Sync(); err != nil || s.LinesSelected != 1 {
+			t.Fatalf("seed = %+v, %v", s, err)
+		}
+		// Pass 1 uploads 0 lines; only the on-disk recent mtime keeps the watcher
+		// at 15ms instead of backing off to 250ms (which would yield <= 3 passes).
+		const window, interval = 300 * time.Millisecond, 15 * time.Millisecond
+		if passes, out := watchPasses(t, runner, window, interval, 250*time.Millisecond); passes != int(window/interval)+1 {
+			t.Fatalf("recently modified transcript must stay at base interval: got passes=%d (want %d, out=%q)", passes, window/interval+1, out)
+		}
+	})
 }
 
 // L1: a host with an OpenClaw SQLite store never backs off even when the store
@@ -572,68 +611,47 @@ func TestRunWatchStaysAtBaseIntervalForRecentlyModifiedTranscript(t *testing.T) 
 // store backs off from pass 1.
 func TestRunWatchNeverBacksOffWhenOpenClawStorePresent(t *testing.T) {
 	t.Parallel()
-	old := time.Now().Add(-20 * time.Minute)
-
 	t.Run("with_idle_store_stays_at_base_interval", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
-		db, dirs := newOpenClawStore(t, root)
-		if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
-			t.Fatal(err)
-		}
-		addEvent(t, db, "sess-1", 0, `{"type":"message","n":0}`)
-		if err := os.Chtimes(dirs.OpenClawStore, old, old); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(dirs.OpenClawStore+"-wal", old, old); err != nil {
-			t.Fatal(err)
-		}
-		claudeDir := filepath.Join(root, "claude", "project-a")
-		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		transcript := filepath.Join(claudeDir, "11111111-2222-3333-4444-555555555555.jsonl")
-		if err := os.WriteFile(transcript, []byte("{\"type\":\"user\",\"n\":1}\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(transcript, old, old); err != nil {
-			t.Fatal(err)
-		}
-
-		env := map[string]string{
-			"AGENT_SESSIONS_ACCOUNT":                "zach@example.com",
-			"AGENT_SESSIONS_DEVICE":                 "openclaw-test",
-			"AGENT_SESSIONS_CLAUDE_PROJECTS_DIR":    filepath.Join(root, "claude"),
-			"AGENT_SESSIONS_CODEX_SESSIONS_DIR":     filepath.Join(root, "none-codex"),
-			"AGENT_SESSIONS_OPENCLAW_SESSIONS_DIR":  dirs.OpenClawSessions,
-			"AGENT_SESSIONS_PI_SESSIONS_DIR":        filepath.Join(root, "none-pi"),
-			"AGENT_SESSIONS_MUSE_CODE_SESSIONS_DIR": filepath.Join(root, "none-muse-code"),
-			"AGENT_SESSIONS_ARGON_SESSIONS_DIR":     filepath.Join(root, "none-argon"),
-			"PDW_INGEST_PROJECT_DIR":                root,
-		}
-		app := testfixtures.NewFakeApp(t)
-		cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
-		if code, _, errOut := runCLI(t, stateArgs(root), env, cfg); code != 0 {
-			t.Fatalf("seed run failed: code=%d stderr=%q", code, errOut)
-		}
-
-		args := append([]string{"--watch", "300ms", "--interval", "15ms", "--max-interval", "250ms", "--idle-after", "10m"}, stateArgs(root)...)
-		code, out, errOut := runCLI(t, args, env, cfg)
-		if code != 0 {
-			t.Fatalf("code=%d stderr=%q out=%q", code, errOut, out)
-		}
-		if !strings.Contains(out, "lines=0 ") {
-			t.Fatalf("expected 0 new lines on seeded watch, got %q", out)
-		}
-		if passes := parseWatchPasses(t, out); passes < 8 {
-			t.Fatalf("host with idle OpenClaw store must stay at base interval: got passes=%d (want >=8, out=%q)", passes, out)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			old := time.Now().Add(-20 * time.Minute)
+			root := t.TempDir()
+			db, dirs := newOpenClawStore(t, root)
+			if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+				t.Fatal(err)
+			}
+			addEvent(t, db, "sess-1", 0, `{"type":"message","n":0}`)
+			dirs.ClaudeProjects = filepath.Join(root, "claude")
+			transcript := filepath.Join(dirs.ClaudeProjects, "watched.jsonl")
+			if err := errors.Join(os.MkdirAll(dirs.ClaudeProjects, 0o755), os.WriteFile(transcript, []byte("{\"n\":1}\n"), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{dirs.OpenClawStore, dirs.OpenClawStore + "-wal", transcript} {
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state, err := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.Close()
+			runner := storeRunner(t, dirs, &fakeUploads{}, state)
+			if s, err := runner.Sync(); err != nil || s.LinesSelected != 2 {
+				t.Fatalf("seed = %+v, %v", s, err)
+			}
+			const window, interval = 300 * time.Millisecond, 15 * time.Millisecond
+			if passes, out := watchPasses(t, runner, window, interval, 250*time.Millisecond); passes != int(window/interval)+1 {
+				t.Fatalf("host with idle OpenClaw store must stay at base interval: got passes=%d (want %d, out=%q)", passes, window/interval+1, out)
+			}
+		})
 	})
 
 	t.Run("without_store_backs_off", func(t *testing.T) {
 		t.Parallel()
 		env, root := cliEnv(t)
 		transcript := filepath.Join(root, "claude", "project-a", "11111111-2222-3333-4444-555555555555.jsonl")
+		old := time.Now().Add(-20 * time.Minute)
 		if err := os.Chtimes(transcript, old, old); err != nil {
 			t.Fatal(err)
 		}

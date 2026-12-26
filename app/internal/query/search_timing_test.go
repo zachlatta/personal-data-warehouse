@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
@@ -24,44 +25,46 @@ func searchContext(surface, client string) context.Context {
 }
 
 func TestEverySearchHandsItsTimingsToTheRecorderWithoutTheQueryText(t *testing.T) {
-	runner := &fakeSearchRunner{
-		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
-		argsResults: map[string]RawResult{
-			searchHybridLexicalSQL:  searchRefRows("gmail_email:a|m1"),
-			searchHybridSemanticSQL: semanticHits(),
-			searchHybridExactSQL:    searchRefRows(),
-			searchHybridFuseSQL:     searchHit(),
-		},
-		delays: map[string]time.Duration{searchHybridSemanticSQL: 20 * time.Millisecond},
-	}
-	recorder := &capturingRecorder{}
-	svc := NewService(runner, Options{
-		SearchEmbedder: &fakeEmbedder{model: "m", vector: []float64{1}},
-		TimingRecorder: recorder,
-	})
+	synctest.Test(t, func(t *testing.T) {
+		runner := &fakeSearchRunner{
+			fakeRunner: fakeRunner{results: hybridProbeResult(true)},
+			argsResults: map[string]RawResult{
+				searchHybridLexicalSQL:  searchRefRows("gmail_email:a|m1"),
+				searchHybridSemanticSQL: semanticHits(),
+				searchHybridExactSQL:    searchRefRows(),
+				searchHybridFuseSQL:     searchHit(),
+			},
+			delays: map[string]time.Duration{searchHybridSemanticSQL: 20 * time.Millisecond},
+		}
+		recorder := &capturingRecorder{}
+		svc := NewService(runner, Options{
+			SearchEmbedder: &fakeEmbedder{model: "m", vector: []float64{1}},
+			TimingRecorder: recorder,
+		})
 
-	resp := svc.Search(searchContext("mcp", "claude"), SearchRequest{
-		Query: "offer letter", Priorities: []string{"self"},
+		resp := svc.Search(searchContext("mcp", "claude"), SearchRequest{
+			Query: "offer letter", Priorities: []string{"self"},
+		})
+		if resp.Error != "" {
+			t.Fatalf("error: %s", resp.Error)
+		}
+		if len(recorder.timings) != 1 {
+			t.Fatalf("recorded %d timings, want 1", len(recorder.timings))
+		}
+		got := recorder.timings[0]
+		if got.Surface != "mcp" || got.Client != "claude" || got.Mode != SearchModeHybrid || got.Status != "ok" {
+			t.Fatalf("timing identity = %+v", got)
+		}
+		if !got.HasPriorities || got.HasSources || got.Rows != resp.TotalRows || !got.Hybrid {
+			t.Fatalf("timing scope = %+v", got)
+		}
+		if got.SlowestLeg != "semantic" || got.Semantic < 20*time.Millisecond || got.Duration < got.Semantic {
+			t.Fatalf("timing legs = %+v", got)
+		}
+		if got.OccurredAt.IsZero() {
+			t.Fatal("timing has no occurred_at")
+		}
 	})
-	if resp.Error != "" {
-		t.Fatalf("error: %s", resp.Error)
-	}
-	if len(recorder.timings) != 1 {
-		t.Fatalf("recorded %d timings, want 1", len(recorder.timings))
-	}
-	got := recorder.timings[0]
-	if got.Surface != "mcp" || got.Client != "claude" || got.Mode != SearchModeHybrid || got.Status != "ok" {
-		t.Fatalf("timing identity = %+v", got)
-	}
-	if !got.HasPriorities || got.HasSources || got.Rows != resp.TotalRows || !got.Hybrid {
-		t.Fatalf("timing scope = %+v", got)
-	}
-	if got.SlowestLeg != "semantic" || got.Semantic < 20*time.Millisecond || got.Duration < got.Semantic {
-		t.Fatalf("timing legs = %+v", got)
-	}
-	if got.OccurredAt.IsZero() {
-		t.Fatal("timing has no occurred_at")
-	}
 }
 
 func TestAFailedSearchIsRecordedAsAnErrorWithItsDuration(t *testing.T) {
