@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -155,51 +156,70 @@ func TestProxyPreservesResultsAndDoesNotForwardPDWCredentials(t *testing.T) {
 	}
 }
 
+// handlerTransport answers requests from a handler in memory. A request's context
+// reaches the handler, and ends the wait for its answer, as on a connection.
+type handlerTransport struct{ handler http.Handler }
+
+func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answered := make(chan *http.Response, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, r)
+		answered <- rec.Result()
+	}()
+	select {
+	case response := <-answered:
+		return response, nil
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+}
+
+// The bubble's clock moves only while every goroutine waits, so connecting takes
+// nothing from the budget however busy the machine is.
 func TestAnUpstreamCallPastTheBudgetSaysSo(t *testing.T) {
-	previous := upstreamCallBudget
-	upstreamCallBudget = 200 * time.Millisecond
-	defer func() { upstreamCallBudget = previous }()
-	// Release the handler as soon as Invoke gives up so Close needn't wait.
-	gaveUp := make(chan struct{})
-	upstream := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "1"}, nil)
-	upstream.AddTool(&mcp.Tool{Name: "query", Description: "Slow", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		select {
-		case <-ctx.Done():
-		case <-gaveUp:
-		case <-time.After(5 * time.Second): // still fail promptly if the budget disappears
+	synctest.Test(t, func(t *testing.T) {
+		// Past the late answer and every request's own timer, so none outlives the bubble.
+		t.Cleanup(func() { time.Sleep(2 * time.Minute) })
+		previous := upstreamCallBudget
+		upstreamCallBudget = 200 * time.Millisecond
+		defer func() { upstreamCallBudget = previous }()
+		upstream := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "1"}, nil)
+		upstream.AddTool(&mcp.Tool{Name: "query", Description: "Slow", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "late"}}}, nil
+		})
+		handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return upstream }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		store := newMemoryStore()
+		service := New(store, "https://pdw.example", &http.Client{Transport: handlerTransport{handler}})
+		ctx := context.Background()
+		if err := store.Update(ctx, "warehouse", func(c *record) error {
+			c.Name, c.URL, c.Enabled, c.AllClients = "warehouse", "https://upstream.example", true, true
+			c.Token.AccessToken, c.Token.TokenType = "secret", "Bearer"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "late"}}}, nil
+		if err := service.Refresh(ctx, "warehouse"); err != nil {
+			t.Fatal(err)
+		}
+		ts, err := service.Tools(ctx)
+		if err != nil || len(ts) != 1 {
+			t.Fatalf("tools: %d %v", len(ts), err)
+		}
+		_, _, err = ts[0].Invoke(ctx, json.RawMessage(`{}`))
+		if err == nil {
+			t.Fatal("a call past the budget succeeded")
+		}
+		for _, want := range []string{"warehouse", "did not answer within 200ms", "not retried", "narrow"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %q does not say %q", err, want)
+			}
+		}
 	})
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return upstream }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
-	remote := httptest.NewTLSServer(handler)
-	defer remote.Close()
-	store := newMemoryStore()
-	service := New(store, "https://pdw.example", remote.Client())
-	ctx := context.Background()
-	if err := store.Update(ctx, "warehouse", func(c *record) error {
-		c.Name, c.URL, c.Enabled, c.AllClients = "warehouse", remote.URL, true, true
-		c.Token.AccessToken, c.Token.TokenType = "secret", "Bearer"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Refresh(ctx, "warehouse"); err != nil {
-		t.Fatal(err)
-	}
-	ts, err := service.Tools(ctx)
-	if err != nil || len(ts) != 1 {
-		t.Fatalf("tools: %d %v", len(ts), err)
-	}
-	_, _, err = ts[0].Invoke(ctx, json.RawMessage(`{}`))
-	close(gaveUp)
-	if err == nil {
-		t.Fatal("a call past the budget succeeded")
-	}
-	for _, want := range []string{"warehouse", "did not answer within 200ms", "not retried", "narrow"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error %q does not say %q", err, want)
-		}
-	}
 }
 
 func TestAccessIsCheckedAtDiscoveryAndInvocation(t *testing.T) {

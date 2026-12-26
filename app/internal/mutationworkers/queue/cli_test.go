@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
@@ -231,59 +232,57 @@ func TestNotificationLoopStopsOnCancelAndSurfacesListenerFailures(t *testing.T) 
 }
 
 func TestResidentWorkerClaimsAsMacResidentAndReconnectsAfterAFailure(t *testing.T) {
-	store := &fakeStore{claimable: []Mutation{{ID: "m1", Provider: "apple_notes"}}}
-	executor := &fakeExecutor{results: []Result{{Status: StatusSucceeded}}}
-	opens := 0
-	ctx, cancel := context.WithCancel(context.Background())
-	var listeners []*fakeListener
-	deps := Deps{
-		OpenStore: func(context.Context, string) (Store, error) {
-			opens++
-			if opens == 1 {
-				return nil, errors.New("db not up yet")
-			}
-			return store, nil
-		},
-		NewListener: func(context.Context, string) (Listener, error) {
-			l := &fakeListener{}
-			listeners = append(listeners, l)
-			return l, nil
-		},
-		NewExecutor: func(Store) Executor { return executor },
-		Lock:        alwaysAcquire,
-		Hostname:    "porygon",
-	}
-	var log bytes.Buffer
-	env := envOf(map[string]string{"POSTGRES_DATABASE_URL": "postgres://x", "APPLE_NOTES_MUTATION_RETRY_SECONDS": "0.01", "APPLE_NOTES_MUTATION_BATCH_SIZE": "2"})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		testSpec.RunResident(ctx, env, deps, common.NewWriterLogger(&log))
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(store.completed) == 1 {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{claimable: []Mutation{{ID: "m1", Provider: "apple_notes"}}}
+		executor := &fakeExecutor{results: []Result{{Status: StatusSucceeded}}}
+		opens := 0
+		ctx, cancel := context.WithCancel(context.Background())
+		var listeners []*fakeListener
+		deps := Deps{
+			OpenStore: func(context.Context, string) (Store, error) {
+				opens++
+				if opens == 1 {
+					return nil, errors.New("db not up yet")
+				}
+				return store, nil
+			},
+			NewListener: func(context.Context, string) (Listener, error) {
+				l := &fakeListener{}
+				listeners = append(listeners, l)
+				return l, nil
+			},
+			NewExecutor: func(Store) Executor { return executor },
+			Lock:        alwaysAcquire,
+			Hostname:    "host-a",
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	cancel()
-	<-done
-	if opens != 2 || !strings.Contains(log.String(), "db not up yet") {
-		t.Fatalf("opens %d log %q", opens, log.String())
-	}
-	if store.ensured != 1 || len(store.completed) != 1 || store.completed[0].actor != "mac-resident:porygon:apple_notes_mutation_worker" {
-		t.Fatalf("store %+v", store)
-	}
-	if want := (listCall{2, []string{"apple_notes"}}); !reflect.DeepEqual(store.listCalls[0], want) {
-		t.Fatalf("list %+v", store.listCalls[0])
-	}
-	if store.closed != 1 || len(listeners) != 1 || listeners[0].closed != 1 {
-		t.Fatalf("closed store %d listeners %d", store.closed, len(listeners))
-	}
-	if !strings.Contains(log.String(), "Apple Notes mutations: claimed=1 succeeded=1") {
-		t.Fatalf("log %q", log.String())
-	}
+		var log bytes.Buffer
+		env := envOf(map[string]string{"POSTGRES_DATABASE_URL": "postgres://x", "APPLE_NOTES_MUTATION_RETRY_SECONDS": "0.01", "APPLE_NOTES_MUTATION_BATCH_SIZE": "2"})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			testSpec.RunResident(ctx, env, deps, common.NewWriterLogger(&log))
+		}()
+		// Past the reconnect delay, the worker has claimed and waits for the next notice.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+		if opens != 2 || !strings.Contains(log.String(), "db not up yet") {
+			t.Fatalf("opens %d log %q", opens, log.String())
+		}
+		if store.ensured != 1 || len(store.completed) != 1 || store.completed[0].actor != "mac-resident:host-a:apple_notes_mutation_worker" {
+			t.Fatalf("store %+v", store)
+		}
+		if want := (listCall{2, []string{"apple_notes"}}); !reflect.DeepEqual(store.listCalls[0], want) {
+			t.Fatalf("list %+v", store.listCalls[0])
+		}
+		if store.closed != 1 || len(listeners) != 1 || listeners[0].closed != 1 {
+			t.Fatalf("closed store %d listeners %d", store.closed, len(listeners))
+		}
+		if !strings.Contains(log.String(), "Apple Notes mutations: claimed=1 succeeded=1") {
+			t.Fatalf("log %q", log.String())
+		}
+	})
 }
 
 func TestRunWithDepsRejectsUnknownFlagsBeforeConnecting(t *testing.T) {
