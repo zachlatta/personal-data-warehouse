@@ -935,6 +935,43 @@ predicate whenever `priorities` is a subset of that scope (and Stage 1 walks
 the literal predicate is always implied by the runtime `priorities` filter, it is safe before the
 concurrent build finishes and switches automatically to the ~4% partial trigram index once valid.
 
+### Ranked search with a short date filter
+
+An index-ordered BM25 scan applies the date filter only after it visits a matching row, so
+for a short window `timeline.search_text()` walked the matches of the whole history and threw
+nearly all of them away. When `since` is set it now counts the rows in scope first, through the
+source, priority or time index, stopping one row past `SEARCH_TEXT_DATED_SLICE_CAP`. Under that
+cap, and under `SEARCH_TEXT_DATED_SLICE_BYTES` of text, it reads and scores only those rows and
+gives them to the same floor and fill ranking as the pool. Over either ceiling, without a date,
+or while the scope's BM25 indexes are not all built, the index-ordered path runs.
+
+- **Two ceilings, because scoring costs by the megabyte.** With the full scoring expression a
+  first read cost about 0.07 ms a row plus 125 ms a megabyte. Together they allow about one
+  second. A document past the scored prefix counts its prefix and its full size.
+- **Each row is scored through the index the pool would have scanned it with** (attention,
+  agent-work or global shard, or that set's low-volume index).
+- **A huge document whose prefix scores zero is scored whole.** An index scan emits only
+  matches; a slice does not, so the last-place `-1e-9` is given only after a real match.
+- **Ordered by the reported score, ties by row key.** Above the match count both paths return
+  the same rows, scores and tiers. At a small limit they can differ for two reasons: rows of
+  equal score, and rows the index scan returns against the score `<@>` reports for them.
+  `tests/test_search_text_dated.py` computes the ranking rule itself and fails on any third.
+- **A slice keeps a floor the pool can lose.** The low-volume pool holds only its first
+  `SEARCH_TEXT_BROAD_SMALL_POOL` rows, so more matches than that can push a small source out of
+  it. A slice holds every row, so that source's best hits are returned.
+- **Over either ceiling nothing got faster.** A window too long, or with too much text, still
+  walks the history's matches and can still take many seconds; a couple of weeks of one busy
+  mail source is enough.
+- **Two kinds of search are slower this way, within the ceilings.** With very rare words the
+  index-ordered path has few matches to walk, while a slice is scored whatever the words. And a
+  slice made mostly of huge documents reads each whole to learn that it does not match.
+- **Most sources are read from the registry.** Only the adapters in
+  `SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS` (agent sessions, and Muse's files, which share a
+  source with them) need the table to say which `timeline.events.source` values they cover.
+
+To undo it, revert the commit: the search DDL signature changes and the next ensure run puts the
+old function back. No table, index or data changes with it.
+
 ### BM25 heap read-ahead
 
 Since 2026-12-23 the database image builds pg_textsearch from its pinned source commit with one
