@@ -28,7 +28,7 @@ func mixedRequest() mutations.Request {
 		}
 		r.Mutations = append(r.Mutations, m)
 	}
-	contact := formKinds()[8].request("mixed").Mutations[0]
+	contact := formKindNamed("contact").request("mixed").Mutations[0]
 	contact.ID, contact.RequestIndex = "mut-6", 5
 	r.Mutations = append(r.Mutations, contact)
 	r.MutationCount, r.PendingMutationCount = len(r.Mutations), len(r.Mutations)

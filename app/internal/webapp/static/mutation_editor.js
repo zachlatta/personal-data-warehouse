@@ -93,8 +93,20 @@ function selectWidget(field, changed) {
   (field.options || []).forEach((option) => add(option.value, option.label));
   // A value PDW does not offer is still the one in the request.
   if (V.str(field.value) && !(field.options || []).some((option) => option.value === field.value)) add(field.value, field.value);
-  select.addEventListener("change", changed);
-  return { node: select, show(value) { select.value = V.str(value); }, read: () => select.value || null };
+  const show = (value) => { select.value = V.str(value); };
+  const read = () => select.value || null;
+  if (!field.notes) {
+    select.addEventListener("change", changed);
+    return { node: select, show, read };
+  }
+  // What the option that is chosen does.
+  const node = h("div", "edit-cell"), note = h("div", "note edit-warning");
+  note.setAttribute("role", "status");
+  node.appendChild(select);
+  node.appendChild(note);
+  const say = () => { note.textContent = V.str(field.notes[select.value]); };
+  select.addEventListener("change", () => { say(); changed(); });
+  return { node, show(value) { show(value); say(); }, read };
 }
 
 // An all-day event is stored as ending the day after its last one.

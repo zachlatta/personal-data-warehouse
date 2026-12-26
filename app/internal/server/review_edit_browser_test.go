@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -102,6 +103,17 @@ func formKinds() []formKind {
 			wrong: set("Heat to", "95"), refusal: "enter a number from 50 to 80",
 		},
 		{
+			name: "purge", provider: "screen_timelapse", operation: mutations.ScreenTimelapsePurgeMomentOperation,
+			payload: map[string]any{"device": "laptop", "captured_at": "2027-01-05T14:03:00Z", "reason": "an example"},
+			preview: map[string]any{"screen_timelapse_purge": map[string]any{"device": "laptop", "captured_at": "2027-01-05T14:03:00Z", "displays": "all", "available_displays": []any{1, 2}, "removes_timeline": true, "descriptions": 2, "agent_runs": 1,
+				"screenshots":        []any{map[string]any{"display_index": 1, "size_bytes": 1000, "storage_file_id": "file-1"}, map[string]any{"display_index": 2, "size_bytes": 1000, "storage_file_id": "file-2"}},
+				"accessibility_tree": map[string]any{"storage_file_id": "file-3"}}},
+			shows: "2 screenshots",
+			steps: []string{set("Delete", "2"), "says('Deletes the screenshot of display 2 only and keeps display 1.') && says('This cannot be undone')"},
+			saved: map[string]any{"display_index": 2.0, "device": "laptop", "captured_at": "2027-01-05T14:03:00Z"},
+			after: "1 screenshot\n",
+		},
+		{
 			name: "filter", provider: "gmail", operation: mutations.GmailCreateFilterOperation,
 			payload: map[string]any{"criteria": map[string]any{"from": "shop@example.com"}, "action": map[string]any{"skip_inbox": true, "add_labels": []any{"Example Label"}}},
 			preview: map[string]any{"gmail_filter": map[string]any{"kind": "create", "warnings": []any{}, "rule": map[string]any{"text": "From shop@example.com → skip inbox"}}},
@@ -151,6 +163,11 @@ func formKinds() []formKind {
 			after: "alex@example.com · Can view · Gets no email", wrong: set("Name", " "), refusal: "Name must not be blank",
 		},
 	}
+}
+
+func formKindNamed(name string) formKind {
+	kinds := formKinds()
+	return kinds[slices.IndexFunc(kinds, func(k formKind) bool { return k.name == name })]
 }
 
 func (k formKind) request(id string) mutations.Request {
@@ -369,7 +386,7 @@ func TestTheWebPageKeepsEveryFormWhileOneIsSavedInABrowser(t *testing.T) {
 // readOnlyKinds are the kinds with nothing sensible to edit.
 var readOnlyKinds = []string{
 	"gmail.archive_threads", "gmail.unarchive_threads", "gmail.delete_filter", "gmail.delete_label",
-	"slack.mark_conversation_read", "apple_messages.mark_read", "apple_messages.send_message", "screen_timelapse.purge_moment",
+	"slack.mark_conversation_read", "apple_messages.mark_read", "apple_messages.send_message",
 	"google_drive.remove_permission", "pdw.mutation_policy", "onepassword.get_credential",
 }
 

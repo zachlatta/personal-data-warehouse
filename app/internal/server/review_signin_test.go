@@ -911,6 +911,7 @@ func TestEveryKindOfEditNamesTheReviewGrant(t *testing.T) {
 		"update":     `{"patch.summary":"Example lunch, moved again"}`,
 		"delete":     `{"send_updates":"none"}`,
 		"thermostat": `{"heat_setpoint":67}`,
+		"purge":      `{"display_index":"2"}`,
 		"filter":     `{"criteria.from":"store@example.com"}`,
 		"label":      `{"name":"Second Label"}`,
 		"contact":    `{"operations.0.person.names":[{"givenName":"Alexis","familyName":"Rivera","displayName":"Alex Rivera"}]}`,

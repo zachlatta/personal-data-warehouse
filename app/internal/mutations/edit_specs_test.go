@@ -186,6 +186,40 @@ var eventExample = map[string]any{
 	},
 }
 
+func purgeExample(display any) map[string]any {
+	raw := map[string]any{"device": "laptop", "captured_at": "2027-01-05T14:03:00Z", "reason": "an example"}
+	if display != nil {
+		raw["display_index"] = display
+	}
+	return raw
+}
+
+// The form offers the displays the moment has, and says what each choice
+// deletes, before it is saved.
+func TestAPurgeOffersOnlyTheDisplaysOfItsMoment(t *testing.T) {
+	t.Parallel()
+	m := storedKind(t, ScreenTimelapsePurgeMomentOperation, purgeExample(2))
+	m.Preview = map[string]any{"screen_timelapse_purge": map[string]any{"available_displays": []any{1.0, 2.0}}}
+	field := editSpecs[m.Operation].Fields(m)[0]
+	values := []string{}
+	for _, option := range field.Options {
+		values = append(values, option.Value)
+		if note := field.Notes[option.Value]; !strings.Contains(note, "cannot be undone") {
+			t.Errorf("%s says %q", option.Value, note)
+		}
+	}
+	if !slices.Equal(values, []string{"all", "1", "2"}) || field.Value != "2" {
+		t.Errorf("offers %v with %v", values, field.Value)
+	}
+	if note := field.Notes["2"]; !strings.Contains(note, "display 2 only and keeps display 1") {
+		t.Errorf("display 2 says %q", note)
+	}
+	_, _, err := ApplyEdit(context.Background(), m, EditMutationInput{Fields: map[string]any{"display_index": "3"}}, asIs)
+	if status, path := refusal(t, err); status != 422 || path != "display_index" {
+		t.Errorf("a display it does not have: %v", err)
+	}
+}
+
 func patchExample(patch map[string]any) map[string]any {
 	return map[string]any{"account": "user@example.com", "calendar_id": "primary", "event_id": "event-1", "expected_etag": "\"1\"", "send_updates": "none", "patch": patch}
 }
@@ -227,6 +261,10 @@ func TestEditsAreStoredByEachKindsRules(t *testing.T) {
 			map[string]any{"patch.location": ""}, map[string]any{"patch.location": "", "patch.summary": "Moved"}, ""},
 		"delete": {CalendarDeleteEventOperation, map[string]any{"account": "user@example.com", "calendar_id": "primary", "event_id": "event-1"},
 			map[string]any{"send_updates": "none"}, map[string]any{"send_updates": "none", "event_id": "event-1"}, ""},
+		"purge, one display": {ScreenTimelapsePurgeMomentOperation, purgeExample(nil),
+			map[string]any{"display_index": "2"}, map[string]any{"display_index": 2, "device": "laptop", "captured_at": "2027-01-05T14:03:00Z", "reason": "an example"}, "(display 2)"},
+		"purge, every display": {ScreenTimelapsePurgeMomentOperation, purgeExample(2),
+			map[string]any{"display_index": "all"}, map[string]any{"display_index": nil, "device": "laptop"}, "(every display)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var raw map[string]any
@@ -291,6 +329,9 @@ func TestEditsThatAreRefused(t *testing.T) {
 		status int
 		field  string
 	}{
+		"no such display":        {ScreenTimelapsePurgeMomentOperation, purgeExample(nil), map[string]any{"display_index": "0"}, 422, "display_index"},
+		"no display":             {ScreenTimelapsePurgeMomentOperation, purgeExample(2), map[string]any{"display_index": nil}, 422, "display_index"},
+		"another moment":         {ScreenTimelapsePurgeMomentOperation, purgeExample(nil), map[string]any{"captured_at": "2027-01-05T14:04:00Z"}, 400, "captured_at"},
 		"no copies":              {PrinterPrintDocumentOperation, nil, map[string]any{"copies": 0.0}, 422, "copies"},
 		"half a copy":            {PrinterPrintDocumentOperation, nil, map[string]any{"copies": 1.5}, 422, "copies"},
 		"too many copies":        {PrinterPrintDocumentOperation, nil, map[string]any{"copies": float64(maxPrintCopies + 1)}, 422, "copies"},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -209,6 +210,32 @@ func TestScreenTimelapsePurgeProposalReviewApproval(t *testing.T) {
 	raw, _ := json.Marshal(request)
 	if bytes.Contains(raw, []byte("4111")) {
 		t.Fatalf("the request must carry no text the frame showed: %s", raw)
+	}
+
+	// A reviewer's choice of displays is checked against the moment and
+	// counted again, and the review reads as it was saved.
+	if got := fmt.Sprint(preview["available_displays"]); got != "[1 2]" {
+		t.Fatalf("the moment has displays %s", got)
+	}
+	_, err = edit(store, request, request.Revision, map[string]any{"display_index": "3"})
+	if status, field := refusal(t, err); status != 422 || field != "display_index" {
+		t.Fatalf("a display the moment does not have: %v", err)
+	}
+	if _, err := edit(store, request, request.Revision, map[string]any{"display_index": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	narrowed := reread(t, store, request.ID)
+	section := mapFromAny(narrowed.Mutations[0].Preview["screen_timelapse_purge"])
+	if shots := mapSliceFromAny(section["screenshots"]); len(shots) != 1 || shots[0]["storage_file_id"] != "drive-shot-2" || section["removes_timeline"] != false ||
+		int64FromAny(narrowed.Mutations[0].Payload["display_index"]) != 2 || fmt.Sprint(section["available_displays"]) != "[1 2]" || !strings.Contains(narrowed.Mutations[0].Title, "(display 2)") {
+		t.Fatalf("one display: %q %#v %#v", narrowed.Mutations[0].Title, narrowed.Mutations[0].Payload, section)
+	}
+	if _, err := edit(store, request, narrowed.Revision, map[string]any{"display_index": "all"}); err != nil {
+		t.Fatal(err)
+	}
+	whole := mapFromAny(reread(t, store, request.ID).Mutations[0].Preview["screen_timelapse_purge"])
+	if len(mapSliceFromAny(whole["screenshots"])) != 2 || whole["removes_timeline"] != true || int64FromAny(whole["descriptions"]) != 3 {
+		t.Fatalf("every display again: %#v", whole)
 	}
 
 	response, err := http.Post(server.URL+"/api/mutations/requests/"+request.ID+"/approve", "application/json", strings.NewReader("{}"))

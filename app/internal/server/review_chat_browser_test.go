@@ -68,6 +68,22 @@ func (s cardStore) edit(id, mutationID string, change func(payload map[string]an
 	return mutations.Mutation{}, mutations.ErrNotFound
 }
 
+// warehouseSays finishes an edit as the real queue's lookup would: a purge
+// counts what is left of it to delete.
+func warehouseSays(_ context.Context, m mutations.Mutation) (mutations.Mutation, error) {
+	if only, _ := m.Payload["display_index"].(int); m.Operation == mutations.ScreenTimelapsePurgeMomentOperation && only > 0 {
+		section := m.Preview["screen_timelapse_purge"].(map[string]any)
+		shots := []any{}
+		for _, shot := range section["screenshots"].([]any) {
+			if shot.(map[string]any)["display_index"] == float64(only) {
+				shots = append(shots, shot)
+			}
+		}
+		section["screenshots"], section["removes_timeline"] = shots, only == 1
+	}
+	return m, nil
+}
+
 // EditMutation applies the reviewer's edit by the rules the real queue uses,
 // with a warehouse that has whatever a check needs.
 func (s cardStore) EditMutation(ctx context.Context, id, mutationID string, input mutations.EditMutationInput, _ string) (mutations.Mutation, error) {
@@ -85,7 +101,7 @@ func (s cardStore) EditMutation(ctx context.Context, id, mutationID string, inpu
 		if m.ID != mutationID {
 			continue
 		}
-		edited, changes, err := mutations.ApplyEdit(ctx, m, input, func(_ context.Context, m mutations.Mutation) (mutations.Mutation, error) { return m, nil })
+		edited, changes, err := mutations.ApplyEdit(ctx, m, input, warehouseSays)
 		if err != nil || len(changes) == 0 {
 			return edited, err
 		}

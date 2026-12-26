@@ -699,6 +699,7 @@ review frame and on the card page. The phone app edits messages only.
   | `apple_notes.create_note`, `update_note` | title, words, a new note's folder; adding to a note and replacing it stay what they were |
   | `google_drive.upload_file`, `create_folder` | name; for a new folder also each person's access and email, or leaving them out |
   | `google_drive.add_permission`, `update_permission` | access; whether a new person is emailed |
+  | `screen_timelapse.purge_moment` | one display or every display, of those the moment has |
 
   What a request is aimed at (the account, conversation, number, event, calendar, thermostat,
   file, email thread) never changes: an edit that names one is a 400. Propose a new request.
@@ -1456,6 +1457,9 @@ moment of one device; a general warehouse-row purge would be its own design.
   counts, the timeline event that goes and a `timeline_path` to it, and how many other
   frames have the same bytes; never tree text or readings, because every proposal is
   itself a `mutation_requests` timeline event.
+- **Edit** (`edit_screen.go`): the reviewer chooses one display or every one. The read adds
+  `available_displays` to a waiting purge, the form says what each choice deletes, and a save
+  refuses a display the moment lacks and counts again, so the card says what goes now.
 - **Execution** (`src/personal_data_warehouse/screen_timelapse_purge.py`, the cloud
   worker): phase one is ONE transaction that deletes the screenshots (first, so their row
   locks are what a racing writer waits on), the moment's accessibility tree (one per

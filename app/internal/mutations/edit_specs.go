@@ -68,6 +68,9 @@ type editField struct {
 	Clearable  bool   `json:"clearable,omitempty"`
 	ClearLabel string `json:"clear_label,omitempty"`
 	Warning    string `json:"warning,omitempty"`
+	// Notes says what an option of a select does, by its value, while it is
+	// chosen.
+	Notes map[string]string `json:"notes,omitempty"`
 	// End marks a datetime that ends a range: an all-day end is stored as the
 	// day after the last one.
 	End bool `json:"end,omitempty"`
@@ -160,7 +163,7 @@ var editSpecs = map[string]editSpec{
 	GmailDeleteLabelOperation:           {Nothing: "Nothing to edit: this deletes the label shown, exactly as it is now."},
 	SlackMarkConversationReadOperation:  {Nothing: "Nothing to edit: this only marks the conversation shown as read, up to the message shown."},
 	AppleMessagesMarkReadOperation:      {Nothing: "Nothing to edit: this only marks the conversation shown as read."},
-	ScreenTimelapsePurgeMomentOperation: {Nothing: "Nothing to edit: this deletes exactly the moment that was checked. For another moment, propose it again."},
+	ScreenTimelapsePurgeMomentOperation: screenPurgeEditSpec,
 	GoogleDriveRemovePermissionOperation: {
 		Nothing: "Nothing to edit: this only removes the access shown.",
 	},
@@ -979,6 +982,8 @@ func emailErrorField(err error) string {
 // against them (editSpec.Siblings).
 func (s *PostgresStore) editLookup(ctx context.Context, m Mutation, before Mutation, others []Mutation) (Mutation, error) {
 	switch m.Operation {
+	case ScreenTimelapsePurgeMomentOperation:
+		return s.lookupEditedScreenPurge(ctx, m)
 	case GmailModifyThreadLabelsOperation, GmailCreateFilterOperation, GmailReplaceFilterOperation, GmailCreateLabelOperation, GmailUpdateLabelOperation:
 		return s.lookupEditedGmailLabels(ctx, m, before, others)
 	case ContactsBatchMutationOperation:
