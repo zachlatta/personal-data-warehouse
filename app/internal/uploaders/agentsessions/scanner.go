@@ -91,8 +91,8 @@ type Dirs struct {
 	// ArgonSessions is Google Antigravity CLI's brain directory.
 	ArgonSessions string
 	// ArgonRunExports is Intelligence's V2 run export root
-	// (<transcripts>/.intelligence/antigravity-sessions; see argonruns.go).
-	// Opt-in: empty unless set, and empty whenever ArgonSessions is.
+	// (~/.intelligence/antigravity-sessions; see argonruns.go). Empty
+	// whenever ArgonSessions is.
 	ArgonRunExports string
 	// MuseAgents is a Muse VM's ~/agents directory. Never read from the
 	// environment: only `pdw ingest muse` sets it.
@@ -117,7 +117,7 @@ func DirsFromEnv(getenv common.Getenv) Dirs {
 	argonSessions := resolve("AGENT_SESSIONS_ARGON_SESSIONS_DIR", "~/.gemini/antigravity-cli/brain")
 	argonRunExports := ""
 	if argonSessions != "" {
-		argonRunExports = resolve("AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR", "")
+		argonRunExports = defaultArgonRunExports()
 	}
 	return Dirs{
 		OpenClawStore:         resolve("AGENT_SESSIONS_OPENCLAW_STORE_PATH", defaultOpenClawStore(openClawSessions)),

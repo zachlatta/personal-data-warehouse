@@ -33,10 +33,27 @@ import (
 // cwd or parent read from anywhere else, and ingest files it as a guest run
 // (entrypoint intelligence_run), never as the owner's words.
 //
-// The root is opt-in (AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR, an absolute path)
-// and every open walks it from / one component at a time without following a
+// Every host reads the root where the runner puts it by default, in this user's
+// home (defaultArgonRunExports); most hosts have none, which is not worth a word.
+// Every open walks it from / one component at a time without following a
 // symlink, so neither the root, a parent, a session directory nor the file
 // can be swapped for a link to somewhere else between passes.
+
+// defaultArgonRunExports is the runner's default root, or "" without a home.
+func defaultArgonRunExports() string {
+	home := common.HomeDir()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".intelligence", "antigravity-sessions")
+}
+
+// argonRunExportRootMissing reports whether nothing is at root, however its
+// parents are reached. A link at root itself is something.
+func argonRunExportRootMissing(root string) bool {
+	_, err := os.Lstat(root)
+	return errors.Is(err, syscall.ENOENT)
+}
 
 // ArgonRunOrigin marks a session read from the run export root.
 const ArgonRunOrigin = "intelligence_run"
@@ -159,6 +176,10 @@ func openArgonRunExportRoot(root string) (*os.File, string, error) {
 		}
 		next, err := openDirNoFollow(fd, name)
 		_ = unix.Close(fd)
+		if err != nil && argonRunExportRootMissing(root) {
+			// A home behind a symlink is refused only where there are exports to read.
+			err = syscall.ENOENT
+		}
 		if err != nil {
 			return nil, "", fmt.Errorf("opening %s at %q: %w", root, name, err)
 		}

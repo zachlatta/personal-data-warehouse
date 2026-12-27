@@ -42,9 +42,19 @@ func cliEnv(t *testing.T) (map[string]string, string) {
 }
 
 func TestMain(m *testing.M) {
+	// The run exports are read from the home directory with no setting to point
+	// elsewhere, so no test may see this machine's own.
+	home, err := os.MkdirTemp("", "agentsessions-home-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		panic(err)
+	}
 	common.OverrideBeforeUploadCheck = func() string { return "" }
 	code := m.Run()
 	common.OverrideBeforeUploadCheck = nil
+	_ = os.RemoveAll(home)
 	os.Exit(code)
 }
 
