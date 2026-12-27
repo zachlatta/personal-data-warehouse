@@ -3692,6 +3692,84 @@ def test_an_automated_reminder_to_sign_is_cc_unless_he_wrote_in_the_thread(wareh
     }
 
 
+_SIGNER = {"from": "Example Sender via Docusign <dse_na1@docusign.net>", "labels": ["CATEGORY_UPDATES"]}
+_HELLOSIGN = {**_SIGNER, "from": "Example Sign <noreply@mail.hellosign.com>"}
+_PERSONAL = {"labels": ["CATEGORY_PERSONAL"]}
+_COPIED = {"to": ["teammate@example.com"], "cc": ["z@x.test"]}
+_ASKED = "Example Sender sent you a document to review and sign. REVIEW DOCUMENT Example Sender sender@example.com"
+_VIEWED = {
+    **_SIGNER, "subject": "Robin Example viewed Please DocuSign: Example agreement.pdf",
+    "body": "Robin Example viewed Please DocuSign: Example agreement.pdf. REVIEW DOCUMENT At 1/2/2034 5:06:07 AM PDT, "
+            "Robin Example opened and viewed your documents, Example agreement.pdf.",
+}
+_REQUEST = {**_SIGNER, "subject": "Please DocuSign: Example agreement", "body": _ASKED}
+_COMMENT = {
+    **_SIGNER, "subject": "New comment on Please DocuSign: Example agreement.pdf",
+    "body": "Robin Example commented on Please DocuSign: Example agreement.pdf Robin Example Does page two cover kites? VIEW",
+}
+_EXPIRING = {**_SIGNER, "subject": "Expiration Pending: Please DocuSign: Example agreement", "body": _ASKED}
+_REMINDER = {**_SIGNER, "subject": "Reminder: Please DocuSign: Example agreement", "body": _ASKED}
+_COMPLETED = {**_SIGNER, "subject": "Completed: Please DocuSign: Example agreement",
+              "body": "Your document has been completed View Completed Document"}
+_KITE_VIEWED = {"subject": "Please DocuSign: How the kite was viewed"}
+_MASS_MAIL = {"headers": {"List-Id": "<example.sign.test>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}}
+_HIS_THREAD = {"his_thread": True}
+
+# Each case: the mail, and the tier it reads as.
+_SIGNING_MAIL = {
+    "viewed": [
+        (_VIEWED, "noise"), ({**_VIEWED, **_COPIED}, "noise"), ({**_VIEWED, **_PERSONAL}, "noise"),
+        ({**_VIEWED, **_HIS_THREAD}, "noise"), ({**_VIEWED, **_PERSONAL, **_HIS_THREAD}, "noise"),
+        # The title is so long that the snippet ends inside it.
+        ({**_VIEWED, "snippet": "Robin Example viewed Please DocuSign: Example"}, "noise"),
+        ({**_HELLOSIGN, "subject": "Robin Example has viewed Example lease", "body": "HelloSign The easiest way to sign and send "
+          "documents online Document viewed: Example lease Robin Example has viewed the document."}, "noise"),
+        ({**_VIEWED, "subject": "Example lease has been viewed", "body": "Your document has been viewed Document Example lease"}, "noise"),
+        # The same words from anyone else.
+        ({**_VIEWED, **_PERSONAL, "from": "Friend <friend@example.com>"}, "direct"),
+    ],
+    # The title says "viewed", or the subject reads like a notice, but somebody waits for him.
+    "request beside viewed": [
+        ({**_REQUEST, **_KITE_VIEWED}, "direct"), ({**_REQUEST, **_KITE_VIEWED, **_COPIED}, "cc"),
+        ({**_REQUEST, **_KITE_VIEWED, "body": "Your document has been viewed by Robin."}, "direct"),
+        ({**_REQUEST, "subject": "Robin Example viewed Example lease - Please sign"}, "direct"),
+        ({**_REQUEST, "subject": "Account viewed form - Signature Requested by Example Sender", "body": "Open the document."}, "direct"),
+        ({**_REQUEST, **_PERSONAL, "subject": "Account viewed form for your signature", "body": "Open the document."}, "direct"),
+        ({**_REQUEST, **_PERSONAL, "subject": "Robin Example viewed Example lease",
+          "body": "Your document has been viewed by Robin. Example Sender has requested your signature."}, "direct"),
+        ({**_REQUEST, "subject": _VIEWED["subject"], "body": _VIEWED["body"] + " " + _ASKED}, "direct"),
+    ],
+    "first request": [(_REQUEST, "direct"), ({**_REQUEST, **_COPIED}, "cc"), ({**_REQUEST, **_PERSONAL}, "direct")],
+    "reminder": [(_REMINDER, "cc"), ({**_REMINDER, **_HIS_THREAD}, "direct"),
+                 ({**_REMINDER, "subject": "Reminder: Please DocuSign: How the kite was viewed"}, "cc")],
+    # A person is speaking, whatever the title says.
+    "new comment": [
+        (_COMMENT, "direct"), ({**_COMMENT, **_COPIED}, "cc"), ({**_COMMENT, **_PERSONAL}, "direct"),
+        ({**_COMMENT, **_MASS_MAIL}, "direct"), ({**_COMMENT, **_HIS_THREAD, **_COPIED}, "cc"),
+        ({**_COMMENT, "subject": "New comment on Example kite form",
+          "body": "Robin Example commented on Example kite form Robin Example I cannot open page two. VIEW"}, "direct"),
+        ({**_COMMENT, "subject": "New comment on How the kite was viewed"}, "direct"),
+        ({**_COMMENT, "labels": ["SPAM"]}, "noise"),
+    ],
+    "expiration pending": [
+        (_EXPIRING, "cc"), ({**_EXPIRING, **_PERSONAL}, "cc"), ({**_EXPIRING, **_COPIED}, "cc"),
+        ({**_EXPIRING, **_HIS_THREAD}, "direct"), ({**_EXPIRING, **_HIS_THREAD, **_COPIED}, "cc"),
+    ],
+    "completed": [(_COMPLETED, "noise"), ({**_COMPLETED, "subject": "Completed: How the kite was viewed"}, "noise")],
+}
+
+
+@pytest.mark.parametrize("kind", _SIGNING_MAIL)
+def test_mail_from_a_signing_service_reads_as_what_it_is(warehouse, kind):
+    messages = []
+    for number, (mail, _) in enumerate(_SIGNING_MAIL[kind]):
+        messages.append({**mail, "id": str(number)})
+        if mail.get("his_thread"):
+            messages.append(_sent_by_zach(str(number), to="colleague@example.com", at=_NOW + timedelta(hours=1)))
+    tiers = _gmail_tiers(warehouse, messages)
+    assert [tiers[str(number)] for number in range(len(_SIGNING_MAIL[kind]))] == [tier for _, tier in _SIGNING_MAIL[kind]]
+
+
 def test_an_away_message_is_not_taking_part_in_a_thread(warehouse):
     """The vacation responder answers machines too. None of the participation
     checks, nor the people Zach writes to, may count what it sent."""
@@ -4375,14 +4453,12 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
     new_sig = adapter_definition_signature(adapter)
     assert old_sig != new_sig
 
-    # Seed 3 source emails: human direct, mass holiday (previously direct), noise.
+    # Seed 3 source emails: a request to sign, a viewed notice (previously direct), other mail.
     rows = [
-        ("m-human", _NOW, "Friend <friend@example.com>", "Dumplings?", "Want to fold dumplings on Sunday?", ["CATEGORY_PERSONAL"], "direct"),
-        ("m-holiday", _NOW - timedelta(hours=2), "Morgan <morgan@example-guild.test>",
-         "Happy Holidays from Example Guild",
-         "Dear valued partners, warm seasonal wishes from all of us at Example Guild!",
-         ["CATEGORY_PERSONAL"], "direct"),
-        ("m-noise", _NOW - timedelta(hours=3), "noreply@example-shop.test", "Sale", "50% off", ["CATEGORY_PROMOTIONS"], "noise"),
+        ("m-request", _NOW, _SIGNER["from"], "Please DocuSign: Example agreement", _ASKED, ["CATEGORY_UPDATES"], "direct"),
+        ("m-viewed", _NOW - timedelta(hours=2), _VIEWED["from"], _VIEWED["subject"], _VIEWED["body"],
+         ["CATEGORY_UPDATES"], "direct"),
+        ("m-other", _NOW - timedelta(hours=3), "noreply@example-shop.test", "Sale", "50% off", ["CATEGORY_PROMOTIONS"], "noise"),
     ]
     for msg_id, at, sender, subject, body, labels, old_tier in rows:
         warehouse._command(
@@ -4392,18 +4468,18 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
             (msg_id, msg_id, at, sender, subject, body[:200], body, labels, at),
         )
         warehouse._command(
-            "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,occurred_at,source_table,source_pk,ingest_ts) "
-            "VALUES ('gmail_email',%s,'gmail','email',%s,%s,'gmail_messages',%s::jsonb,%s)",
-            (f"z@x.test|{msg_id}", old_tier, at, json.dumps({"account": "z@x.test", "message_id": msg_id}), at),
+            "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,actor,occurred_at,source_table,source_pk,ingest_ts) "
+            "VALUES ('gmail_email',%s,'gmail','email',%s,%s,%s,'gmail_messages',%s::jsonb,%s)",
+            (f"z@x.test|{msg_id}", old_tier, sender, at, json.dumps({"account": "z@x.test", "message_id": msg_id}), at),
         )
-    # Also seed an orphaned `direct` row between m-human and m-holiday (no
+    # Also seed an orphaned `direct` row between m-request and m-viewed (no
     # corresponding base_gmail.messages row) to prove inner-page completion does
-    # not end the walk early before reaching m-holiday.
+    # not end the walk early before reaching m-viewed.
     orphan_at = _NOW - timedelta(hours=1)
     warehouse._command(
-        "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,occurred_at,source_table,source_pk,ingest_ts) "
-        "VALUES ('gmail_email','z@x.test|m-orphan','gmail','email','direct',%s,'gmail_messages',%s::jsonb,%s)",
-        (orphan_at, json.dumps({"account": "z@x.test", "message_id": "m-orphan"}), orphan_at),
+        "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,actor,occurred_at,source_table,source_pk,ingest_ts) "
+        "VALUES ('gmail_email','z@x.test|m-orphan','gmail','email','direct',%s,%s,'gmail_messages',%s::jsonb,%s)",
+        (_SIGNER["from"], orphan_at, json.dumps({"account": "z@x.test", "message_id": "m-orphan"}), orphan_at),
     )
     warehouse._command(
         "INSERT INTO @timeline_sync_state (adapter,backfill_cursor_event_ts,backfill_cursor_event_id,backfill_done,"
@@ -4425,8 +4501,8 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
         assert state0["backfill_done"] == 0
         assert state0["adapter_signature"] == f"targeted:{new_sig}"
 
-        # Batch 1 pages [m-human, m-orphan] (len(page)==2 == limit), joins only
-        # 1 source row (m-human), yet MUST NOT mark backfill_done because the
+        # Batch 1 pages [m-request, m-orphan] (len(page)==2 == limit), joins only
+        # 1 source row (m-request), yet MUST NOT mark backfill_done because the
         # inner page was full.
         state = engine._load_state(adapter)
         assert state.targeted_rewalk is True
@@ -4442,8 +4518,8 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
     finally:
         engine.close()
 
-    # Tick 2 (fresh engine): resumes targeted:<new_sig>, reaches m-holiday,
-    # demotes it to noise, and never touches m-noise.
+    # Tick 2 (fresh engine): resumes targeted:<new_sig>, reaches m-viewed,
+    # demotes it to noise, and never touches m-other.
     engine2 = _engine(warehouse, adapters=[adapter], batch_size=2)
     try:
         stats2 = engine2.run()
@@ -4454,17 +4530,17 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
         )[0]
         assert state2["backfill_done"] == 1
         assert state2["adapter_signature"] == new_sig
-        # Only the 2 live direct rows were upserted, never the noise row.
+        # Only the 2 live signing rows were upserted, never the other mail.
         assert state2["backfill_rows"] == 2
     finally:
         engine2.close()
 
     tiers = dict(warehouse._query("SELECT event_id, priority::text FROM @timeline_events WHERE adapter = 'gmail_email'"))
     assert tiers == {
-        "z@x.test|m-human": "direct",
+        "z@x.test|m-request": "direct",
         "z@x.test|m-orphan": "direct",
-        "z@x.test|m-holiday": "noise",
-        "z@x.test|m-noise": "noise",
+        "z@x.test|m-viewed": "noise",
+        "z@x.test|m-other": "noise",
     }
 
     # Upgrading from an unknown signature must still do a full backfill across all 3 source rows.
@@ -4483,31 +4559,34 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
 
 def test_the_gmail_upgrade_reaches_every_row_its_rules_can_move_and_no_other(warehouse):
     """The candidate page is written apart from the rules, so each rule needs a
-    stored row here: one it leaves out would stay wrong for good."""
-    updates = ["CATEGORY_UPDATES"]
-    asked = "Example Sender sent you a document to review and sign."
+    stored row here: one it leaves out would stay wrong for good. Only mail from
+    signing services is walked, whatever its tier; the same words from anyone
+    else are not even read."""
     messages = [
-        {"id": "relayed", "from": "express@example-rentals.test", "subject": "RE: Reservation", "labels": updates,
-         "headers": {"X-Category": "message", "Reply-To": "a1b2c3d4e5f6a7b8c9d0e1f2@reply.example-rentals.test"}},
-        {"id": "staff", "from": "support@example-bank.test", "subject": "Re: Kite fund",
-         "headers": {"X-Intercom-Comment-Id": "7", "X-Intercom-Notification-Reason": "support_email"}},
-        {"id": "typed", "from": "robin@example-guild.test", "subject": "Robot club", "labels": updates,
-         "rfc822_message_id": _TYPED},
-        {"id": "sign", "from": "Example <dse_na1@docusign.net>", "subject": "Please sign", "body": asked, "labels": updates},
-        {"id": "compound", "from": "example.user.hello@gmail.com", "subject": "Kite evening"},
-        {"id": "traffic", "from": "express@example-host.test", "labels": ["CATEGORY_PERSONAL"],
-         "subject": "Server example-1 has exceeded its included traffic", "headers": {"X-SES-Outgoing": "1"}},
-        {"id": "promotion", "from": "deals@example-shop.test", "subject": "Sale", "labels": ["CATEGORY_PROMOTIONS"]},
-        {"id": "receipt", "from": "express@example-rentals.test", "subject": "Your receipt", "labels": updates},
+        {**_VIEWED, "id": "viewed"},
+        {**_VIEWED, "id": "viewed-copied", **_COPIED},
+        {**_COMMENT, "id": "comment"},
+        {**_COMMENT, "id": "comment-copied", **_COPIED},
+        {**_EXPIRING, "id": "expiring"},
+        {**_SIGNER, "id": "request", "subject": "Please DocuSign: Example agreement", "body": _ASKED},
+        {**_VIEWED, "id": "person", "from": "Friend <friend@example.com>", "labels": ["CATEGORY_PERSONAL"]},
+        {**_VIEWED, "id": "shop", "from": "Offers <deals@example-shop.test>"},
+        {"id": "traffic", "from": "express@example-host.test", "subject": "Server example-1 has exceeded its included traffic",
+         "headers": {"X-SES-Outgoing": "1"}},
     ]
     expected = _gmail_tiers(warehouse, messages)
-    assert expected == {"relayed": "direct", "staff": "cc", "typed": "direct", "sign": "direct", "compound": "direct",
-                        "traffic": "noise", "promotion": "noise", "receipt": "noise"}
+    assert expected == {"viewed": "noise", "viewed-copied": "noise", "comment": "direct", "comment-copied": "cc",
+                        "expiring": "cc", "request": "direct", "person": "direct", "shop": "noise", "traffic": "noise"}
     adapter = adapter_by_name("gmail_email")
-    warehouse._command(
-        "UPDATE @timeline_events SET snippet = 'as stored', priority = (CASE event_id WHEN 'z@x.test|traffic' "
-        "THEN 'direct' ELSE 'noise' END)::{0}.timeline_priority".format(warehouse.physical_schema_name("timeline"))
-    )
+    # As stored before: each signing row at a tier it can leave, the others at a
+    # tier the walk would correct if it read them.
+    before = {"viewed": "direct", "viewed-copied": "cc", "comment": "noise", "comment-copied": "noise",
+              "expiring": "direct", "request": "direct", "person": "noise", "shop": "direct", "traffic": "direct"}
+    for message_id, tier in before.items():
+        warehouse._command(
+            "UPDATE @timeline_events SET snippet = 'as stored', priority = %s WHERE event_id = %s",
+            (tier, f"z@x.test|{message_id}"),
+        )
     warehouse._command(
         "UPDATE @timeline_sync_state SET adapter_signature = %s, backfill_rows = 0 WHERE adapter = 'gmail_email'",
         (adapter.targeted_rewalk_from_signatures[0],),
@@ -4522,9 +4601,10 @@ def test_the_gmail_upgrade_reaches_every_row_its_rules_can_move_and_no_other(war
     finally:
         engine.close()
     rows = warehouse._query("SELECT event_id, priority::text, snippet = 'as stored' FROM @timeline_events")
-    assert {event_id.removeprefix("z@x.test|"): tier for event_id, tier, _ in rows} == expected
-    assert {event_id.removeprefix("z@x.test|") for event_id, _, untouched in rows if untouched} == {
-        "promotion", "receipt"}
+    others = {"person", "shop", "traffic"}
+    assert {event_id.removeprefix("z@x.test|") for event_id, _, untouched in rows if untouched} == others
+    assert {event_id.removeprefix("z@x.test|"): tier for event_id, tier, _ in rows} == {
+        **expected, **{message_id: before[message_id] for message_id in others}}
 
 
 def test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for():
@@ -4538,7 +4618,7 @@ def test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for():
     adapter = adapter_by_name("gmail_email")
     if adapter.targeted_rewalk_from_signatures:
         assert adapter_definition_signature(adapter) == (
-            "2902230dcf62f6411d940427e4f5826cacbbc050430f8af598753afe20ed6d87"
+            "9711cb965fe7d0625560cf6defdd4f4b65f578418e377957852d65904d3be196"
         )
 
 

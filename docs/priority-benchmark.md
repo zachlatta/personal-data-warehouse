@@ -176,6 +176,23 @@ leave `noise`: `direct` when addressed to Zach, `cc` when he is only copied:
   `Reminder` opening the subject, is `cc`, and `direct` only in a thread Zach wrote in.
   Finished and voided ones stay noise.
 
+Three more kinds come from the same e-signature services, in any Gmail category and
+in any thread:
+
+- **A viewed notice** ("somebody viewed ..."): somebody else opened a document. It asks
+  nothing of Zach, so it is `noise` whoever it is addressed to.
+- **A new comment** ("New comment on ..."): a person is speaking about the document.
+  `direct` when it is to Zach, `cc` when he is only copied.
+- **An expiration notice** ("Expiration Pending: ..."): the service repeats a request on a
+  timer, so the rule for reminders applies: `cc`, and `direct` only in a thread Zach
+  wrote in.
+
+A document's title can sound like a request, so a viewed notice is one only when the
+service's own sentence in the text says that the document was viewed ("opened and viewed
+your documents", "Your document has been viewed"). A mail whose text also asks for a
+signature in the usual words, or has no such sentence, keeps the tier the other rules
+give it.
+
 Eleven more kinds that would be direct are noise, the first two even in a thread Zach
 wrote in:
 

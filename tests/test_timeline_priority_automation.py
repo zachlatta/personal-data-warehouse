@@ -1911,7 +1911,7 @@ def test_the_email_delivery_upgrade_re_sorts_only_turns_that_mention_a_gmail_mes
 
 
 _BOTH_WALK_SIGNATURES = {
-    "gmail_email": "2902230dcf62f6411d940427e4f5826cacbbc050430f8af598753afe20ed6d87",
+    "gmail_email": "9711cb965fe7d0625560cf6defdd4f4b65f578418e377957852d65904d3be196",
     "agent_session_turn": "8fa2034950e7ad720dcda7a30539b09a155999f473f5dddd92c13c400cb81d6a",
 }
 
