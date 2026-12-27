@@ -12,7 +12,7 @@ change history never reported still converges.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import pytest
@@ -58,11 +58,29 @@ class FakeMailbox:
     fail_next_gets: int = 0
     history_calls: int = 0
     list_calls: int = 0
+    #: Whose mailbox the login opens; empty when Gmail does not say.
+    address: str = ""
+    #: Ids per page of a listing, and the page (from 0) that ends it in an error.
+    page_size: int = 500
+    fail_page: int | None = None
+    #: History before this is gone, as Gmail drops it after about a week.
+    history_expired_before: int = 0
+    #: Held by Gmail and left out of every listing.
+    unlisted: set[str] = field(default_factory=set)
+    #: What a get of one id answers instead.
+    get_errors: dict[str, int] = field(default_factory=dict)
+    gets: list[str] = field(default_factory=list)
 
     def deliver(self, message_id: str, *, record_history: bool = True) -> None:
         self.history_id += 1
         self.messages[message_id] = _message(message_id, self.history_id)
         if record_history:
+            self.history.append((self.history_id, message_id))
+
+    def purge(self, *message_ids: str) -> None:
+        for message_id in message_ids:
+            self.history_id += 1
+            del self.messages[message_id]
             self.history.append((self.history_id, message_id))
 
 
@@ -92,7 +110,7 @@ class FakeService:
         return _Messages(self.mailbox)
 
     def getProfile(self, *, userId: str):  # noqa: N802 - Gmail API spelling
-        return _Request(lambda: {"historyId": str(self.mailbox.history_id)})
+        return _Request(lambda: {"historyId": str(self.mailbox.history_id), "emailAddress": self.mailbox.address})
 
 
 class _History:
@@ -103,6 +121,8 @@ class _History:
         def run() -> dict:
             self.mailbox.history_calls += 1
             start = int(startHistoryId)
+            if start < self.mailbox.history_expired_before:
+                raise _http_error(404)
             records = [
                 {"id": str(hid), "messagesAdded": [{"message": {"id": mid}}]}
                 for hid, mid in self.mailbox.history
@@ -119,6 +139,9 @@ class _Messages:
 
     def get(self, *, userId, id, format):  # noqa: A002
         def run() -> dict:
+            self.mailbox.gets.append(id)
+            if id in self.mailbox.get_errors:
+                raise _http_error(self.mailbox.get_errors[id])
             if self.mailbox.fail_next_gets > 0:
                 self.mailbox.fail_next_gets -= 1
                 raise _http_error(403)
@@ -131,7 +154,13 @@ class _Messages:
     def list(self, *, userId, maxResults, pageToken, includeSpamTrash, q=None):  # noqa: N803
         def run() -> dict:
             self.mailbox.list_calls += 1
-            return {"messages": [{"id": mid} for mid in sorted(self.mailbox.messages)]}
+            page = int(pageToken or 0)
+            if page == self.mailbox.fail_page:
+                raise _http_error(403)
+            ids = sorted(set(self.mailbox.messages) - self.mailbox.unlisted)
+            start, end = page * self.mailbox.page_size, (page + 1) * self.mailbox.page_size
+            more = {"nextPageToken": str(page + 1)} if end < len(ids) else {}
+            return {"messages": [{"id": mid} for mid in ids[start:end]], **more}
 
         return _Request(run)
 
@@ -153,6 +182,7 @@ class FakeWarehouse:
         self.ensure_calls = 0
         self.backfill_requests = 0
         self.observations: list[dict] = []
+        self.attachments: list[dict] = []
 
     def record_source_upstream_observation(self, **observation) -> None:
         self.observations.append(observation)
@@ -174,7 +204,17 @@ class FakeWarehouse:
         )
 
     def existing_attachment_keys(self, *, account, message_ids):
-        return set()
+        return {(mid, "1", "report.pdf") for mid in message_ids if mid == "with-file"}
+
+    def _query(self, sql, params):
+        """The one query the full load makes itself: a page of an account's live ids."""
+        assert "is_deleted = 0" in sql
+        account, after = params
+        return [
+            (mid,)
+            for (held_by, mid), row in sorted(self.messages.items())
+            if held_by == account and mid > after and not row["is_deleted"]
+        ]
 
     def existing_message_ids(self, *, account, message_ids):
         return {mid for mid in message_ids if (account, mid) in self.messages}
@@ -187,7 +227,7 @@ class FakeWarehouse:
             self.messages[(row["account"], row["message_id"])] = row
 
     def insert_attachments(self, rows) -> None:
-        pass
+        self.attachments.extend(rows)
 
     def load_attachment_backfill_candidate_messages(self, **_kwargs):
         self.backfill_requests += 1
@@ -445,6 +485,144 @@ def test_a_stale_history_cursor_falls_back_to_a_full_sync(settings, monkeypatch)
     assert (ACCOUNT, "m1") in warehouse.messages
     assert warehouse.state[ACCOUNT].last_sync_type == "full"
     assert warehouse.state[ACCOUNT].last_history_id == 101
+
+
+# --- a full load and what Gmail deleted ----------------------------------------
+
+
+def _full_load(settings, *held: str, cursor=50, address=ACCOUNT):
+    """A mailbox and a warehouse that both hold ``held``, with a cursor Gmail no longer answers for."""
+    mailbox = FakeMailbox(address=address, history_expired_before=100)
+    warehouse = FakeWarehouse({ACCOUNT: cursor, OTHER: 100})
+    for message_id in held:
+        mailbox.deliver(message_id)
+        for account in (ACCOUNT, OTHER):
+            warehouse.insert_messages(
+                [
+                    gmail_sync.message_to_row(
+                        account=account, message=mailbox.messages[message_id], synced_at=datetime(2026, 1, 1, tzinfo=UTC)
+                    )
+                ]
+            )
+    logger = FakeLogger()
+
+    def tick(**changes):
+        runner = _runner(
+            replace(settings, **changes), warehouse, {ACCOUNT: mailbox, OTHER: FakeMailbox()}, clock=FakeClock(), logger=logger
+        )
+        return runner.run(config=_config(window_seconds=0.0))
+
+    return mailbox, warehouse, logger, tick
+
+
+def _deleted(warehouse) -> set[tuple[str, str]]:
+    return {key for key, row in warehouse.messages.items() if row["is_deleted"]}
+
+
+def test_mail_purged_between_two_failed_passes_of_a_first_load_is_marked(settings) -> None:
+    mailbox, warehouse, _logger, tick = _full_load(settings, cursor=0)
+    for message_id in ("a", "b", "c"):
+        mailbox.deliver(message_id)
+    first_cursor = mailbox.history_id
+    mailbox.page_size, mailbox.fail_page = 1, 2
+
+    with pytest.raises(RuntimeError):
+        tick()
+    assert (ACCOUNT, "a") in warehouse.messages, "the first pass stored it"
+    mailbox.purge("a")
+    mailbox.fail_page = 1
+    with pytest.raises(RuntimeError):
+        tick()
+    assert warehouse.state[ACCOUNT].status == "failed"
+    mailbox.fail_page = None
+    tick()
+
+    assert warehouse.state[ACCOUNT].last_history_id == first_cursor, "history is read from the first pass on"
+    assert warehouse.state[ACCOUNT].last_sync_type == "full"
+    assert _deleted(warehouse) == {(ACCOUNT, "a")}
+    tick()
+    assert warehouse.state[ACCOUNT].last_sync_type == "partial"
+    assert warehouse.state[ACCOUNT].last_history_id == mailbox.history_id
+
+
+def test_a_pass_that_was_killed_leaves_its_cursor_and_no_usable_one(settings) -> None:
+    mailbox, warehouse, _logger, tick = _full_load(settings, "a")
+    first_cursor = mailbox.history_id
+
+    def killed(rows):
+        raise KeyboardInterrupt
+
+    store, warehouse.insert_attachments = warehouse.insert_attachments, killed
+    with pytest.raises(KeyboardInterrupt):
+        tick()
+    # An older version of this code must see a mailbox that was never loaded.
+    assert warehouse.state[ACCOUNT].last_history_id == 0
+    assert warehouse.state[ACCOUNT].updated_at is None, "an unfinished pass is not a heartbeat"
+    warehouse.insert_attachments = store
+    mailbox.deliver("b")
+    tick()
+    assert warehouse.state[ACCOUNT].last_history_id == first_cursor
+
+
+def test_mail_deleted_while_the_cursor_expired_is_marked_like_any_deletion(settings) -> None:
+    mailbox, warehouse, _logger, tick = _full_load(settings, "kept", "skipped", "with-file")
+    mailbox.purge("with-file")
+    mailbox.unlisted = {"skipped"}  # Gmail holds it: a listing can skip mail that changes under it
+
+    summary = tick()
+
+    assert _deleted(warehouse) == {(ACCOUNT, "with-file")}, "only the 404, and only in the mailbox that was listed"
+    assert summary.deleted_messages == 1
+    [file] = [row for row in warehouse.attachments if row["is_deleted"]]
+    assert (file["message_id"], file["part_id"]) == ("with-file", "1")
+    # What the listing lacked, then the reconcile pass's look at the newest message.
+    assert mailbox.gets == ["skipped", "with-file", "kept"]
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        {"gmail_full_sync_query": "newer_than:30d"},
+        {"gmail_include_spam_trash": False},
+        {"address": OTHER},
+        {"address": ""},
+        {"fail_page": 1},
+        {"get_errors": {"gone": 403}},
+        {"get_errors": {"gone": 410}},
+        {"get_errors": {"gone-too": 403}},
+    ],
+    ids=["filtered", "no-spam-or-trash", "another-mailbox", "unnamed-mailbox", "partial", "refused", "410", "one-refused"],
+)
+def test_nothing_is_marked_unless_the_listing_was_whole_and_every_answer_plain(settings, listing) -> None:
+    mailbox, warehouse, _logger, tick = _full_load(settings, "a", "b", "gone", "gone-too")
+    mailbox.purge("gone", "gone-too")
+    mailbox.page_size = 1
+    changes = {name: value for name, value in listing.items() if name.startswith("gmail_")}
+    for name in listing.keys() - changes.keys():
+        setattr(mailbox, name, listing[name])
+
+    try:
+        tick(**changes)
+    except RuntimeError:
+        assert "fail_page" in listing or "get_errors" in listing
+        assert warehouse.state[ACCOUNT].last_history_id == 0, "the load is not done"
+
+    assert _deleted(warehouse) == set()
+    assert warehouse.messages[(ACCOUNT, "gone")]["snippet"] == "snippet gone"
+
+
+def test_more_unlisted_mail_than_the_cap_is_reported_and_left_alone(settings, monkeypatch) -> None:
+    monkeypatch.setattr(gmail_sync, "FULL_SYNC_DELETION_LIMIT", 2, raising=False)
+    mailbox, warehouse, logger, tick = _full_load(settings, "a", "g1", "g2", "g3")
+    mailbox.purge("g1", "g2", "g3")
+
+    summary = tick()
+
+    assert getattr(summary, "deletions_not_checked", None) == 3
+    assert any("3 messages" in line and "limit" in line for line in logger.warnings)
+    assert _deleted(warehouse) == set()
+    assert not {"g1", "g2", "g3"} & set(mailbox.gets), "none is looked up"
+    assert warehouse.state[ACCOUNT].last_sync_type == "full", "the load itself is done"
 
 
 def test_the_run_is_a_no_op_when_another_run_holds_the_mailbox_lock(settings, monkeypatch) -> None:
