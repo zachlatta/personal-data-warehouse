@@ -7,7 +7,7 @@ infrastructure and must never become part of the warehouse runtime.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import fcntl
 import functools
 import hashlib
@@ -352,13 +352,16 @@ DEFAULT_PERSISTENT_TMPFS_SIZE = "3g"
 DEFAULT_PERSISTENT_LOCK_DIR = "/tmp/pdw-test-pg-locks"
 
 
-# Workers per idle CPU for `-n auto`. Capped at MAX_AUTO_WORKERS (overridable
-# via PDW_PYTEST_MAX_WORKERS) so high-core hosts (e.g. 24 vCPUs on mew-dev) do
-# not spawn 25-36 Python workers + 60-95 Postgres backends and burn ~10 GiB RAM.
+# Workers per idle CPU for `-n auto`. Base cap is MAX_AUTO_WORKERS (12) on
+# <=32 GiB hosts (e.g. mew-dev 24c/20 GiB, 4c CI runners) and scales up with
+# host CPUs + total RAM up to HIGH_CAPACITY_MAX_AUTO_WORKERS (32) on large
+# hosts (e.g. 48c/125 GiB). Always overridable via PDW_PYTEST_MAX_WORKERS.
 # Under CI the runner VM is dedicated to one job, so use one worker per CPU.
 WORKERS_PER_CPU = 0.5
 CI_WORKERS_PER_CPU = 1.0
 MAX_AUTO_WORKERS = 12
+HIGH_CAPACITY_MAX_AUTO_WORKERS = 32
+_GIB = 1024**3
 # A run that names its test files is somebody waiting for one area's answer. On
 # a busy host half the idle CPUs came to 1-3 workers, and the area took minutes.
 MIN_NAMED_FILE_WORKERS = 4
@@ -369,11 +372,63 @@ MIN_NAMED_FILE_WORKERS = 4
 WORKER_BYTES = 350 * 1024**2
 
 
-def max_auto_workers(env: Mapping[str, str]) -> int:
+def host_cpu_count() -> int:
+    """CPUs available to this process (respecting CPU affinity when present)."""
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+
+
+def _cgroup_memory_limit_bytes() -> int | None:
+    """Finite cgroup memory cap in bytes, or None when unbounded/unavailable."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not raw or raw == "max":
+            continue
+        try:
+            limit = int(raw)
+        except ValueError:
+            continue
+        # cgroup v1 reports ~2^63 when unlimited; ignore unbounded sentinels.
+        if 0 < limit < (1 << 60):
+            return limit
+    return None
+
+
+def total_memory_bytes() -> int | None:
+    """Total RAM available to this host/cgroup in bytes, or None where unavailable."""
+    mem_total: int | None = None
+    try:
+        with open("/proc/meminfo") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1]) * 1024
+                    break
+    except (OSError, ValueError):
+        mem_total = None
+    cgroup_limit = _cgroup_memory_limit_bytes()
+    if mem_total is None:
+        return cgroup_limit
+    if cgroup_limit is not None:
+        return min(mem_total, cgroup_limit)
+    return mem_total
+
+
+def max_auto_workers(
+    env: Mapping[str, str],
+    *,
+    cpus: int | None = None,
+    total_bytes: int | None = None,
+) -> int:
     raw = env.get("PDW_PYTEST_MAX_WORKERS", "").strip()
     if raw.isdigit() and int(raw) >= 1:
         return int(raw)
-    return MAX_AUTO_WORKERS
+    if cpus is None or total_bytes is None or total_bytes < 64 * _GIB:
+        return MAX_AUTO_WORKERS
+    ram_cap = total_bytes // (4 * _GIB)
+    cpu_cap = max(MAX_AUTO_WORKERS, round(cpus * (2 / 3)))
+    return min(HIGH_CAPACITY_MAX_AUTO_WORKERS, max(MAX_AUTO_WORKERS, min(ram_cap, cpu_cap)))
 
 
 def target_node_count(args: Sequence[str], *, rootdir: Path | None = None) -> int | None:
@@ -417,13 +472,15 @@ def auto_worker_count(
     cpus: int,
     busy_cpus: float = 0.0,
     available_bytes: int | None = None,
+    total_bytes: int | None = None,
     target_nodes: int | None = None,
     named_files: bool = False,
 ) -> int:
     """What `-n auto` means on this host right now.
 
     Many agents run the suite on one machine at once. A run sizes itself to the
-    CPUs the others leave idle, caps at MAX_AUTO_WORKERS (or
+    CPUs the others leave idle, caps at max_auto_workers(env, cpus, total_bytes)
+    (12 on <=32 GiB hosts, scaling up to 32 on high-CPU/RAM hosts, or
     PDW_PYTEST_MAX_WORKERS), takes at most half of the memory still available,
     and never spawns more workers than explicit `::` node IDs when every target
     is one. A run that names its files gets MIN_NAMED_FILE_WORKERS however busy
@@ -439,7 +496,8 @@ def auto_worker_count(
         workers = max(1, round(idle * WORKERS_PER_CPU))
         if named_files:
             workers = max(workers, min(MIN_NAMED_FILE_WORKERS, cpus))
-    workers = min(workers, max_auto_workers(env))
+    ram_bytes = total_bytes if total_bytes is not None else available_bytes
+    workers = min(workers, max_auto_workers(env, cpus=cpus, total_bytes=ram_bytes))
     if available_bytes is not None:
         workers = min(workers, max(1, available_bytes // (2 * WORKER_BYTES)))
     if target_nodes is not None:
@@ -980,27 +1038,29 @@ _SHARED_CATALOG_FILTERS = {
 }
 
 
-def _catalog_state_sql() -> str:
+def _catalog_state_sql(*, prepared: bool = False) -> str:
     """One row per watched catalog: live rows, and how many were written by a
     transaction at or after the floor. Catalog tuples copied from the template
     keep the template's xmins, so any DDL since the floor shows up as a young
     tuple and any DROP as a lower count.
 
-    "At or after" is a circular comparison of the 32-bit xmin with the floor
-    (mod 2^32, within 2^31), as Postgres compares xids. Not age(xmin): that
-    counts back from the latest xid, which the cluster's other workers keep
-    advancing, so a window computed a moment earlier misses young rows. A row
-    older than 2^31 xids before the floor reads young: a needless re-clone,
-    never a miss."""
+    Uses Postgres's stable `age(xid)` (32-bit circular difference from the
+    statement's cached `GetStableLatestTransactionId()`) compared against
+    `age(floor)` evaluated in the same statement: both sides share the exact
+    same reference xid even while other workers advance nextXid, handle 32-bit
+    wraparound identically to Postgres's own xid comparison, treat bootstrap/
+    frozen xids (1, 2) as old (INT32_MAX), and avoid per-row text formatting
+    and bigint parsing across ~60k catalog rows."""
     parts = []
     catalogs = {name: _TEMP_NAMESPACE_FILTER.get(name, "true") for name in _WATCHED_CATALOGS}
     catalogs.update(_SHARED_CATALOG_FILTERS)
+    threshold = "$1" if prepared else "age(%(floor)s::text::xid)"
     for name, where in sorted(catalogs.items()):
+        where_sql = where.replace("%%", "%") if prepared else where
         parts.append(
             f"SELECT '{name}'::text AS catalog, count(*) AS live, "
-            f"count(*) FILTER (WHERE ((xmin::text::bigint - %(floor)s) %% 4294967296 + 4294967296) "
-            f"%% 4294967296 < 2147483648) AS young "
-            f"FROM pg_catalog.{name} WHERE {where}"
+            f"count(*) FILTER (WHERE age(xmin) <= {threshold}) AS young "
+            f"FROM pg_catalog.{name} WHERE {where_sql}"
         )
     return " UNION ALL ".join(parts)
 
@@ -1032,6 +1092,9 @@ SELECT schemaname, sequencename, last_value, start_value
 FROM pg_sequences
 WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
 """
+_PREPARE_CATALOG_STATE_SQL = "PREPARE _pdw_catalog_state(int4) AS " + _catalog_state_sql(prepared=True)
+_PREPARE_USER_TABLES_SQL = "PREPARE _pdw_user_tables AS " + _USER_TABLES_SQL
+_PREPARE_SEQUENCES_SQL = "PREPARE _pdw_sequences AS " + _SEQUENCES_SQL
 
 
 @dataclass
@@ -1041,6 +1104,9 @@ class _TemplateBaseline:
     catalog_counts: dict[str, int]
     seeded_hashes: dict[tuple[str, str], str]
     sequences: dict[tuple[str, str], int | None]
+    # Parent (schema, table) -> referencing child (schema, table) tuples.
+    # Immutable for any clean slot because _slot_catalog_is_clean checks pg_constraint.
+    fk_referencing: dict[tuple[str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
 
 
 @dataclass
@@ -1054,9 +1120,43 @@ class _WarmSlot:
     # Next xid when the slot was last known clean: a catalog tuple written at
     # or after it is the work of the test that just ran.
     xid_floor: int = 0
+    # Reusable autocommit connection for fast reset (warm relcache + prepared
+    # catalog/table/sequence statements). Closed on discard, close, or LRU trim.
+    conn: object | None = None
+    prepared: bool = False
 
 
 MAX_WARM_SLOTS_PER_WORKER = 2
+
+
+def warm_slots_per_worker(
+    env: Mapping[str, str] = os.environ,
+    *,
+    total_bytes: int | None = None,
+) -> int:
+    """Warm slot cache size per worker; scales up on high-RAM hosts with large tmpfs."""
+    raw = env.get("PDW_TEST_WARM_SLOTS_PER_WORKER", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return int(raw)
+    tmpfs_override = env.get("PDW_TEST_PG_TMPFS_SIZE", "").strip().lower()
+    if tmpfs_override and tmpfs_override not in {"0", "off", "false", "no", "none"}:
+        try:
+            tmpfs_bytes = _env_bytes({"size": tmpfs_override}, "size", 0)
+        except LocalTestStartupError:
+            tmpfs_bytes = 0
+        if 0 < tmpfs_bytes < 6 * _GIB:
+            return MAX_WARM_SLOTS_PER_WORKER
+    mem = total_memory_bytes() if total_bytes is None else total_bytes
+    if mem is None or mem < 64 * _GIB:
+        return MAX_WARM_SLOTS_PER_WORKER
+    if mem >= 96 * _GIB:
+        return 6
+    return 4
+
+
+def _max_persistent_slot_conns(*, total_bytes: int | None = None) -> int:
+    mem = total_memory_bytes() if total_bytes is None else total_bytes
+    return 4 if mem is not None and mem >= 64 * _GIB else 2
 
 
 def warm_slots_enabled(env: Mapping[str, str] = os.environ) -> bool:
@@ -1066,13 +1166,22 @@ def warm_slots_enabled(env: Mapping[str, str] = os.environ) -> bool:
     return True
 
 
+def _xid32(xid_floor: int) -> int:
+    xid = xid_floor % 4294967296
+    return xid if xid >= 3 else 3
+
+
 def _next_xid(cursor) -> int:
     cursor.execute(_NEXT_XID_SQL)
     return int(cursor.fetchone()[0])
 
 
-def _catalog_state(cursor, xid_floor: int) -> dict[str, tuple[int, int]]:
-    cursor.execute(_CATALOG_STATE_SQL, {"floor": xid_floor % 4294967296})
+def _catalog_state(cursor, xid_floor: int, *, prepared: bool = False) -> dict[str, tuple[int, int]]:
+    floor_str = str(_xid32(xid_floor))
+    if prepared:
+        cursor.execute("EXECUTE _pdw_catalog_state(age(%s::text::xid))", (floor_str,))
+    else:
+        cursor.execute(_CATALOG_STATE_SQL, {"floor": floor_str})
     return {catalog: (int(live), int(young)) for catalog, live, young in cursor.fetchall()}
 
 
@@ -1089,14 +1198,35 @@ def _table_rows_hash(cursor, schema: str, table: str) -> str:
     return str(cursor.fetchone()[0])
 
 
-def _sequence_states(cursor) -> dict[tuple[str, str], tuple[int | None, int]]:
-    cursor.execute(_SEQUENCES_SQL)
+def _seeded_hashes_match(cursor, seeded_hashes: Mapping[tuple[str, str], str]) -> bool:
+    if not seeded_hashes:
+        return True
+    if len(seeded_hashes) == 1:
+        (schema, table), expected_hash = next(iter(seeded_hashes.items()))
+        return _table_rows_hash(cursor, schema, table) == expected_hash
+    items = list(seeded_hashes.items())
+    query = psycopg2.sql.SQL(" UNION ALL ").join(
+        psycopg2.sql.SQL(
+            "SELECT {idx} AS idx, COALESCE(md5(string_agg(t::text, E'\\n' ORDER BY t::text)), '') "
+            "FROM {ident} AS t"
+        ).format(
+            idx=psycopg2.sql.Literal(idx),
+            ident=psycopg2.sql.Identifier(schema, table),
+        )
+        for idx, ((schema, table), _) in enumerate(items)
+    )
+    cursor.execute(query)
+    return all(str(row_hash) == items[int(idx)][1] for idx, row_hash in cursor.fetchall())
+
+
+def _sequence_states(cursor, *, prepared: bool = False) -> dict[tuple[str, str], tuple[int | None, int]]:
+    cursor.execute("EXECUTE _pdw_sequences" if prepared else _SEQUENCES_SQL)
     return {(schema, name): (last, start) for schema, name, last, start in cursor.fetchall()}
 
 
 def _snapshot_template_baseline(url: str) -> tuple[_TemplateBaseline, int]:
     """The baseline of a fresh clone, and the xid floor it was taken at."""
-    conn = psycopg2.connect(url)
+    conn = psycopg2.connect(url, application_name="pdw-test-slot")
     conn.autocommit = True
     try:
         with conn.cursor() as cursor:
@@ -1109,22 +1239,52 @@ def _snapshot_template_baseline(url: str) -> tuple[_TemplateBaseline, int]:
                 if row_hash:
                     seeded_hashes[(schema, table)] = row_hash
             sequences = {key: last for key, (last, _) in _sequence_states(cursor).items()}
+            fk_map: dict[tuple[str, str], set[tuple[str, str]]] = {}
+            cursor.execute(_FK_EDGES_SQL)
+            for child_schema, child, parent_schema, parent in cursor.fetchall():
+                fk_map.setdefault((parent_schema, parent), set()).add((child_schema, child))
+            fk_referencing = {parent: tuple(sorted(children)) for parent, children in fk_map.items()}
             return (
-                _TemplateBaseline(catalog_counts=counts, seeded_hashes=seeded_hashes, sequences=sequences),
+                _TemplateBaseline(
+                    catalog_counts=counts,
+                    seeded_hashes=seeded_hashes,
+                    sequences=sequences,
+                    fk_referencing=fk_referencing,
+                ),
                 floor,
             )
     finally:
         conn.close()
 
 
-def _slot_catalog_is_clean(cursor, slot: "_WarmSlot") -> bool:
-    # Most discarded slots gained tables or indexes. Reject those before
-    # computing xmin ages across all catalogs. Equal counts prove nothing.
-    cursor.execute("SELECT count(*) FROM pg_catalog.pg_class")
-    if cursor.fetchone()[0] != slot.baseline.catalog_counts["pg_class"]:
-        return False
-    state = _catalog_state(cursor, slot.xid_floor)
-    if set(state) != set(slot.baseline.catalog_counts):
+def _open_slot_connection(url: str):
+    conn = psycopg2.connect(url, application_name="pdw-test-slot")
+    conn.autocommit = True
+    return conn
+
+
+def _close_slot_connection(slot: "_WarmSlot") -> None:
+    conn, slot.conn = slot.conn, None
+    slot.prepared = False
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _ensure_slot_prepared(slot: "_WarmSlot", cursor) -> None:
+    if slot.prepared:
+        return
+    cursor.execute(_PREPARE_CATALOG_STATE_SQL)
+    cursor.execute(_PREPARE_USER_TABLES_SQL)
+    cursor.execute(_PREPARE_SEQUENCES_SQL)
+    slot.prepared = True
+
+
+def _slot_catalog_is_clean(cursor, slot: "_WarmSlot", *, prepared: bool = False) -> bool:
+    state = _catalog_state(cursor, slot.xid_floor, prepared=prepared)
+    if len(state) != len(slot.baseline.catalog_counts) or set(state) != set(slot.baseline.catalog_counts):
         return False
     return all(
         young == 0 and live == slot.baseline.catalog_counts[name] for name, (live, young) in state.items()
@@ -1140,28 +1300,60 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
     slot must be dropped and cloned again.
     """
     baseline = slot.baseline
-    conn = psycopg2.connect(slot.url)
-    conn.autocommit = True
+    reused_conn = slot.conn is not None and not getattr(slot.conn, "closed", True)
+    conn = slot.conn if reused_conn else None
     try:
+        if conn is None:
+            _close_slot_connection(slot)
+            conn = _open_slot_connection(slot.url)
+            slot.conn = conn
+        # End every other session first and wait for each to exit: an
+        # exiting backend drops its temporary objects, and nothing it
+        # holds (locks, prepared state, LISTEN) survives into the next test.
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT bool_and(pg_terminate_backend(pid, 10000)) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                )
+                terminated = cursor.fetchone()[0]
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            if not reused_conn:
+                raise
+            # A test may have terminated our idle helper backend; reconnect once.
+            _close_slot_connection(slot)
+            conn = _open_slot_connection(slot.url)
+            slot.conn = conn
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT bool_and(pg_terminate_backend(pid, 10000)) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                )
+                terminated = cursor.fetchone()[0]
+        if terminated is False:
+            _close_slot_connection(slot)
+            return False
+
         with conn.cursor() as cursor:
-            # End every other session first and wait for each to exit: an
-            # exiting backend drops its temporary objects, and nothing it
-            # holds (locks, prepared state, LISTEN) survives into the next test.
+            # Fast-reject prepared transactions or added/dropped pg_class rows
+            # in one round-trip before scanning all 54 watched catalogs.
             cursor.execute(
-                "SELECT bool_and(pg_terminate_backend(pid, 10000)) FROM pg_stat_activity "
-                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                "SELECT (SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()), "
+                "(SELECT count(*) FROM pg_catalog.pg_class)"
             )
-            if cursor.fetchone()[0] is False:
-                return False
-            cursor.execute("SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()")
-            if cursor.fetchone()[0]:
-                return False
-            if not _slot_catalog_is_clean(cursor, slot):
+            prepared_xacts, pg_class_count = cursor.fetchone()
+            if prepared_xacts or pg_class_count != baseline.catalog_counts["pg_class"]:
+                _close_slot_connection(slot)
                 return False
 
-            for (schema, table), expected_hash in baseline.seeded_hashes.items():
-                if _table_rows_hash(cursor, schema, table) != expected_hash:
-                    return False
+            _ensure_slot_prepared(slot, cursor)
+            if not _slot_catalog_is_clean(cursor, slot, prepared=True):
+                _close_slot_connection(slot)
+                return False
+
+            if not _seeded_hashes_match(cursor, baseline.seeded_hashes):
+                _close_slot_connection(slot)
+                return False
 
             # Any other table whose main fork has a page may hold rows (or dead
             # tuples). TRUNCATE gives it fresh empty files, as in a fresh clone:
@@ -1169,13 +1361,10 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
             # wrote WAL (a Go test asserts an idle refresh writes none). A table
             # holding a foreign key to a truncated one must be truncated with
             # it; if that would empty a seeded table, clone the slot again.
-            cursor.execute(_USER_TABLES_SQL)
+            cursor.execute("EXECUTE _pdw_user_tables")
             dirty = {tuple(key) for key in cursor.fetchall()} - set(baseline.seeded_hashes)
             if dirty:
-                cursor.execute(_FK_EDGES_SQL)
-                referencing: dict[tuple[str, str], set[tuple[str, str]]] = {}
-                for child_schema, child, parent_schema, parent in cursor.fetchall():
-                    referencing.setdefault((parent_schema, parent), set()).add((child_schema, child))
+                referencing = baseline.fk_referencing
                 todo = list(dirty)
                 while todo:
                     for child in referencing.get(todo.pop(), ()):
@@ -1183,52 +1372,59 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
                             dirty.add(child)
                             todo.append(child)
                 if dirty & set(baseline.seeded_hashes):
+                    _close_slot_connection(slot)
                     return False
-                conn.autocommit = False
-                try:
-                    with conn.cursor() as tx:
-                        # Replica mode: no user truncate triggers (append-only guards).
-                        tx.execute("SET LOCAL session_replication_role = 'replica'")
-                        tx.execute(
-                            psycopg2.sql.SQL("TRUNCATE {}").format(
-                                psycopg2.sql.SQL(", ").join(
-                                    psycopg2.sql.Identifier(schema, table) for schema, table in sorted(dirty)
-                                )
-                            )
+                # Replica mode: no user truncate triggers (append-only guards).
+                # Single round-trip transaction block; SET LOCAL resets on COMMIT.
+                cursor.execute(
+                    psycopg2.sql.SQL(
+                        "BEGIN; SET LOCAL session_replication_role = 'replica'; TRUNCATE {}; COMMIT"
+                    ).format(
+                        psycopg2.sql.SQL(", ").join(
+                            psycopg2.sql.Identifier(schema, table) for schema, table in sorted(dirty)
                         )
-                    conn.commit()
-                except Exception:
-                    conn.rollback()
-                    return False
-                finally:
-                    conn.autocommit = True
-            # A fresh clone starts with zero activity counters (n_tup_ins, scans).
-            cursor.execute("SELECT pg_stat_reset()")
+                    )
+                )
 
             # Put every sequence back where the template left it: a template
             # whose provisioner seeded rows has advanced sequences, and
             # restarting those would hand the next test a duplicate key.
-            current = _sequence_states(cursor)
-            if set(current) != set(baseline.sequences):
-                return False
-            for (schema, name), (last, start) in current.items():
-                expected = baseline.sequences[(schema, name)]
-                if last == expected:
-                    continue
-                ident = psycopg2.sql.Literal(f"{psycopg2.sql.Identifier(schema, name).as_string(cursor)}")
-                if expected is None:
-                    cursor.execute(psycopg2.sql.SQL("SELECT setval({}::regclass, %s, false)").format(ident), (start,))
-                else:
-                    cursor.execute(psycopg2.sql.SQL("SELECT setval({}::regclass, %s, true)").format(ident), (expected,))
-            slot.xid_floor = _next_xid(cursor)
+            if baseline.sequences:
+                current = _sequence_states(cursor, prepared=True)
+                if set(current) != set(baseline.sequences):
+                    _close_slot_connection(slot)
+                    return False
+                setval_calls = []
+                for (schema, name), (last, start) in current.items():
+                    expected = baseline.sequences[(schema, name)]
+                    if last == expected:
+                        continue
+                    ident = psycopg2.sql.Literal(f"{psycopg2.sql.Identifier(schema, name).as_string(cursor)}")
+                    if expected is None:
+                        setval_calls.append(
+                            psycopg2.sql.SQL("setval({}::regclass, {}, false)").format(
+                                ident, psycopg2.sql.Literal(start)
+                            )
+                        )
+                    else:
+                        setval_calls.append(
+                            psycopg2.sql.SQL("setval({}::regclass, {}, true)").format(
+                                ident, psycopg2.sql.Literal(expected)
+                            )
+                        )
+                if setval_calls:
+                    cursor.execute(
+                        psycopg2.sql.SQL("SELECT {}").format(psycopg2.sql.SQL(", ").join(setval_calls))
+                    )
+
+            # A fresh clone starts with zero activity counters (n_tup_ins, scans).
+            # Capture the new xid floor in the same round-trip, after TRUNCATE/setval.
+            cursor.execute("SELECT pg_stat_reset(), pg_snapshot_xmax(pg_current_snapshot())::text::bigint")
+            slot.xid_floor = int(cursor.fetchone()[1])
         return True
-    except psycopg2.Error:
+    except Exception:
+        _close_slot_connection(slot)
         return False
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 
 _active: ActiveDatabase | None = None
@@ -1327,6 +1523,7 @@ class DisposableDatabases:
         self._clones = 0
         self._slot_counter = 0
         self._touched: dict[str, float] = {}
+        self._max_persistent_conns = _max_persistent_slot_conns()
 
     @classmethod
     def create(cls, admin_url: str, *, worker: str, run_id: str | None = None) -> "DisposableDatabases":
@@ -1529,8 +1726,10 @@ class DisposableDatabases:
         if slot is not None:
             # Refresh LRU order.
             self._warm_slots[template] = self._warm_slots.pop(template)
+            self._trim_slot_connections()
             return slot.url
-        while len(self._warm_slots) >= MAX_WARM_SLOTS_PER_WORKER:
+        limit = warm_slots_per_worker()
+        while len(self._warm_slots) >= limit:
             _, evicted = next(iter(self._warm_slots.items()))
             self._discard_slot(evicted)
         self._touch(template)
@@ -1550,7 +1749,16 @@ class DisposableDatabases:
         slot = _WarmSlot(name=name, url=url, template=template, baseline=baseline, xid_floor=floor)
         self._warm_slots[template] = slot
         self._slot_by_url[url] = slot
+        self._trim_slot_connections()
         return url
+
+    def _trim_slot_connections(self) -> None:
+        """Keep persistent reset connections only on the hottest warm slots."""
+        keep = self._max_persistent_conns
+        if len(self._warm_slots) <= keep:
+            return
+        for slot in list(self._warm_slots.values())[:-keep]:
+            _close_slot_connection(slot)
 
     def release_slot(self, url: str, *, fresh: bool = False) -> None:
         """Reset a warm slot in place, or discard & drop it if DDL/seeded rows mutated."""
@@ -1565,6 +1773,7 @@ class DisposableDatabases:
             self._discard_slot(slot)
 
     def _discard_slot(self, slot: _WarmSlot) -> None:
+        _close_slot_connection(slot)
         if self._warm_slots.get(slot.template) is slot:
             self._warm_slots.pop(slot.template, None)
         self._slot_by_url.pop(slot.url, None)
@@ -1581,6 +1790,10 @@ class DisposableDatabases:
 
     def close(self) -> None:
         try:
+            for slot in list(self._slot_by_url.values()):
+                _close_slot_connection(slot)
+            self._warm_slots.clear()
+            self._slot_by_url.clear()
             self._drop_matching(self._clone_prefix)
             for name in list(self._ephemeral_templates):
                 self._execute("DROP DATABASE IF EXISTS {} WITH (FORCE)", name)
@@ -1613,6 +1826,17 @@ DEFAULT_MAX_SUITES = 3
 SUITE_SLOT_WAIT_SECONDS = 20 * 60
 
 
+def default_max_suites(*, cpus: int | None = None, total_bytes: int | None = None) -> int:
+    """Host-capacity-aware default concurrent suite cap (3 on <=24c or <=32 GiB)."""
+    host_cpus = host_cpu_count() if cpus is None else cpus
+    mem = total_memory_bytes() if total_bytes is None else total_bytes
+    if mem is None or mem < 64 * _GIB or host_cpus < 32:
+        return DEFAULT_MAX_SUITES
+    if mem >= 96 * _GIB and host_cpus >= 48:
+        return 6
+    return 4
+
+
 class SuiteSlots:
     """A host-wide cap on concurrent suites: one flock-held file per slot.
 
@@ -1637,9 +1861,16 @@ class SuiteSlots:
         self._held: int | None = None
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str]) -> "SuiteSlots":
+    def from_env(
+        cls,
+        env: Mapping[str, str],
+        *,
+        cpus: int | None = None,
+        total_bytes: int | None = None,
+    ) -> "SuiteSlots":
         raw = env.get("PDW_TEST_MAX_SUITES", "").strip()
-        return cls(slots=int(raw) if raw.isdigit() else DEFAULT_MAX_SUITES)
+        slots = int(raw) if raw.isdigit() and int(raw) >= 1 else default_max_suites(cpus=cpus, total_bytes=total_bytes)
+        return cls(slots=slots)
 
     def acquire(self) -> None:
         self._directory.mkdir(mode=0o777, parents=True, exist_ok=True)
@@ -1691,35 +1922,86 @@ def default_persistent_container_name(env: Mapping[str, str]) -> str:
     return f"pdw-test-pg-{uid}"
 
 
-def _persistent_tmpfs_size(env: Mapping[str, str]) -> str | None:
-    raw = env.get("PDW_TEST_PG_TMPFS_SIZE", DEFAULT_PERSISTENT_TMPFS_SIZE).strip().lower()
-    if raw in {"", "0", "off", "false", "no", "none"}:
-        return None
-    return raw
+def default_persistent_tmpfs_size(*, total_bytes: int | None = None) -> str:
+    """Scale persistent tmpfs with host RAM so high-worker hosts never hit ENOSPC."""
+    mem = total_memory_bytes() if total_bytes is None else total_bytes
+    if mem is None or mem < 64 * _GIB:
+        return DEFAULT_PERSISTENT_TMPFS_SIZE
+    if mem >= 96 * _GIB:
+        return "12g"
+    return "6g"
+
+
+def _persistent_tmpfs_size(env: Mapping[str, str], *, total_bytes: int | None = None) -> str | None:
+    if "PDW_TEST_PG_TMPFS_SIZE" in env:
+        raw = env["PDW_TEST_PG_TMPFS_SIZE"].strip().lower()
+        if raw in {"", "0", "off", "false", "no", "none"}:
+            return None
+        return raw
+    return default_persistent_tmpfs_size(total_bytes=total_bytes)
 
 
 def _persistent_memory_limit(env: Mapping[str, str], tmpfs_size: str | None) -> str:
     """The container's cgroup cap. tmpfs pages are charged to it, so the
-    default is the tmpfs size plus the 1024m an on-disk cluster gets."""
+    default is the tmpfs size plus Postgres headroom (1024m on <=3g tmpfs,
+    2048m on >=6g tmpfs to cover larger shared_buffers and backend pools)."""
     override = env.get("PDW_TEST_PG_MEMORY", "").strip().lower()
     if override:
         return override
     if not tmpfs_size:
         return "1024m"
-    return f"{_env_bytes({'size': tmpfs_size}, 'size', 0) // (1024 * 1024) + 1024}m"
+    tmpfs_bytes = _env_bytes({"size": tmpfs_size}, "size", 0)
+    headroom_mb = 2048 if tmpfs_bytes >= 6 * _GIB else 1024
+    return f"{tmpfs_bytes // (1024 * 1024) + headroom_mb}m"
 
 
 DEFAULT_PERSISTENT_MAX_CONNECTIONS = 300
+DEFAULT_PERSISTENT_SHARED_BUFFERS = "64MB"
 
 
-def _persistent_max_connections(env: Mapping[str, str] | None) -> int:
-    raw = (env or {}).get("PDW_TEST_PG_MAX_CONNECTIONS", "").strip()
-    if raw.isdigit() and int(raw) >= 100:
-        return int(raw)
+def default_persistent_max_connections(
+    *,
+    cpus: int | None = None,
+    total_bytes: int | None = None,
+) -> int:
+    host_cpus = host_cpu_count() if cpus is None else cpus
+    mem = total_memory_bytes() if total_bytes is None else total_bytes
+    if mem is not None and mem >= 64 * _GIB and host_cpus >= 32:
+        return 600
     return DEFAULT_PERSISTENT_MAX_CONNECTIONS
 
 
-def _persistent_postgres_args(*, persistent: bool, env: Mapping[str, str] | None = None) -> list[str]:
+def _persistent_max_connections(
+    env: Mapping[str, str] | None,
+    *,
+    cpus: int | None = None,
+    total_bytes: int | None = None,
+) -> int:
+    raw = (env or {}).get("PDW_TEST_PG_MAX_CONNECTIONS", "").strip()
+    if raw.isdigit() and int(raw) >= 100:
+        return int(raw)
+    return default_persistent_max_connections(cpus=cpus, total_bytes=total_bytes)
+
+
+def default_persistent_shared_buffers(*, total_bytes: int | None = None) -> str:
+    mem = total_memory_bytes() if total_bytes is None else total_bytes
+    if mem is not None and mem >= 64 * _GIB:
+        return "256MB"
+    return DEFAULT_PERSISTENT_SHARED_BUFFERS
+
+
+def _persistent_postgres_args(
+    *,
+    persistent: bool,
+    env: Mapping[str, str] | None = None,
+    cpus: int | None = None,
+    total_bytes: int | None = None,
+) -> list[str]:
+    shared_buffers = (
+        default_persistent_shared_buffers(total_bytes=total_bytes)
+        if persistent
+        else DEFAULT_PERSISTENT_SHARED_BUFFERS
+    )
     args = [
         "postgres",
         "-c",
@@ -1735,9 +2017,10 @@ def _persistent_postgres_args(*, persistent: bool, env: Mapping[str, str] | None
         "-c",
         "full_page_writes=off",
         # Bound disposable Postgres memory: test tables hold only a few
-        # rows, so smaller buffers cut shared + per-backend RAM cleanly.
+        # rows, so smaller buffers cut shared + per-backend RAM cleanly;
+        # large persistent hosts get 256MB to avoid cross-worker eviction.
         "-c",
-        "shared_buffers=64MB",
+        f"shared_buffers={shared_buffers}",
         "-c",
         "work_mem=2MB",
         "-c",
@@ -1764,7 +2047,7 @@ def _persistent_postgres_args(*, persistent: bool, env: Mapping[str, str] | None
             "-c",
             "jit=off",
             "-c",
-            f"max_connections={_persistent_max_connections(env)}",
+            f"max_connections={_persistent_max_connections(env, cpus=cpus, total_bytes=total_bytes)}",
         ]
     return args
 

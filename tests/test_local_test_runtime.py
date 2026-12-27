@@ -815,6 +815,28 @@ def test_auto_workers_leave_half_the_available_memory_alone() -> None:
     assert auto_worker_count({}, cpus=16, available_bytes=1) == 1
 
 
+def test_auto_workers_scale_with_host_cpus_and_ram_while_keeping_small_hosts_capped() -> None:
+    from tests.local_test_runtime import HIGH_CAPACITY_MAX_AUTO_WORKERS, max_auto_workers
+
+    gib = 1024**3
+    # Small/shared hosts stay at the 12-worker cap (mew-dev 24c/20 GiB, CI 4c/16 GiB).
+    assert max_auto_workers({}, cpus=24, total_bytes=20 * gib) == 12
+    assert auto_worker_count({}, cpus=24, total_bytes=20 * gib, available_bytes=16 * gib) == 12
+    assert auto_worker_count({"CI": "true"}, cpus=4, total_bytes=16 * gib, available_bytes=14 * gib) == 4
+    # Medium host (32c / 64 GiB): scales to 16.
+    assert max_auto_workers({}, cpus=32, total_bytes=64 * gib) == 16
+    assert auto_worker_count({}, cpus=32, total_bytes=64 * gib, available_bytes=56 * gib) == 16
+    # High-capacity host (48c / 125 GiB): scales past 12 (24 idle workers, halves when busy).
+    assert max_auto_workers({}, cpus=48, total_bytes=125 * gib) == 31
+    assert auto_worker_count({}, cpus=48, total_bytes=125 * gib, available_bytes=100 * gib) == 24
+    assert auto_worker_count({}, cpus=48, busy_cpus=24.0, total_bytes=125 * gib, available_bytes=100 * gib) == 12
+    assert auto_worker_count({"CI": "true"}, cpus=48, total_bytes=125 * gib, available_bytes=100 * gib) == 31
+    assert auto_worker_count({"CI": "true"}, cpus=64, total_bytes=128 * gib, available_bytes=120 * gib) == HIGH_CAPACITY_MAX_AUTO_WORKERS
+    # Explicit override and available-memory guard still win on large hosts.
+    assert auto_worker_count({"PDW_PYTEST_MAX_WORKERS": "10"}, cpus=48, total_bytes=125 * gib, available_bytes=100 * gib) == 10
+    assert auto_worker_count({}, cpus=48, total_bytes=125 * gib, available_bytes=2 * gib) == 2
+
+
 def test_auto_workers_cap_only_to_explicit_node_ids(tmp_path) -> None:
     (tmp_path / "tests").mkdir()
     a = tmp_path / "tests" / "test_a.py"
@@ -1007,6 +1029,24 @@ def test_only_so_many_suites_own_a_postgres_on_one_host_at_once(tmp_path) -> Non
     second.release()
 
 
+def test_suite_slots_scale_with_host_capacity_and_honor_env_override(monkeypatch) -> None:
+    from tests import local_test_runtime as runtime_mod
+    from tests.local_test_runtime import default_max_suites
+
+    gib = 1024**3
+    assert default_max_suites(cpus=24, total_bytes=20 * gib) == 3
+    assert default_max_suites(cpus=4, total_bytes=16 * gib) == 3
+    monkeypatch.setattr(runtime_mod, "total_memory_bytes", lambda: None)
+    assert default_max_suites(cpus=48) == 3
+    assert default_max_suites(cpus=32, total_bytes=64 * gib) == 4
+    assert default_max_suites(cpus=48, total_bytes=96 * gib) == 6
+    assert default_max_suites(cpus=48, total_bytes=125 * gib) == 6
+    assert SuiteSlots.from_env({}, cpus=24, total_bytes=20 * gib)._slots == 3
+    assert SuiteSlots.from_env({}, cpus=48, total_bytes=125 * gib)._slots == 6
+    assert SuiteSlots.from_env({"PDW_TEST_MAX_SUITES": "5"}, cpus=48, total_bytes=125 * gib)._slots == 5
+    assert SuiteSlots.from_env({"PDW_TEST_MAX_SUITES": "2"}, cpus=24, total_bytes=20 * gib)._slots == 2
+
+
 def test_a_suite_holds_its_slot_from_before_docker_run_until_close() -> None:
     docker = FakeDocker()
     slots = FakeSlots()
@@ -1027,8 +1067,14 @@ def test_a_configured_database_url_takes_no_slot() -> None:
     assert slots.events == []
 
 
-def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_drift(tmp_path) -> None:
+def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_drift(tmp_path, monkeypatch) -> None:
+    from tests import local_test_runtime as runtime_mod
     from tests.local_test_runtime import PERSISTENT_PG_LABEL, persistent_postgres_enabled
+
+    # Fix host capacity to a small host (mew-dev: 24c / 20 GiB) so the default
+    # 3g tmpfs / 4096m cgroup assertion is deterministic on any machine.
+    monkeypatch.setattr(runtime_mod, "host_cpu_count", lambda: 24)
+    monkeypatch.setattr(runtime_mod, "total_memory_bytes", lambda: 20 * 1024**3)
 
     assert persistent_postgres_enabled({}) is True
     assert persistent_postgres_enabled({"CI": "true"}) is False
@@ -1505,19 +1551,55 @@ def test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster() -> None
 
 
 def test_the_persistent_cgroup_cap_covers_the_tmpfs_plus_postgres_itself() -> None:
-    from tests.local_test_runtime import _persistent_memory_limit, _persistent_postgres_args
+    from tests.local_test_runtime import (
+        _persistent_memory_limit,
+        _persistent_postgres_args,
+        _persistent_tmpfs_size,
+        warm_slots_per_worker,
+    )
 
+    gib = 1024**3
     assert _persistent_memory_limit({}, "3g") == "4096m"
     assert _persistent_memory_limit({}, "1536m") == "2560m"
+    assert _persistent_memory_limit({}, "6g") == "8192m"
+    assert _persistent_memory_limit({}, "12g") == "14336m"
     assert _persistent_memory_limit({}, None) == "1024m"
     assert _persistent_memory_limit({"PDW_TEST_PG_MEMORY": "6g"}, "3g") == "6g"
-    assert "max_connections=300" in _persistent_postgres_args(persistent=True)
+
+    # Small host (mew-dev 24c / 20 GiB) keeps conservative 3g / 300 / 64MB / 2 warm slots.
+    assert _persistent_tmpfs_size({}, total_bytes=20 * gib) == "3g"
+    small_args = _persistent_postgres_args(persistent=True, cpus=24, total_bytes=20 * gib)
+    assert "max_connections=300" in small_args
+    assert "shared_buffers=64MB" in small_args
+    assert warm_slots_per_worker({}, total_bytes=20 * gib) == 2
+
+    # Medium host (32c / 64 GiB) scales to 6g / 600 / 256MB / 4 warm slots.
+    assert _persistent_tmpfs_size({}, total_bytes=64 * gib) == "6g"
+    med_args = _persistent_postgres_args(persistent=True, cpus=32, total_bytes=64 * gib)
+    assert "max_connections=600" in med_args
+    assert "shared_buffers=256MB" in med_args
+    assert warm_slots_per_worker({}, total_bytes=64 * gib) == 4
+
+    # High-capacity host (48c / 125 GiB) scales to 12g / 600 / 256MB / 6 warm slots.
+    assert _persistent_tmpfs_size({}, total_bytes=125 * gib) == "12g"
+    large_args = _persistent_postgres_args(persistent=True, cpus=48, total_bytes=125 * gib)
+    assert "max_connections=600" in large_args
+    assert "shared_buffers=256MB" in large_args
+    assert warm_slots_per_worker({}, total_bytes=125 * gib) == 6
+    # Ephemeral containers keep 64MB shared_buffers inside their 1024m cgroup cap.
+    assert "shared_buffers=64MB" in _persistent_postgres_args(persistent=False, cpus=48, total_bytes=125 * gib)
+
+    # Explicit overrides always win.
+    assert _persistent_tmpfs_size({"PDW_TEST_PG_TMPFS_SIZE": "4g"}, total_bytes=125 * gib) == "4g"
+    assert _persistent_tmpfs_size({"PDW_TEST_PG_TMPFS_SIZE": "0"}, total_bytes=125 * gib) is None
     assert "max_connections=400" in _persistent_postgres_args(
-        persistent=True, env={"PDW_TEST_PG_MAX_CONNECTIONS": "400"}
+        persistent=True, env={"PDW_TEST_PG_MAX_CONNECTIONS": "400"}, cpus=48, total_bytes=125 * gib
     )
     assert "max_connections=300" in _persistent_postgres_args(
-        persistent=True, env={"PDW_TEST_PG_MAX_CONNECTIONS": "bogus"}
+        persistent=True, env={"PDW_TEST_PG_MAX_CONNECTIONS": "bogus"}, cpus=24, total_bytes=20 * gib
     )
+    assert warm_slots_per_worker({"PDW_TEST_PG_TMPFS_SIZE": "3g"}, total_bytes=125 * gib) == 2
+    assert warm_slots_per_worker({"PDW_TEST_WARM_SLOTS_PER_WORKER": "3"}, total_bytes=125 * gib) == 3
 
 
 def test_the_template_hash_covers_every_file_under_src(tmp_path, monkeypatch) -> None:
@@ -1660,6 +1742,36 @@ def test_a_reset_truncates_tables_that_reference_a_dirty_one_and_reclones_if_one
         assert fourth != third
         assert _run_sql(fourth, f'SELECT id FROM "{ns}_fk".seeded_child') == [(1,)]
         databases.release_slot(fourth)
+    finally:
+        databases.close()
+
+
+def test_warm_slot_recovers_when_its_persistent_helper_connection_is_terminated() -> None:
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker=_unique_worker())
+    try:
+        template = _warm_slot_fixture_template(databases)
+        ns = databases.namespace
+        first = databases.acquire_slot(template)
+        # First release opens and prepares the slot's persistent helper connection.
+        databases.release_slot(first)
+        assert databases._slot_by_url[first].conn is not None
+
+        second = databases.acquire_slot(template)
+        assert second == first
+        # Simulate a test that kills every other backend in its database (including
+        # our idle helper connection) and then writes rows.
+        _run_sql(
+            second,
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            f'INSERT INTO "{ns}_app".items (body) VALUES (\'after-kill\')',
+        )
+        databases.release_slot(second)
+
+        third = databases.acquire_slot(template)
+        assert third == first
+        assert _run_sql(third, f'SELECT count(*) FROM "{ns}_app".items') == [(0,)]
+        databases.release_slot(third)
     finally:
         databases.close()
 

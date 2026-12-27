@@ -80,10 +80,13 @@ and refused if it already holds the warehouse.
 
 - **Persistent (default outside CI; opted into by GitHub CI via `PDW_TEST_PG_PERSISTENT=1`).**
   One container per user, `pdw-test-pg-<uid>` (overridable via `PDW_TEST_PG_CONTAINER`), with
-  its data directory on a 3 GiB tmpfs (`PDW_TEST_PG_TMPFS_SIZE`), `autovacuum` off, and
-  `max_connections` defaulting to `300` (overridable via `PDW_TEST_PG_MAX_CONNECTIONS`; GitHub
-  CI sets `400` for the concurrent child-token test), reused by every later run. Its
-  cgroup cap is the tmpfs size plus 1 GiB, because tmpfs pages count against the cgroup.
+  its data directory on tmpfs (`PDW_TEST_PG_TMPFS_SIZE`: default `3g` on `<=32 GiB` hosts, `6g`
+  at `>=64 GiB`, `12g` at `>=96 GiB`), `autovacuum` off, `shared_buffers` (`64MB`, or `256MB`
+  at `>=64 GiB`), and `max_connections` defaulting to `300` (`600` on `>=32` CPUs and `>=64 GiB`;
+  overridable via `PDW_TEST_PG_MAX_CONNECTIONS`; GitHub CI sets `400` for the concurrent
+  child-token test), reused by every later run. Its cgroup cap is the tmpfs size plus 1 GiB
+  (`+2 GiB` on `>=6g` tmpfs), because tmpfs pages count against the cgroup. Concurrent suites
+  per host (`PDW_TEST_MAX_SUITES`) default to `3` (`4` on `>=32c/64 GiB`, `6` on `>=48c/96 GiB`).
   This disposable cluster uses minimal WAL and no replication senders.
   A container whose image or flags differ (its `pdw.test.config_hash` label) is replaced,
   but only when no live run is using it; otherwise the new run falls back to its own
@@ -132,8 +135,11 @@ Fixtures using `open_test_warehouse` reuse the initial schemas, grants and comme
 only for the first namespace in the cloned database. Fresh databases, additional
 namespaces and configured URLs still run the constructor setup.
 
-A Postgres test normally reuses a clone. Each worker keeps up to two warm databases (one
-per template it last used) and resets one after each test to what a fresh clone holds:
+A Postgres test normally reuses a clone. Each worker keeps up to two warm databases on
+`<=32 GiB` hosts (four at `>=64 GiB`, six at `>=96 GiB`; overridable via
+`PDW_TEST_WARM_SLOTS_PER_WORKER`), one per template it last used, with a persistent reset
+connection and prepared catalog/table queries on the hottest slots, and resets one after each
+test to what a fresh clone holds:
 
 1. end every other backend and wait for each to exit (temporary objects go with them);
 2. compare the catalogs with the fresh clone: a row count per catalog, and any catalog row
@@ -163,8 +169,9 @@ create-and-grant branch still runs every run.
 
 ## Workers
 
-Outside CI, `-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped at 12
-(`PDW_PYTEST_MAX_WORKERS`), at half of MemAvailable and at the number of explicit `::` node
+Outside CI, `-n auto` is half the idle CPUs (sampled from `/proc/stat`), capped at 12 on
+`<=32 GiB` hosts and scaling with host CPUs and total RAM up to 32 on high-capacity hosts
+(overridable via `PDW_PYTEST_MAX_WORKERS`), at half of MemAvailable and at the number of explicit `::` node
 IDs. When every target is a file or a node in a file, a local run starts with at least
 four workers before applying the CPU, memory, worker and node limits. Under `CI`
 (where the runner VM is dedicated to one job), `-n auto` uses 1 worker per CPU

@@ -24,6 +24,7 @@ from tests.local_test_runtime import (
     busy_cpus_now,
     callable_requires_postgres,
     direct_postgres_url,
+    host_cpu_count,
     names_only_files,
     provisions_template,
     schedule_key,
@@ -32,6 +33,7 @@ from tests.local_test_runtime import (
     subscription_tests_skip_reason,
     target_node_count,
     template_provisioner,
+    total_memory_bytes,
     use_worker_database,
     warehouse_database_name,
     worksteal_order,
@@ -225,13 +227,14 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
     if target_nodes is not None and target_nodes <= IN_PROCESS_MAX_NODES:
         return 0
     load_dotenv()
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    cpus = host_cpu_count()
     busy = 0.0 if os.environ.get("CI") else busy_cpus_now()
     return auto_worker_count(
         os.environ,
         cpus=cpus,
         busy_cpus=busy,
         available_bytes=available_memory_bytes(),
+        total_bytes=total_memory_bytes(),
         target_nodes=target_nodes,
         named_files=names_only_files(config.args, rootdir=Path(config.rootpath)),
     )
@@ -255,7 +258,7 @@ def _item_requires_postgres(item: pytest.Item) -> bool:
 def _runner_summary_line(config: pytest.Config) -> str:
     workers = config.stash.get(_XDIST_WORKERS, 0)
     mode = config.stash.get(_POSTGRES_MODE, "unknown")
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    cpus = host_cpu_count()
     worker_label = (
         f"{workers} xdist worker"
         if workers == 1
