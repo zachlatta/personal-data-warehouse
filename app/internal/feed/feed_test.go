@@ -164,32 +164,31 @@ func TestRankNeverRunsOneSourceThreeInARowWhileAnotherWaits(t *testing.T) {
 	}
 }
 
-func TestEnabledFlag(t *testing.T) {
-	for value, want := range map[string]bool{"": true, "1": true, "true": true, "0": false, "false": false, "OFF": false, "no": false} {
-		if got := Enabled(func(string) string { return value }); got != want {
-			t.Errorf("%q: got %v", value, got)
-		}
+func TestRegisterMountsNothingWithoutADatabase(t *testing.T) {
+	mux := http.NewServeMux()
+	if tools := Register(mux, Options{Auth: func(h http.Handler) http.Handler { return h }}); tools != nil {
+		t.Fatal("a module with no database returned tools")
+	}
+	if _, pattern := mux.Handler(&http.Request{Method: "GET", URL: mustURL(t, APIPath)}); pattern != "" {
+		t.Fatalf("a module with no database mounted %q", pattern)
 	}
 }
 
-func TestRegisterMountsNothingWhenDisabled(t *testing.T) {
-	mux := http.NewServeMux()
-	tools := Register(mux, Options{DatabaseURL: "postgres://unused", Getenv: func(string) string { return "0" },
-		Auth: func(h http.Handler) http.Handler { return h }})
-	if tools != nil {
-		t.Fatal("disabled module returned tools")
-	}
-	if _, pattern := mux.Handler(&http.Request{Method: "GET", URL: mustURL(t, APIPath)}); pattern != "" {
-		t.Fatalf("disabled module mounted %q", pattern)
-	}
-	enabled := Register(http.NewServeMux(), Options{DatabaseURL: "postgres://unused", Getenv: func(string) string { return "" },
-		Auth: func(h http.Handler) http.Handler { return h }})
-	names := []string{}
-	for _, tl := range enabled {
-		names = append(names, tl.Name())
-	}
-	if strings.Join(names, ",") != "feed_push,feed_get,feed_update,feed_remove,feed_restore,feed_history,feed_rank,feed_list,feed_save,feed_stats,feed_events" {
-		t.Fatalf("tools: %v", names)
+// The Feed has no off switch: the setting that was one changes nothing.
+func TestRegisterMountsTheFeedWhateverTheRetiredSettingSays(t *testing.T) {
+	for _, value := range []string{"", "0", "off"} {
+		t.Setenv("PDW_FEED_ENABLED", value)
+		mux := http.NewServeMux()
+		names := []string{}
+		for _, tl := range Register(mux, Options{DatabaseURL: "postgres://unused", Auth: func(h http.Handler) http.Handler { return h }}) {
+			names = append(names, tl.Name())
+		}
+		if strings.Join(names, ",") != "feed_push,feed_get,feed_update,feed_remove,feed_restore,feed_history,feed_rank,feed_list,feed_save,feed_stats,feed_events" {
+			t.Fatalf("%q: tools: %v", value, names)
+		}
+		if _, pattern := mux.Handler(&http.Request{Method: "GET", URL: mustURL(t, APIPath)}); pattern == "" {
+			t.Fatalf("%q: the Feed's routes are not mounted", value)
+		}
 	}
 }
 

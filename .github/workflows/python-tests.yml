@@ -61,6 +61,30 @@ jobs:
         if: always()
         run: uv run python -m tests.formal.mutation_worker_model
 
+  # Throwaway branch only: the phone checks of mobile-update.yml, which has no
+  # dispatch trigger. This never lands.
+  mobile:
+    name: Phone checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - if: "!cancelled()"
+        run: npx tsc --noEmit
+      - if: "!cancelled()"
+        run: npx expo lint
+      - if: "!cancelled()"
+        run: npm test
+
   # The Go strictness wall over app/ (app/.golangci.yml plus nilaway). Both
   # tools are pinned in the script, so CI and a local run lint identically.
   go-lint:

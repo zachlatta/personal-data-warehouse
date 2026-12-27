@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 
 import { FeedJumpController, consumeFeedJump, requestFeedJump, reviewDoorPreview } from './review-door.ts';
 import * as refresh from './refresh.ts';
+import { ApiError } from '../../lib/request.ts';
 
 function item(id, overrides = {}) {
   return {
@@ -55,7 +56,7 @@ test('requestFeedJump / consumeFeedJump is one-shot', () => {
 
 const require = createRequire(import.meta.url);
 
-function doorHarness({ page = null, pages = null, failure = null, feedEnabled = true, clock = null } = {}) {
+function doorHarness({ page = null, pages = null, failure = null, clock = null } = {}) {
   const state = [];
   const refs = [];
   const effectDeps = [];
@@ -112,7 +113,6 @@ function doorHarness({ page = null, pages = null, failure = null, feedEnabled = 
       pendingFeedEvents: () => [],
     },
     './refresh': refresh,
-    './index': { FEED_ENABLED: feedEnabled },
     './review-door': { reviewDoorPreview, requestFeedJump, consumeFeedJump },
     './feed-cache': { writeFeedCache: (p) => cacheWrites.push(p.items.map((i) => i.item_id)), readFeedCache: () => null },
     './offline': {
@@ -203,10 +203,11 @@ test('ReviewToFeedDoor shows the top unseen card, count, and one shown event for
   });
 });
 
-test('ReviewToFeedDoor renders nothing and logs nothing when 0 unseen or request fails', async () => {
+test('ReviewToFeedDoor renders nothing and logs nothing when 0 unseen, the request fails or the server has no Feed', async () => {
   for (const opts of [
     { page: { items: [], unseen_count: 0, generated_at: '' } },
     { failure: new Error('offline') },
+    { failure: new ApiError(404, 'Request failed (HTTP 404).') },
   ]) {
     const h = doorHarness(opts);
     assert.equal(h.render(), null);

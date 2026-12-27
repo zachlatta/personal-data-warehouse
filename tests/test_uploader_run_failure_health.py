@@ -227,7 +227,8 @@ def test_a_device_whose_source_cannot_be_read_is_failing_until_a_run_reads_it(wa
 def test_a_refused_argon_run_export_root_is_failing_until_it_can_be_read(warehouse, app, tmp_path):  # noqa: F811
     url, posts = app
     _provision_everything(warehouse)
-    exports = tmp_path.resolve() / "examplename" / "antigravity-sessions"
+    home = tmp_path.resolve() / "examplename"
+    exports = home / ".intelligence" / "antigravity-sessions"
     session = "intelligence-run-0a0a0a0a-1111-4222-8333-444444444444-5e55e55e-aaaa-4bbb-8ccc-dddddddddddd"
     logs = exports / session / ".system_generated" / "logs"
     logs.mkdir(parents=True)
@@ -237,8 +238,8 @@ def test_a_refused_argon_run_export_root_is_failing_until_it_can_be_read(warehou
     transcript.write_text(json.dumps({"created_at": datetime.now(tz=UTC).isoformat()}) + "\n")
     transcript.chmod(0o600)
     env = _device_env(
-        tmp_path / "home", url, AGENT_SESSIONS_ACCOUNT="owner@example.com", AGENT_SESSIONS_DEVICE="host-a",
-        AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR=exports, PDW_INGEST_PROJECT_DIR=tmp_path,
+        home, url, AGENT_SESSIONS_ACCOUNT="owner@example.com", AGENT_SESSIONS_DEVICE="host-a",
+        PDW_INGEST_PROJECT_DIR=tmp_path,
     )
 
     def look(number: int) -> str:

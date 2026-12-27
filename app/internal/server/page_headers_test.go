@@ -17,7 +17,6 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/config"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
-	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/webapp"
 )
 
@@ -113,8 +112,8 @@ func TestTheConsentPagePolicyLeavesFormActionOut(t *testing.T) {
 var cspNonce = regexp.MustCompile(`'nonce-[A-Za-z0-9+/]+'`)
 
 // The two pages shown inside cards keep exactly the headers they had before
-// PDW's other pages got theirs, with the switch on or off: a chat app's
-// sandboxed frame has no origin to list, so any framing rule breaks the card.
+// PDW's other pages got theirs: a chat app's sandboxed frame has no origin to
+// list, so any framing rule breaks the card.
 func TestTheInlineApprovalPagesKeepExactlyTheirOwnHeaders(t *testing.T) {
 	store := &appsMutationStore{requests: map[string]mutations.Request{"req-1": {ID: "req-1", Status: mutations.StatusPendingReview, Title: "Example request", Revision: 1}}}
 	mux, _, authSvc := newPageTestMux(store)
@@ -130,25 +129,22 @@ func TestTheInlineApprovalPagesKeepExactlyTheirOwnHeaders(t *testing.T) {
 	}
 	review := want("default-src 'none'; script-src NONCE; style-src 'unsafe-inline'; img-src https: data:; media-src " + pageTestOrigin + "; connect-src " + pageTestOrigin + "; form-action 'none'; base-uri 'none'")
 	token := want("default-src 'none'; script-src NONCE; style-src 'unsafe-inline'; img-src data:; connect-src " + pageTestOrigin + "; form-action 'none'; base-uri 'none'")
-	for _, flag := range []string{"", "off"} {
-		t.Setenv(pageheaders.EnabledEnv, flag)
-		for _, host := range pageTestHosts {
-			for _, page := range []struct {
-				path   string
-				status int
-				want   http.Header
-			}{
-				{signedPath(mutations.InlineReviewPath+"/requests/req-1", exp, authSvc.SignInlineReview("req-1", exp)), http.StatusOK, review},
-				{mutations.InlineReviewPath + "/requests/req-1", http.StatusForbidden, review},
-				{signedPath(mutations.ApprovalTokenInlinePath+"tok-1", exp, authSvc.SignInlineApprovalToken("tok-1", exp)), http.StatusOK, token},
-				{mutations.ApprovalTokenInlinePath + "tok-1", http.StatusForbidden, token},
-			} {
-				resp := pageRequest(mux, http.MethodGet, host, page.path, "")
-				got := resp.Header.Clone()
-				got.Set("Content-Security-Policy", cspNonce.ReplaceAllString(got.Get("Content-Security-Policy"), "NONCE"))
-				if resp.StatusCode != page.status || !sameHeaders(got, page.want) {
-					t.Errorf("%s%s (switch %q): %d\n got %v\nwant %d %v", host, page.path, flag, resp.StatusCode, got, page.status, page.want)
-				}
+	for _, host := range pageTestHosts {
+		for _, page := range []struct {
+			path   string
+			status int
+			want   http.Header
+		}{
+			{signedPath(mutations.InlineReviewPath+"/requests/req-1", exp, authSvc.SignInlineReview("req-1", exp)), http.StatusOK, review},
+			{mutations.InlineReviewPath + "/requests/req-1", http.StatusForbidden, review},
+			{signedPath(mutations.ApprovalTokenInlinePath+"tok-1", exp, authSvc.SignInlineApprovalToken("tok-1", exp)), http.StatusOK, token},
+			{mutations.ApprovalTokenInlinePath + "tok-1", http.StatusForbidden, token},
+		} {
+			resp := pageRequest(mux, http.MethodGet, host, page.path, "")
+			got := resp.Header.Clone()
+			got.Set("Content-Security-Policy", cspNonce.ReplaceAllString(got.Get("Content-Security-Policy"), "NONCE"))
+			if resp.StatusCode != page.status || !sameHeaders(got, page.want) {
+				t.Errorf("%s%s: %d\n got %v\nwant %d %v", host, page.path, resp.StatusCode, got, page.status, page.want)
 			}
 		}
 	}
@@ -230,24 +226,6 @@ func TestOnlyPagesGetPageHeaders(t *testing.T) {
 		}
 		if want, ok := c.headers["Cache-Control"]; ok && c.resp.Header.Get("Cache-Control") != want {
 			t.Errorf("%s: Cache-Control = %q, want %q", c.name, c.resp.Header.Get("Cache-Control"), want)
-		}
-	}
-}
-
-func TestTheSwitchReturnsPagesToHowTheyWere(t *testing.T) {
-	mux, _, _ := newPageTestMux(&appsMutationStore{})
-	t.Setenv(pageheaders.EnabledEnv, "off")
-	for _, host := range pageTestHosts {
-		for _, path := range pagePaths() {
-			resp := pageRequest(mux, http.MethodGet, host, path, "")
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("%s%s: status %d", host, path, resp.StatusCode)
-			}
-			for _, name := range pageHeaderNames {
-				if got := resp.Header.Values(name); len(got) != 0 {
-					t.Errorf("%s%s: %s = %q with the switch off", host, path, name, got)
-				}
-			}
 		}
 	}
 }

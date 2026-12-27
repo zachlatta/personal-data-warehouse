@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as refresh from './refresh.ts';
+import { ApiError } from '../../lib/request.ts';
 
 const require = createRequire(import.meta.url);
 const MIN = 60_000;
@@ -137,16 +138,18 @@ test('fetchFeedShared gives concurrent callers one request', async () => {
   assert.equal(h.fetches(), 2);
 });
 
-test('refreshOfflineCopy fetches and syncs with the foreground trigger, and swallows an offline failure', async () => {
+test('refreshOfflineCopy fetches and syncs with the foreground trigger, and swallows an offline failure or a server with no Feed', async () => {
   const h = harness({ pages: [page(['a', 'b'])] });
   await h.mod.refreshOfflineCopy(config, 'foreground');
   assert.equal(h.fetches(), 1);
   assert.deepEqual(h.prefetches.map((p) => p.trigger), ['foreground']);
 
-  const offline = harness({ failure: new TypeError('Network request failed') });
-  await offline.mod.refreshOfflineCopy(config, 'foreground');
-  assert.equal(offline.prefetches.length, 0);
-  assert.equal(offline.writes.length, 0);
+  for (const failure of [new TypeError('Network request failed'), new ApiError(404, 'Request failed (HTTP 404).')]) {
+    const failed = harness({ failure });
+    await failed.mod.refreshOfflineCopy(config, 'foreground');
+    assert.equal(failed.prefetches.length, 0);
+    assert.equal(failed.writes.length, 0);
+  }
 });
 
 test('refreshOfflineCopy skips the request while the Feed tab is in front (its own load syncs)', async () => {

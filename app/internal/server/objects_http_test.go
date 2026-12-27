@@ -18,7 +18,6 @@ import (
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/config"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/objectstore"
-	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 )
 
 func objectsTestHandler(store objectstore.ObjectStore, maxBytes int64) http.Handler {
@@ -495,7 +494,7 @@ func TestObjectDownloadNamesASlackFile(t *testing.T) {
 }
 
 // The app's own mux, over a Drive that holds a mail attachment and a Google
-// document, with the page security headers both on and off.
+// document.
 func TestTheAppHandsOverStoredFilesAsFiles(t *testing.T) {
 	files := map[string]struct{ name, mimeType, wantName, disposition string }{
 		"mailfile":  {"Invoice für März.html", "text/html", "Invoice für März.html", "attachment"},
@@ -516,24 +515,21 @@ func TestTheAppHandsOverStoredFilesAsFiles(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "name": file.name, "mimeType": file.mimeType})
 	}))
 	t.Cleanup(drive.Close)
-	for _, pageHeaders := range []string{"1", "0"} {
-		t.Setenv(pageheaders.EnabledEnv, pageHeaders)
-		authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
-		mux := NewMux(config.Config{
-			BaseURL: pageTestOrigin, SecretToken: muxAPITestSecret,
-			ObjectStoreBackend: "google_drive", ObjectStoreGoogleDriveFolderID: "folder",
-			ObjectStoreGoogleDriveDisableAuth: true, ObjectStoreGoogleDriveAPIBaseURL: drive.URL,
-		}, authSvc, fakeRunner{})
-		for id, file := range files {
-			exp := time.Now().Add(time.Hour)
-			target := objectsPathPrefix + id + "?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=" + authSvc.SignObjectDownload(id, "", exp)
-			resp := pageRequest(mux, http.MethodGet, pageTestHosts[0], target, "")
-			body, _ := io.ReadAll(resp.Body)
-			if resp.StatusCode != http.StatusOK || string(body) != scriptedDocument {
-				t.Fatalf("%s: %d %q", id, resp.StatusCode, body)
-			}
-			assertStoredFileHeaders(t, resp.Header, file.disposition, file.wantName)
+	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
+	mux := NewMux(config.Config{
+		BaseURL: pageTestOrigin, SecretToken: muxAPITestSecret,
+		ObjectStoreBackend: "google_drive", ObjectStoreGoogleDriveFolderID: "folder",
+		ObjectStoreGoogleDriveDisableAuth: true, ObjectStoreGoogleDriveAPIBaseURL: drive.URL,
+	}, authSvc, fakeRunner{})
+	for id, file := range files {
+		exp := time.Now().Add(time.Hour)
+		target := objectsPathPrefix + id + "?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=" + authSvc.SignObjectDownload(id, "", exp)
+		resp := pageRequest(mux, http.MethodGet, pageTestHosts[0], target, "")
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || string(body) != scriptedDocument {
+			t.Fatalf("%s: %d %q", id, resp.StatusCode, body)
 		}
+		assertStoredFileHeaders(t, resp.Header, file.disposition, file.wantName)
 	}
 }
 

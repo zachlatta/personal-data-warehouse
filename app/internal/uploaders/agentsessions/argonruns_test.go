@@ -317,21 +317,38 @@ func makeSummaries(t *testing.T, dir, id, title, workspace string) {
 	}
 }
 
-func TestDirsFromEnvArgonRunExportsIsOptInAndFollowsTheArgonOptOut(t *testing.T) {
-	env := func(values map[string]string) func(string) string {
-		return func(name string) string { return values[name] }
+// The root is where the runner puts it, in this user's home, with no setting:
+// one that used to name it changes nothing.
+func TestDirsFromEnvReadsTheStandardArgonRunExportsUnlessArgonIsOff(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := DirsFromEnv(env(nil)).ArgonRunExports; got != "" {
-		t.Fatalf("default = %q, want disabled", got)
+	t.Setenv("HOME", home)
+	standard := filepath.Join(home, ".intelligence", "antigravity-sessions")
+	for name, old := range map[string]string{"absent": "", "elsewhere": "/srv/t/exports"} {
+		env := func(key string) string {
+			if key == "AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR" {
+				return old
+			}
+			return ""
+		}
+		if got := DirsFromEnv(env).ArgonRunExports; got != standard {
+			t.Fatalf("with the retired setting %s: %q, want %q", name, got, standard)
+		}
 	}
-	got := DirsFromEnv(env(map[string]string{"AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR": "/srv/t/.intelligence/antigravity-sessions"})).ArgonRunExports
-	if got != "/srv/t/.intelligence/antigravity-sessions" {
-		t.Fatalf("set = %q", got)
+
+	if err := os.MkdirAll(standard, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	export := runDir(testRunA, testSession)
+	writeExport(t, standard, export, "{}\n")
+	if got := strings.Join(exportIDs(Discover(DirsFromEnv(func(string) string { return "" }))), ","); got != ArgonTool+":"+export {
+		t.Fatalf("Discover = %q, want the export", got)
+	}
+
 	t.Setenv("AGENT_SESSIONS_ARGON_SESSIONS_DIR", "")
-	t.Setenv("AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR", "/srv/t/.intelligence/antigravity-sessions")
-	dirs := DirsFromEnv(os.Getenv)
-	if dirs.ArgonSessions != "" || dirs.ArgonRunExports != "" {
+	if dirs := DirsFromEnv(os.Getenv); dirs.ArgonSessions != "" || dirs.ArgonRunExports != "" {
 		t.Fatalf("blanking the Argon root disables every Argon root, got %+v", dirs)
 	}
 }
@@ -490,7 +507,7 @@ func TestArgonRunExportIsCheckedAgainWhenRead(t *testing.T) {
 	}
 }
 
-// The runner's warning names a configured root it cannot use, so a refused
+// The runner's warning names a root it cannot use, so a refused
 // root is not a silently empty source.
 func TestRunnerWarnsOnceAboutAnUnusableExportRoot(t *testing.T) {
 	root := exportRoot(t)
