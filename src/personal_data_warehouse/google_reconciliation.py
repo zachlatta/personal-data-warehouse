@@ -22,8 +22,8 @@ minutes behind has caught up by then.
 
 A gap whose harmlessness is proven, item by item, from what PDW stored and what
 Google answered in this comparison is *explained*: old copies of a cancelled
-series, and purged spam or trash. It leaves both totals, and every gap that
-stays keeps the reason why (``gap_reasons_json``, ``explained_json``).
+series, and purged spam or trash. It leaves both totals. An item still missing at
+Google keeps the reason why; one missing in PDW has none (``gap_reasons_json``).
 
 An incomplete listing (quota, run-time cap, ``incompleteSearch``, an error) has
 NULL counts, gaps and dates and says why, so a partial count cannot be read as

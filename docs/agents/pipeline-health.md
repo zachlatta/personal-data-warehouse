@@ -788,8 +788,8 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
   instance). An occurrence cancelled by itself, edited or moved, one without such a twin and one
   with a missing date stay gaps. Drive: the sync's own file query, so files the account owns,
   without folders or trash, dated by `createdTime`.
-- **Every gap says why, and only proof takes one out.** `gap_reasons` counts what Google
-  answered for each item of `missing_at_google` and what could not be shown
+- **A gap at Google says why, and only proof takes one out.** `gap_reasons` counts what Google
+  answered for each item of `missing_at_google` (never `missing_in_pdw`) and what was not shown
   (`google_404:not_spam_or_trash`, `google_404:series_404`, `not_looked_up`). `explained` counts
   the differences proven harmless: `cancelled_series_copies` (above); `forgotten_series_copies`,
   the same when Google answers 404 or 410 for both series and instance, but the series event it
@@ -827,8 +827,8 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
   (`ReadOnlyGoogle`), and it writes no sync state and no `base_*` row. Gaps are reported,
   never repaired.
 - **A full mail load looks for deletions itself** (`GmailSyncRunner._full_sync`: a new mailbox,
-  or a history cursor Gmail dropped). Its first pass's history id is kept over the retries, as
-  `full_from:<id>` in `ops.gmail_sync_state.last_sync_type` with `last_history_id` 0. After a
+  a history cursor Gmail dropped, or `GMAIL_FORCE_FULL_SYNC`). Its first pass's history id is kept
+  over retries, as `full_from:<id>` in `ops.gmail_sync_state.last_sync_type`, `last_history_id` 0. After a
   whole, unfiltered listing it looks up the mail PDW holds and the listing lacks, and marks the
   404s deleted, which blanks their text like any deletion. Over 2,000 of them, or a login that
   names another mailbox, marks nothing: the log and the run's `deletions_not_checked` say so.
