@@ -286,6 +286,7 @@ test('real MutationReview screen flushes live email editor HTML on Approve befor
   const approvalTokens = require('./approval-tokens.ts');
   const makeRequest = () => ({
     id: 'req-1',
+    revision: 3,
     title: 'Send email',
     status: 'pending_review',
     created_at: '2026-11-24T00:00:00Z',
@@ -362,12 +363,10 @@ test('real MutationReview screen flushes live email editor HTML on Approve befor
         rejectMutationRequest: async () => req,
         removeMutation: async () => req.mutations[0],
         restoreMutation: async () => req.mutations[0],
-        updateEmailMutation: async (_cfg, reqId, mutId, input) => {
-          updatedCalls.push({ reqId, mutId, input });
-          return req.mutations[0];
+        editMutation: async (_cfg, reqId, mutId, fields, revision) => {
+          updatedCalls.push({ reqId, mutId, fields, revision });
+          return { mutation: req.mutations[0], request: req, revision: revision + 1, status: req.status };
         },
-        updateSlackMessageMutation: async () => req.mutations[0],
-        updateTextMessageMutation: async () => req.mutations[0],
       },
       '@/lib/format': { formatWhen: () => '', pretty: (v) => JSON.stringify(v) },
       '@/lib/mutation-review': mutationReview,
@@ -420,31 +419,22 @@ test('real MutationReview screen flushes live email editor HTML on Approve befor
   // Approve MUST flush the live editor HTML and save it before holding the decision.
   {
     const { card, approveBtn, updatedCalls, heldDecisions } = mountScreen();
-    const flushedInput = {
-      delivery_mode: 'send',
-      editor_format: 'html',
-      body_edited: true,
-      message: { to: ['alex@example.com'], subject: 'Hello', body_html: '<p>couldX</p>', body_text: 'couldX' },
-    };
-    card.props.onRegisterEmailFlush(async () => flushedInput);
+    const flushedFields = { delivery_mode: 'send', editor_format: 'html', body_edited: true, 'message.body_html': '<p>couldX</p>', 'message.body_text': 'couldX' };
+    card.props.onRegisterEmailFlush(async () => flushedFields);
     await approveBtn.props.onPress();
     assert.equal(updatedCalls.length, 1);
-    assert.equal(updatedCalls[0].input.message.body_html, '<p>couldX</p>');
+    assert.equal(updatedCalls[0].fields['message.body_html'], '<p>couldX</p>');
+    assert.equal(updatedCalls[0].revision, 3);
     assert.equal(heldDecisions.length, 1);
   }
 
   // Case 2: Pending state held a stale edit, but user backspaced back to baseline
-  // right before tapping Approve -> flush returns null -> NO updateEmailMutation call.
+  // right before tapping Approve -> flush returns null -> NO editMutation call.
   {
     const { card, approveBtn, updatedCalls, heldDecisions } = mountScreen();
     card.props.onPendingChange({
       kind: 'email',
-      input: {
-        delivery_mode: 'send',
-        editor_format: 'html',
-        body_edited: true,
-        message: { to: ['alex@example.com'], subject: 'Hello', body_html: '<p>stale</p>', body_text: 'stale' },
-      },
+      fields: { delivery_mode: 'send', editor_format: 'html', body_edited: true, 'message.body_html': '<p>stale</p>', 'message.body_text': 'stale' },
     });
     card.props.onRegisterEmailFlush(async () => null);
     await approveBtn.props.onPress();

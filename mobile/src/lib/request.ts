@@ -2,9 +2,12 @@
 // the body: receiving headers alone must not leave a spinner up indefinitely.
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  // What the server answered with, when it was a JSON object.
+  body: Record<string, unknown>;
+  constructor(status: number, message: string, body: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -29,7 +32,7 @@ export async function requestJson<T>(
         ? parsed.error
         : response.status === 401 ? 'Your sign-in has expired. Open Settings to reconnect.'
           : response.status >= 500 ? 'PDW is unavailable. Please try again shortly.' : `Request failed (HTTP ${response.status}).`;
-      throw new ApiError(response.status, message);
+      throw new ApiError(response.status, message, parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {});
     }
     if (parsed === undefined) throw new ApiError(502, 'PDW returned an unreadable response. Please try again.');
     return parsed as T;

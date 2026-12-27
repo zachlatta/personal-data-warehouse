@@ -24,7 +24,7 @@ Keystore or the iOS Keychain (`expo-secure-store`).
 | --- | --- |
 | Timeline (tiers default to `self`, `direct`, `cc`) | `GET /api/timeline`, `GET /api/timeline/item` |
 | Mutations (needs review / past) | `GET /api/mutations/requests[?status=…]` |
-| Review one request: approve, deny, skip an email (and take the skip back), edit an email | `GET /api/mutations/requests/{id}`, `POST …/approve`, `POST …/reject`, `POST …/mutations/{mid}/remove`, `POST …/mutations/{mid}/restore`, `POST …/mutations/{mid}/update-email` |
+| Review one request: approve, deny, skip an email (and take the skip back), edit an email | `GET /api/mutations/requests/{id}`, `POST …/approve`, `POST …/reject`, `POST …/mutations/{mid}/remove`, `POST …/mutations/{mid}/restore`, `POST …/mutations/{mid}/edit?expected_revision=N` |
 | Approval tokens (a row atop Review: waiting / active counts): pending, active and past token requests | `GET /api/mutations/approval-tokens[?status=…&limit=…]` |
 | One approval token (a push alert's `/approval-tokens/<id>` route): narrow and approve, deny, revoke, audit log. High-risk (explicit opt-in) operations start unchecked and need an explicit confirmation; a request a token decided carries an "Approved by temporary token" badge | `GET /api/mutations/approval-tokens/{id}`, `POST …/approve`, `POST …/deny`, `POST …/revoke` |
 | Alerts: the global on/off switch for timeline notifications and the ledger of every one sent (delivered / opened / skipped / failed, paged by `next_cursor`) | `GET /api/notifications[?limit=&before=]`, `POST /api/notifications/settings` |
@@ -90,8 +90,12 @@ asks for a reason.
   each part as text (`editor_text`, `signature_text`, `quoted_text`) beside the
   HTML the web editor uses — and `assembleEmailBody` reassembles the stored
   body in the order the server splits it again (editor, signature, quote).
-  Save posts to `update-email` and reloads: approval sends what is stored,
-  never what is on screen, so an unsaved edit is visibly unsaved.
+  An edit is saved on the way to approving, because approval sends what is
+  stored, never what is on screen; an unsaved edit is visibly unsaved.
+  Emails, Slack messages and texts all save through the shared `edit` route
+  (`editMutation` in `src/lib/api.ts`), which takes only what changed and the
+  revision the screen showed. When the request changed or was decided since,
+  PDW saves nothing, the screen says so, and the typed text stays to copy.
   Tap an outgoing attachment to review it without leaving the proposal: images
   and text display natively, PDFs preview on iOS, and Share / Save opens other
   formats in an installed app or saves them to Files. Previewing never changes

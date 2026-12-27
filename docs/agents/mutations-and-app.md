@@ -702,8 +702,10 @@ review frame and on the card page. The phone app edits messages only.
   `field_errors` by path; 409 with `conflict: true` means the request changed or was decided since
   revision N. The revision is checked under the lock approval takes, so an edit and an approval of
   one revision cannot both win. Approve takes `expected_revision` too; the web surfaces always send
-  it. The routes phone builds in use still call (`update-email`, `update-slack-message`,
-  `update-text-message`) are translated to the same edit (`edit_legacy.go`).
+  it. The phone saves emails, Slack messages and texts here too, with the revision its screen
+  showed. Phone builds from before that call `update-email`, `update-slack-message` and
+  `update-text-message`, which are translated to the same edit until none is installed
+  (`edit_legacy.go`).
 - **The form's code (`static/mutation_editor.js`) loads when a form is first opened**, on the web page
   and the card page, which keeps a request inside its byte budget. Everything a request needs to be
   seen or decided loads with the page, so a form that is late or fails leaves the change drawn whole
@@ -1178,7 +1180,7 @@ executor is local, in two halves (`app/internal/mutationworkers/androidmessages`
   dropped SSH session is `failed_retryable`, safe because of the check. Nothing is
   reclaimed from a stale `executing` claim.
 - **Edit before sending.** `POST .../mutations/<id>/edit` with `{"fields": {"text": …}}` (web
-  review textarea; the phone app's `TextMessageCard` still calls `update-text-message`) replaces the words of a pending text, bumps the
+  review textarea and the phone app's `TextMessageCard`) replaces the words of a pending text, bumps the
   revision and marks `preview.text_message.edited`. The number is not editable. The phone
   app saves an unsaved edit before Send.
 - **Review.** `hydrateAndroidMessagesPreviews` names the contact card(s) for the number and

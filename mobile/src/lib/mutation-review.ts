@@ -19,6 +19,8 @@ type MutationLike = {
   payload?: Record<string, unknown>;
   preview?: Record<string, unknown>;
   result?: Record<string, unknown>;
+  // The request's revision this row was read at, when the header is newer.
+  shown_revision?: number;
   // The server's reviewer model of a gmail.send_email mutation (email_view.go).
   email?: unknown;
 };
@@ -1749,8 +1751,6 @@ export type GmailEmailVariant = {
   cc: string[];
   bcc: string[];
   subject: string;
-  bodyHTML: string;
-  bodyText: string;
   editorHTML: string;
   signatureHTML: string;
   signatureText: string;
@@ -1758,7 +1758,6 @@ export type GmailEmailVariant = {
   quotedText: string;
   replyToThreadId: string;
   inReplyTo: string;
-  references: string[];
 };
 
 export type GmailEmailReplyThread = { threadId: string; subject: string; messages: GmailReviewMessage[] };
@@ -1812,7 +1811,6 @@ function decodeHTMLEntities(value: string): string {
 }
 
 function gmailEmailVariant(raw: Record<string, unknown>, fallback: { id: string; title: string; selected: boolean }): GmailEmailVariant {
-  const rawBodyHTML = text(raw.body_html);
   const rawBodyText = text(raw.body_text);
   const editorHTML = text(raw.editor_html) || (rawBodyText ? emailPlainTextToHTML(rawBodyText) : '');
   const signatureHTML = text(raw.signature_html);
@@ -1826,8 +1824,6 @@ function gmailEmailVariant(raw: Record<string, unknown>, fallback: { id: string;
     cc: list(raw.cc),
     bcc: list(raw.bcc),
     subject: text(raw.subject),
-    bodyHTML: rawBodyHTML,
-    bodyText: rawBodyText,
     editorHTML,
     signatureHTML,
     signatureText: typeof raw.signature_text === 'string' ? raw.signature_text.trim() : htmlFragmentText(signatureHTML),
@@ -1835,7 +1831,6 @@ function gmailEmailVariant(raw: Record<string, unknown>, fallback: { id: string;
     quotedText: text(raw.quoted_text),
     replyToThreadId: text(raw.reply_to_thread_id),
     inReplyTo: text(raw.in_reply_to),
-    references: list(raw.references),
   };
 }
 
@@ -2039,70 +2034,47 @@ export function splitEmailAddressList(value: string): string[] {
 
 export type GmailEmailEdits = { to: string; cc: string; bcc: string; subject: string; editorHTML: string; bodyEdited: boolean };
 
-export type GmailEmailUpdateInput = {
+// An edit's fields, by their path in the stored payload.
+export type EmailEditFields = {
   delivery_mode: 'send' | 'draft';
-  selected_variant_id: string;
-  editor_format: 'html';
-  body_edited: boolean;
-  message: {
-    to: string[];
-    cc: string[];
-    bcc: string[];
-    subject: string;
-    body_text: string;
-    body_html: string;
-    reply_to_thread_id: string;
-    in_reply_to: string;
-    references: string[];
-  };
+  selected_variant_id?: string;
+  'message.to'?: string[];
+  'message.cc'?: string[];
+  'message.bcc'?: string[];
+  'message.subject'?: string;
+  'message.body_html'?: string;
+  'message.body_text'?: string;
+  editor_format?: 'html';
+  body_edited?: boolean;
 };
+export type MessageEditFields = { text: string };
+export type MutationEditFields = EmailEditFields | MessageEditFields;
 
-// The variant's stored body, rebuilt from its parts only when the server sent
-// none (a payload without an email view).
-function storedEmailBody(variant: GmailEmailVariant): { body_html: string; body_text: string } {
-  if (variant.bodyHTML && variant.bodyText) return { body_html: variant.bodyHTML, body_text: variant.bodyText };
-  const rebuilt = assembleEmailBody({
-    editorHTML: variant.editorHTML,
-    signatureHTML: variant.signatureHTML,
-    signatureText: variant.signatureText,
-    quotedHTML: variant.quotedHTML,
-    quotedText: variant.quotedText,
-  });
-  return { body_html: variant.bodyHTML || rebuilt.body_html, body_text: variant.bodyText || rebuilt.body_text };
-}
-
-// The body of POST …/mutations/<id>/update-email: the edited fields over the
-// variant's own reply headers, which the phone never shows. The server keeps the
-// stored reply_to_message_id and re-derives the thread and headers from it.
-// When bodyEdited is false (only To/Cc/Bcc/Subject/delivery mode changed), the
-// variant's stored body_html and body_text are preserved verbatim.
-export function gmailEmailUpdateInput(variant: GmailEmailVariant, edits: GmailEmailEdits, deliveryMode: 'send' | 'draft'): GmailEmailUpdateInput {
-  const body = edits.bodyEdited
-    ? assembleEmailBody({
-        editorHTML: edits.editorHTML,
-        signatureHTML: variant.signatureHTML,
-        signatureText: variant.signatureText,
-        quotedHTML: variant.quotedHTML,
-        quotedText: variant.quotedText,
-      })
-    : storedEmailBody(variant);
-  return {
-    delivery_mode: deliveryMode,
-    selected_variant_id: variant.id,
-    editor_format: 'html',
-    body_edited: edits.bodyEdited,
-    message: {
-      to: splitEmailAddressList(edits.to),
-      cc: splitEmailAddressList(edits.cc),
-      bcc: splitEmailAddressList(edits.bcc),
-      subject: edits.subject.trim(),
-      body_text: body.body_text,
-      body_html: body.body_html,
-      reply_to_thread_id: variant.replyToThreadId,
-      in_reply_to: variant.inReplyTo,
-      references: variant.references,
-    },
-  };
+// What an email edit sends, as the web composer does (mutation_messages.js):
+// only what changed, over the version it was typed in. PDW keeps the rest, the
+// files and the thread it answers among it.
+export function gmailEmailEditFields(variant: GmailEmailVariant, edits: GmailEmailEdits, deliveryMode: 'send' | 'draft'): EmailEditFields {
+  const shown = gmailEmailEditsFor(variant);
+  const fields: EmailEditFields = { delivery_mode: deliveryMode };
+  if (variant.id) fields.selected_variant_id = variant.id;
+  if (edits.to !== shown.to) fields['message.to'] = splitEmailAddressList(edits.to);
+  if (edits.cc !== shown.cc) fields['message.cc'] = splitEmailAddressList(edits.cc);
+  if (edits.bcc !== shown.bcc) fields['message.bcc'] = splitEmailAddressList(edits.bcc);
+  if (edits.subject !== shown.subject) fields['message.subject'] = edits.subject.trim();
+  if (edits.bodyEdited) {
+    const body = assembleEmailBody({
+      editorHTML: edits.editorHTML,
+      signatureHTML: variant.signatureHTML,
+      signatureText: variant.signatureText,
+      quotedHTML: variant.quotedHTML,
+      quotedText: variant.quotedText,
+    });
+    fields['message.body_html'] = body.body_html;
+    fields['message.body_text'] = body.body_text;
+    fields.editor_format = 'html';
+    fields.body_edited = true;
+  }
+  return fields;
 }
 
 export function gmailEmailEditsFor(variant: GmailEmailVariant): GmailEmailEdits {
@@ -2393,19 +2365,22 @@ export const MUTATION_PAGE_SIZE = 50;
 
 export type MutationsPage = { offset: number; limit: number; total: number; next_offset: number | null };
 
-type PagedRequest = RequestLike & { id: string; mutations_page?: MutationsPage; partial?: boolean };
+type PagedRequest = RequestLike & { id: string; revision?: number; mutations_page?: MutationsPage; partial?: boolean };
 
 // mergeMutationPage folds one page read from the API into what the screen
 // already holds: the header (status, counts, revision) is the page's, a row
 // the page carries replaces the held one, and rows past it stay loaded. Pages
 // are read in order from the start and a mutation is never deleted (a dropped
-// one changes status), so the loaded rows are always the first N.
+// one changes status), so the loaded rows are always the first N. A row kept
+// under a newer header remembers the revision it was read at (shownRevision).
 export function mergeMutationPage<T extends PagedRequest>(current: T | null, page: T): T {
   const held = current && current.id === page.id ? current.mutations ?? [] : [];
   if (!held.length) return page;
   const incoming = page.mutations ?? [];
   const byId = new Map(incoming.map((mutation) => [mutation.id, mutation]));
-  const merged = held.map((mutation) => byId.get(mutation.id) ?? mutation);
+  const heldAt = current?.revision;
+  const keep = (mutation: MutationLike) => (heldAt === page.revision || mutation.shown_revision ? mutation : { ...mutation, shown_revision: heldAt });
+  const merged = held.map((mutation) => byId.get(mutation.id) ?? keep(mutation));
   const known = new Set(held.map((mutation) => mutation.id));
   for (const mutation of incoming) if (!known.has(mutation.id)) merged.push(mutation);
   const total = page.mutation_count ?? merged.length;
@@ -2414,6 +2389,28 @@ export function mergeMutationPage<T extends PagedRequest>(current: T | null, pag
     mutations: merged,
     mutations_page: { offset: 0, limit: merged.length, total, next_offset: merged.length < total ? merged.length : null },
   };
+}
+
+// The request's revision that one mutation on screen was read at: what an edit
+// of it names, so an edit never overwrites a version nobody saw here.
+export function shownRevision(request: PagedRequest, mutationId: string): number {
+  const row = (request.mutations ?? []).find((mutation) => mutation.id === mutationId);
+  return row?.shown_revision ?? request.revision ?? 0;
+}
+
+// The request after a change this phone made itself. PDW raises the revision by
+// one for it; a larger step holds someone else's change too, which this screen
+// has not shown, so it is never taken over.
+export function withOwnChange<T extends PagedRequest>(request: T): T {
+  return typeof request.revision === 'number' ? { ...request, revision: request.revision + 1 } : request;
+}
+
+// The request after an edit was saved: the change as it is stored now.
+export function withSavedEdit<T extends PagedRequest>(request: T, saved: { mutation: MutationLike; revision: number }): T {
+  const mutations = (request.mutations ?? []).map((mutation) => (mutation.id === saved.mutation.id ? saved.mutation : mutation));
+  const next = { ...request, mutations };
+  // An edit that changed nothing raises nothing.
+  return saved.revision > (request.revision ?? 0) ? withOwnChange(next) : next;
 }
 
 // withMutationStatus applies what a drop answered — the status and revision —
