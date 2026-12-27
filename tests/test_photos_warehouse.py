@@ -105,6 +105,7 @@ def _photo_asset_row(**overrides) -> dict:
         "thumbnail_storage_key": "photos/derived/thumbnails/sha-thumb.jpg",
         "thumbnail_storage_file_id": "drive-th1",
         "thumbnail_storage_url": "",
+        "thumbnail_source_sha256": "",
         "created_at": _TS,
         "updated_at": _TS,
         "sync_version": 1,

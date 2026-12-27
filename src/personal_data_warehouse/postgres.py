@@ -6538,6 +6538,9 @@ class PostgresWarehouse(PipelineHealthViews):
         results without depending on any one source's ensure_* path.
         """
         self._ensure_table_group(["file_attachment_enrichments", "audio_transcripts"])
+        # The runner looks for a photo's reading of the same original.
+        if "original_content_sha256" not in self._present_columns("photo_canonical_renditions"):
+            self.ensure_photos_tables()
         self._ensure_search_views_if_possible()
 
     def ensure_audio_transcript_tables(self) -> None:
@@ -13859,7 +13862,8 @@ class PostgresWarehouse(PipelineHealthViews):
     def insert_attachment_enrichments(self, rows: list[dict[str, Any]]) -> None:
         # Only audio enrichments have a speech model; every other writer
         # (vision, text extraction) leaves it absent rather than spelling ''.
-        rows = [{"transcription_model": "", **row} for row in rows]
+        # Only a copied reading is marked reused.
+        rows = [{"transcription_model": "", "is_reused": 0, **row} for row in rows]
         self._insert_rows("file_attachment_enrichments", rows, ATTACHMENT_ENRICHMENT_COLUMNS)
 
     def ensure_google_drive_source_tables(self) -> None:
@@ -25998,6 +26002,10 @@ class PostgresWarehouse(PipelineHealthViews):
         # logical photo — the identity runner's 1280px JPEG thumbnail — shaped
         # for FileEnrichmentSource's default column names. Video-only assets
         # and assets whose thumbnail has not been generated yet are excluded.
+        # original_content_sha256 is the exact file the thumbnail was rendered
+        # from: recorded when it was made, and for older thumbnails known only
+        # when the photo has one still file. Otherwise '', because a photo can
+        # hold files merged on looks alone.
         self._ensure_view(
             "photo_canonical_renditions",
             """
@@ -26013,7 +26021,16 @@ class PostgresWarehouse(PipelineHealthViews):
                 a.thumbnail_storage_key AS storage_key,
                 a.thumbnail_storage_file_id AS storage_file_id,
                 a.thumbnail_storage_url AS storage_url,
-                a.capture_ts
+                a.capture_ts,
+                COALESCE(
+                    NULLIF(a.thumbnail_source_sha256, ''),
+                    (
+                        SELECT CASE WHEN count(DISTINCT l.content_sha256) = 1 THEN min(l.content_sha256) END
+                        FROM @photo_asset_files l
+                        WHERE l.photo_id = a.photo_id AND l.role IN ('original', 'edited')
+                    ),
+                    ''
+                ) AS original_content_sha256
             FROM @photo_assets a
             WHERE a.kind = 'image' AND a.thumbnail_content_sha256 != ''
             """,

@@ -1235,14 +1235,17 @@ def test_c31_step_name_is_the_workflows() -> None:
     assert all(run.startswith("uv run pytest") for run in runs)
 
 
-@pytest.mark.parametrize(("transcripts", "agent_runs", "frames", "expected"), [
-    (0, 0, 0, "not graded"), (1, 0, 0, "red"), (0, 1, 0, "red"), (0, 0, 1, "red"),
+@pytest.mark.parametrize(("transcripts", "agent_runs", "originals", "frames", "expected"), [
+    (0, 0, 0, 0, "not graded"), (1, 0, 0, 0, "red"), (0, 1, 0, 0, "red"), (0, 0, 1, 0, "red"), (0, 0, 0, 1, "red"),
 ])
-def test_c32_is_red_when_the_same_content_was_paid_for_twice(monkeypatch, transcripts, agent_runs, frames, expected) -> None:
+def test_c32_is_red_when_the_same_content_was_paid_for_twice(
+    monkeypatch, transcripts, agent_runs, originals, frames, expected
+) -> None:
     monkeypatch.setattr(contract_audit, "pdw_sql", _answers({
         "transcriptions paid for twice": [{"contents": 20, "twice": transcripts}],
         "enrichment runs paid for twice": [
             {"task_type": "example_enrichment", "contents": 30, "twice": agent_runs}],
+        "originals paid for by two tasks": [{"contents": 30, "twice": originals}],
         "identical screen frames paid for twice": [{"contents": 40, "twice": frames}],
         "enrichment tasks not keyed by content": [{"task_type": "example_review", "runs": 5}],
     }))

@@ -336,7 +336,8 @@ Serverside, `photos_drive_inbox_sensor` + `photos_drive_ingest` consume the inbo
 `base_apple_photos.files`; the `photo_identity` asset dedups renditions into logical photos
 (`derived_photos.assets` + `derived_photos.asset_files` link/audit rows, 256-bit dhash fingerprints in
 `derived_enrichment.media_fingerprints`, 1280px JPEG thumbnails in Drive); `photo_enrichment` runs the
-vision agent once per logical photo over `marts_photos.canonical_renditions`; the `photo`
+vision agent once per logical photo over `marts_photos.canonical_renditions` (an original that
+is also an attachment [is read once](other-sources.md#one-original-one-paid-reading)); the `photo`
 timeline adapter emits one event per photo with the AI caption in `search_text`.
 
 Photos SQL starting points are `base_apple_photos.files` (raw renditions), `derived_photos.assets` (one row

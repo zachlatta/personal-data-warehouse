@@ -119,6 +119,25 @@ and candidate query all live in `file_attachment_enrichment.py`; each source is 
 `FileEnrichmentSource` descriptor. That enrichment text is folded into the parent WhatsApp
 message's timeline search document and surfaced by `search_text()` under `source = 'whatsapp'`.
 
+### One original, one paid reading
+
+The photo task reads a 1280px thumbnail and the attachment tasks read the original, so the two
+checksums differ. `marts_photos.canonical_renditions.original_content_sha256` is the exact file a
+thumbnail was rendered from (`thumbnail_source_sha256`, recorded when it is made; for older
+thumbnails, the photo's only still). It is `''` when that is unknown, and then nothing is shared:
+one photo can hold files merged because they look alike, and `best_file_sha256` can change after
+the thumbnail was made, so neither proves the same file.
+
+Before paying, `FileAttachmentEnrichmentRunner` takes a short claim on the original's checksum
+(`task_type = 'original_file_reading'` in `ops.ai_processing_claims`), then looks for a finished
+reading of any form of it, then for another task's logged run whose worker died before storing it.
+What it finds is stored for this item with `is_reused = 1`, redacted if the item is a photo, and no
+agent runs. The claim also keeps two attachment sources from buying the same bytes. It is deleted
+when the reader finishes and expires with its lease if the reader died. A failed, unreadable or
+unsupported form says nothing about the other. `force_prompt_version=True` rereads on purpose and
+copies nothing. Count paid readings from `ops.ai_processing_agent_runs` and free ones from
+`derived_enrichment.file_attachment_enrichments.is_reused`.
+
 ## Hacker News (his items, his lists, and every discussion under them)
 
 **Start at `base_hacker_news.items`**, or at the timeline with `sources => ARRAY['hacker_news']`.

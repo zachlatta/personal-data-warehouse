@@ -621,6 +621,7 @@ class PhotoIdentityRunner:
             "thumbnail_storage_key": str(stored.get("storage_key", "")),
             "thumbnail_storage_file_id": str(stored.get("storage_file_id", "")),
             "thumbnail_storage_url": str(stored.get("storage_url", "")),
+            "thumbnail_source_sha256": primary.content_sha256,
         }
 
 
@@ -689,6 +690,7 @@ def _thumbnail_block(asset: Mapping[str, Any] | None) -> dict[str, Any]:
         "thumbnail_storage_key": str(asset.get("thumbnail_storage_key", "") or ""),
         "thumbnail_storage_file_id": str(asset.get("thumbnail_storage_file_id", "") or ""),
         "thumbnail_storage_url": str(asset.get("thumbnail_storage_url", "") or ""),
+        "thumbnail_source_sha256": str(asset.get("thumbnail_source_sha256", "") or ""),
     }
 
 

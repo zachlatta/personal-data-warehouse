@@ -1442,6 +1442,22 @@ def c32_enrichment() -> Verdict:
               GROUP BY task_type, subject_id, prompt_version, model
               HAVING max(started_at) > now() - interval '7 days') x
         GROUP BY task_type ORDER BY task_type""")
+    # A photo run's subject is a thumbnail and an attachment run's is the
+    # original, so grouping by subject cannot see one file bought by both.
+    originals = pdw_sql("originals paid for by two tasks", """
+        SELECT count(*) AS contents, count(*) FILTER (WHERE tasks > 1) AS twice
+        FROM (SELECT count(DISTINCT r.task_type) AS tasks
+              FROM ops.ai_processing_agent_runs r
+              LEFT JOIN (SELECT content_sha256, min(original_content_sha256) AS original
+                         FROM marts_photos.canonical_renditions
+                         WHERE original_content_sha256 <> '' GROUP BY content_sha256) p
+                ON r.task_type = 'photo_enrichment' AND p.content_sha256 = r.subject_id
+              WHERE r.status = 'completed'
+                AND r.task_type IN ('photo_enrichment', 'gmail_attachment_enrichment', 'whatsapp_media_enrichment',
+                                    'apple_messages_attachment_enrichment', 'apple_notes_attachment_enrichment',
+                                    'scan_enrichment')
+              GROUP BY COALESCE(p.original, r.subject_id)
+              HAVING max(r.started_at) > now() - interval '7 days') x""")
     # Two frames can hold identical bytes; a reading copied from the other
     # (is_reused) cost nothing.
     frames = pdw_sql("identical screen frames paid for twice", """
@@ -1458,11 +1474,12 @@ def c32_enrichment() -> Verdict:
         WHERE status = 'completed' AND started_at > now() - interval '7 days'
           AND subject_id !~ '^[0-9a-f]{64}$' AND task_type <> 'screen_timelapse_description'
         GROUP BY task_type ORDER BY task_type""")
-    if not transcripts or not runs or not frames or skipped is None:
-        return _unavailable("C32", title, "derived_voice_memos.transcription_runs, ops.ai_processing_agent_runs "
-                            "or derived_screen_timelapse.descriptions")
+    if not transcripts or not runs or not originals or not frames or skipped is None:
+        return _unavailable("C32", title, "derived_voice_memos.transcription_runs, ops.ai_processing_agent_runs, "
+                            "marts_photos.canonical_renditions or derived_screen_timelapse.descriptions")
     twice = {r["task_type"]: _n(r, "twice") for r in runs if _n(r, "twice")}
-    for name, row in (("transcription", transcripts[0]), ("identical screen frames", frames[0])):
+    for name, row in (("transcription", transcripts[0]), ("originals read by two tasks", originals[0]),
+                      ("identical screen frames", frames[0])):
         if _n(row, "twice"):
             twice[name] = _n(row, "twice")
     left_out = [f"{r['task_type']} ({_n(r, 'runs')} runs)" for r in skipped]

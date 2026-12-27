@@ -574,3 +574,34 @@ def test_runner_video_asset_gets_no_thumbnail_or_fingerprint(warehouse):
     asset = warehouse._query_dicts("SELECT * FROM @photo_assets")[0]
     assert asset["kind"] == "video"
     assert warehouse._query("SELECT count(*) FROM @photo_canonical_renditions")[0][0] == 0
+
+
+def test_the_thumbnail_keeps_naming_the_file_it_was_made_from(warehouse):
+    # The phone's copy arrives first and gives the photo its thumbnail. The
+    # original then becomes the best file, and the thumbnail is not remade.
+    warehouse.ensure_photos_tables()
+    photo = synthetic_photo(23)
+    original, copied = image_bytes(photo), image_bytes(photo, format="JPEG", quality=80)
+    store = FakeObjectStore({"b-original": original, "b-copy": copied})
+
+    def sync(day: int) -> dict:
+        PhotoIdentityRunner(
+            warehouse=warehouse, object_store=store, logger=_Logger(),
+            now=lambda: datetime(2026, 6, day, 12, 0, tzinfo=UTC),
+        ).sync()
+        (asset,) = warehouse._query_dicts("SELECT * FROM @photo_assets")
+        return asset
+
+    _seed_file(
+        warehouse, table="android_photos_files", source="android_photos", native_id="DCIM/copy.jpg",
+        sha=_sha(copied), blob_id="b-copy", mime="image/jpeg", filename="copy.jpg",
+        record={"android_record": {}},
+    )
+    assert sync(2)["thumbnail_source_sha256"] == _sha(copied)
+
+    _seed_file(warehouse, native_id="UUID-1", sha=_sha(original), blob_id="b-original",
+               ingested_at=_TS + timedelta(seconds=1))
+    merged = sync(3)
+    assert merged["best_file_sha256"] == _sha(original)
+    assert merged["thumbnail_source_sha256"] == _sha(copied)
+    assert warehouse._query("SELECT original_content_sha256 FROM @photo_canonical_renditions") == [(_sha(copied),)]

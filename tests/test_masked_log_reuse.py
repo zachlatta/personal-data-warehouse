@@ -113,6 +113,8 @@ class Pass:
         self.warehouse.complete_ai_processing_claim(
             content_sha256=claim["content_sha256"], task_type=self.task_type, prompt_version=self.prompt_version,
             run_id=claim["run_id"], completed_at=NOW)
+        # A worker that lived to complete its claim also let go of the original file.
+        self.warehouse._command("DELETE FROM @agent_claims WHERE task_type = 'original_file_reading'")
 
 
 class AttachmentPass(Pass):

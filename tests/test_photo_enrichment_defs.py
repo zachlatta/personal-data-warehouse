@@ -49,7 +49,7 @@ def test_photo_enrichment_source_targets_canonical_renditions() -> None:
     assert "personal photo" in PHOTOS_SOURCE.vision_instructions
     assert "capture_context" in PHOTOS_SOURCE.vision_instructions
     assert "`pdw`" in PHOTOS_SOURCE.vision_instructions
-    assert PHOTOS_SOURCE.extra_columns == ("photo_id",)
+    assert PHOTOS_SOURCE.extra_columns == ("photo_id", "original_content_sha256")
 
 
 def test_photo_enrichment_runner_wires_capture_context(monkeypatch) -> None:

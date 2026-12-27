@@ -142,6 +142,9 @@ ATTACHMENT_ENRICHMENT_COLUMNS = (
     # cleaned up (AssemblyAI's speech_model_used); '' for every non-audio
     # enrichment. Recorded, never part of the key.
     "transcription_model",
+    # 1 when the row is a copy of a reading another run paid for (the same
+    # bytes, or the same original seen as a photo and as an attachment).
+    "is_reused",
 )
 
 CALENDAR_EVENT_COLUMNS = (
@@ -1452,6 +1455,9 @@ PHOTO_ASSET_COLUMNS = (
     "thumbnail_storage_key",
     "thumbnail_storage_file_id",
     "thumbnail_storage_url",
+    # The exact file the thumbnail was rendered from. best_file_sha256 is not
+    # it: a better file can join later while the first thumbnail stays.
+    "thumbnail_source_sha256",
     "created_at",
     "updated_at",
     "sync_version",

@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import tempfile
 from typing import Any, Callable
+from uuid import uuid4
 
 import pillow_heif
 from PIL import Image, ImageFile, ImageOps, UnidentifiedImageError
@@ -71,6 +72,12 @@ DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS = 14
 # How long one worker holds a paid run's claim before another may take it over:
 # the default agent timeout (1800 s) plus five minutes to store the answer.
 DEFAULT_AI_CLAIM_LEASE_SECONDS = 2100
+# The claim every source takes on the ORIGINAL file while it reads one form of
+# it. Each source's own claim is keyed by its task type (and a photo's by its
+# thumbnail's checksum), so those never meet. This one is only a lock: it is
+# deleted when the reader finishes, and the stored reading is what says "done".
+ORIGINAL_CLAIM_TASK_TYPE = "original_file_reading"
+ORIGINAL_CLAIM_PROMPT_VERSION = "any"
 
 STATUS_OK = "agent_ok"
 STATUS_NOT_USEFUL = "agent_not_useful"
@@ -395,10 +402,20 @@ PHOTOS_SOURCE = FileEnrichmentSource(
     # No deterministic PDF stage; the canonical rendition is always a JPEG.
     pdf_requires_prior_extraction=False,
     vision_instructions=photo_vision_instructions(),
-    # photo_id lets the context builder join back to photos.assets.
-    extra_columns=("photo_id",),
+    # photo_id lets the context builder join back to photos.assets;
+    # original_content_sha256 is the exact file the thumbnail was made from.
+    extra_columns=("photo_id", "original_content_sha256"),
     # The Pixel's screenshots (and any photo) can show a key, token or card on screen.
     redact_sensitive_text=True,
+)
+
+FILE_ENRICHMENT_SOURCES = (
+    GMAIL_SOURCE,
+    WHATSAPP_SOURCE,
+    APPLE_MESSAGES_SOURCE,
+    APPLE_NOTES_SOURCE,
+    SCANS_SOURCE,
+    PHOTOS_SOURCE,
 )
 
 # Backwards-friendly aliases retained for the Gmail-specific call sites/tests
@@ -491,7 +508,7 @@ class FileAttachmentEnrichmentRunner:
                 self._logger.info(
                     "[%s/%s] enriching %s %s", index, len(candidates), self._source.label, label
                 )
-                status = self._sync_candidate_with_claim(candidate)
+                status = self._sync_original(candidate)
             except AttachmentUnsupportedError as exc:
                 # Positively identified as a format the vision pass does not
                 # handle. Terminal and distinct from "corrupt", so coverage
@@ -598,16 +615,11 @@ class FileAttachmentEnrichmentRunner:
         output: Mapping[str, Any],
         prompt: str,
         result: AgentRunResult,
+        is_reused: bool = False,
     ) -> str:
-        """Redact, cap and store one valid answer, whether just paid for or recovered."""
-        text = attachment_enrichment_text(output)
-        if text and self._source.redact_sensitive_text:
-            from personal_data_warehouse.card_redaction import redact
-
-            text = redact(text, conversation=False)
+        """Store one valid answer, whether just paid for, recovered or another task's."""
+        text = self._storable_text(attachment_enrichment_text(output))
         status = STATUS_OK if text else STATUS_NOT_USEFUL
-        if len(text) > self._text_max_chars:
-            text = text[: self._text_max_chars]
         self._warehouse.insert_attachment_enrichments(
             [
                 self._enrichment_row(
@@ -617,10 +629,19 @@ class FileAttachmentEnrichmentRunner:
                     error="",
                     prompt=prompt,
                     result=result,
+                    is_reused=is_reused,
                 )
             ]
         )
         return status
+
+    def _storable_text(self, text: str) -> str:
+        """Redact as this source requires, then cap."""
+        if text and self._source.redact_sensitive_text:
+            from personal_data_warehouse.card_redaction import redact
+
+            text = redact(text, conversation=False)
+        return text[: self._text_max_chars]
 
     def _record_failure(
         self, candidate: Mapping[str, Any], *, error: str, status: str = STATUS_ERROR
@@ -655,6 +676,7 @@ class FileAttachmentEnrichmentRunner:
         error: str,
         prompt: str,
         result: AgentRunResult | None,
+        is_reused: bool = False,
     ) -> dict[str, Any]:
         updated_at = self._now()
         elapsed_ms = 0
@@ -678,6 +700,7 @@ class FileAttachmentEnrichmentRunner:
             "ai_processed_at": processed_at,
             "updated_at": updated_at,
             "sync_version": int(updated_at.timestamp() * 1000),
+            "is_reused": int(is_reused),
         }
 
     def _record_agent_result(self, result: AgentRunResult) -> None:
@@ -748,28 +771,30 @@ class FileAttachmentEnrichmentRunner:
             """,
             (str(candidate.get("content_sha256", "")), self._prompt_version, [STATUS_OK, STATUS_NOT_USEFUL]),
         )
-        if not rows:
-            return None
-        updated_at = self._now()
-        self._warehouse.insert_attachment_enrichments(
-            [
-                {
-                    **rows[0],
-                    "ai_provider": self.enrichment_provider,
-                    "ai_model": self._model,
-                    "ai_source_status": str(candidate.get("source_status", "")),
-                    "updated_at": updated_at,
-                    "sync_version": int(updated_at.timestamp() * 1000),
-                }
-            ]
+        return self._store_copy(candidate, rows[0]) if rows else None
+
+    def _store_copy(self, candidate: Mapping[str, Any], reading: Mapping[str, Any]) -> str:
+        """Store a finished reading as this candidate's own, marked as reused."""
+        status = str(reading["text_extraction_status"])
+        row = self._enrichment_row(
+            candidate,
+            text=self._storable_text(str(reading["text"])),
+            status=status,
+            error="",
+            prompt="",
+            result=None,
+            is_reused=True,
         )
-        return str(rows[0]["text_extraction_status"])
+        # When the file was really read; updated_at says when it was copied.
+        self._warehouse.insert_attachment_enrichments([{**row, "ai_processed_at": reading["ai_processed_at"]}])
+        return status
 
     def _recover_completed_attachment_run(
         self,
         candidate: Mapping[str, Any],
         *,
         completed_run: Mapping[str, Any] | None,
+        is_reused: bool = False,
     ) -> str | None:
         if completed_run and logged_output_is_masked(completed_run.get("final_output_json") or ""):
             return self._copy_stored_reading(candidate)
@@ -792,7 +817,128 @@ class FileAttachmentEnrichmentRunner:
             completed_at=completed_run.get("completed_at") or self._now(),
             events=[],
         )
-        return self._store_output(candidate, output=output, prompt="", result=recovered_result)
+        return self._store_output(
+            candidate, output=output, prompt="", result=recovered_result, is_reused=is_reused
+        )
+
+    def _sync_original(self, candidate: Mapping[str, Any]) -> str | None:
+        """Read one candidate unless its original file was read, or is being read, elsewhere.
+
+        The original can reach PDW as a photo and as an attachment, or through
+        two attachment sources. The claim on it is taken first and never waited
+        for, so there is no lock order to get wrong. Finished work is looked for
+        only while holding it: whoever held it before has stored its reading by
+        the time it lets go. A dead holder's claim expires with its lease.
+        """
+        content_sha256 = str(candidate.get("content_sha256", ""))
+        original = str(candidate.get("original_content_sha256") or "") or content_sha256
+        key = {
+            "content_sha256": original,
+            "task_type": ORIGINAL_CLAIM_TASK_TYPE,
+            "prompt_version": ORIGINAL_CLAIM_PROMPT_VERSION,
+            "run_id": f"claim-{uuid4().hex[:24]}",
+        }
+        claimed = self._warehouse.claim_ai_processing(
+            **key, subject_id=original, claimed_at=self._now(), lease_seconds=self._claim_lease_seconds
+        )
+        if not claimed["acquired"]:
+            self._logger.info(
+                "skipping %s %s: its original is being read by another worker",
+                self._source.label,
+                content_sha256[:12],
+            )
+            return None
+        try:
+            status = self._sync_claimed_original(candidate, original=original)
+        except Exception:
+            self._warehouse.release_ai_processing_claim(**key)
+            raise
+        self._warehouse.release_ai_processing_claim(**key)
+        return status
+
+    def _sync_claimed_original(self, candidate: Mapping[str, Any], *, original: str) -> str | None:
+        # A forced pass is a deliberate reread, so it does not settle for a copy.
+        if not self._force_prompt_version:
+            content_sha256 = str(candidate.get("content_sha256", ""))
+            forms = sorted({content_sha256, original, *self._photo_forms(original)})
+            reading = self._finished_reading(content_sha256=content_sha256, forms=forms)
+            if reading is not None:
+                if (reading["content_sha256"], reading["ai_provider"]) == (content_sha256, self.enrichment_provider):
+                    return None  # stored since the candidates were listed
+                status = self._store_copy(candidate, reading)
+            else:
+                status = self._recover_other_task_run(candidate, forms=forms)
+            if status is not None:
+                self._logger.info(
+                    "reused a finished reading of the same original for %s %s",
+                    self._source.label,
+                    content_sha256[:12],
+                )
+                return status
+        return self._sync_candidate_with_claim(candidate)
+
+    def _photo_forms(self, original: str) -> list[str]:
+        """Thumbnails rendered from exactly this file, which are what the photo task reads."""
+        rows = self._warehouse._query_dicts(
+            """
+            SELECT r.content_sha256
+            FROM @photo_canonical_renditions r
+            WHERE r.photo_id IN (SELECT f.photo_id FROM @photo_files f WHERE f.content_sha256 = %s)
+              AND r.original_content_sha256 = %s
+            """,
+            (original, original),
+        )
+        return [str(row["content_sha256"]) for row in rows]
+
+    def _finished_reading(self, *, content_sha256: str, forms: list[str]) -> dict[str, Any] | None:
+        """The best stored agent reading of any form, this candidate's own first."""
+        rows = self._warehouse._query_dicts(
+            f"""
+            SELECT content_sha256, ai_provider, text, text_extraction_status, ai_processed_at
+            FROM {ENRICHMENT_TABLE}
+            WHERE content_sha256 = ANY(%s)
+              AND starts_with(ai_provider, 'agent_')
+              AND ai_prompt_version <> ''
+              AND text_extraction_status = ANY(%s)
+            ORDER BY (content_sha256 = %s AND ai_provider = %s) DESC,
+                     (content_sha256 = %s) DESC,
+                     (text_extraction_status = %s) DESC,
+                     updated_at DESC
+            LIMIT 1
+            """,
+            (
+                forms,
+                list(COMPLETED_STATUSES),
+                content_sha256,
+                self.enrichment_provider,
+                content_sha256,
+                STATUS_OK,
+            ),
+        )
+        return rows[0] if rows else None
+
+    def _recover_other_task_run(self, candidate: Mapping[str, Any], *, forms: list[str]) -> str | None:
+        """Store the answer of another task's worker that was paid for and died before storing it.
+
+        This task's own dead run is recovered under its own claim. A masked or
+        emptied log is not an answer, so the file is then read again.
+        """
+        others = [source for source in FILE_ENRICHMENT_SOURCES if source.task_type != self._source.task_type]
+        runs = self._warehouse._query_dicts(
+            """
+            SELECT r.*
+            FROM @agent_runs r
+            JOIN unnest(%s::text[], %s::text[]) AS o(task_type, prompt_version)
+              ON o.task_type = r.task_type AND o.prompt_version = r.prompt_version
+            WHERE r.status = 'completed' AND r.subject_id = ANY(%s)
+            ORDER BY r.completed_at DESC
+            """,
+            ([source.task_type for source in others], [source.prompt_version for source in others], forms),
+        )
+        for run in runs:
+            if self._parse_valid_attachment_output(run) is not None:
+                return self._recover_completed_attachment_run(candidate, completed_run=run, is_reused=True)
+        return None
 
     def _sync_candidate_with_claim(self, candidate: Mapping[str, Any]) -> str | None:
         content_sha256 = str(candidate.get("content_sha256", ""))

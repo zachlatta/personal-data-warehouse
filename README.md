@@ -1811,7 +1811,9 @@ The sync creates and maintains:
 - `ops.ai_processing_agent_runs`, `ops.ai_processing_agent_run_events`,
   `ops.ai_processing_agent_run_tool_calls`: containerized Codex/Claude run audit logs
 - `ops.ai_processing_claims`: one lease per (content checksum, task, prompt version), taken before
-  a paid attachment, photo or screen run so that no two workers buy the same answer
+  a paid attachment, photo or screen run so that no two workers buy the same answer. Attachment and
+  photo runs first hold a second lease on the original file's checksum (`original_file_reading`),
+  deleted when they finish
 - `base_slack.account_identities`: authenticated Slack user identity for each synced Slack account/team
 - `base_plaid.items`, `base_plaid.accounts`, `base_plaid.transactions`, `base_plaid.investment_securities`,
   `base_plaid.investment_holdings`, `base_plaid.investment_transactions`, and `base_plaid.liabilities`: raw,
@@ -1859,7 +1861,8 @@ Attachments that cannot be extracted still get metadata rows with `text_extracti
 `gmail_attachment_enrichments`: the same agent-vision pipeline now also enriches downloaded
 WhatsApp image/PDF media (the `whatsapp_media_enrichment` asset), keyed by `content_sha256`
 under each source's own `task_type`/`prompt_version`. A file finished under any prompt version or
-source is not read again. The agent can look up names and the parent message with the read-only
+source is not read again, and a photo and an attachment that are the same original file share one
+paid reading: the second is stored as a copy with `is_reused = 1`. The agent can look up names and the parent message with the read-only
 `pdw` CLI. See `file_attachment_enrichment.py`.
 
 ## Pipeline Freshness and Health

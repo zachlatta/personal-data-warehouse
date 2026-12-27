@@ -224,6 +224,26 @@ def test_c32_names_what_it_did_not_judge(paid_once) -> None:
     assert "fixed rules" in verdict.evidence
 
 
+def _photo(wh, *stills: str, source: str = "") -> None:
+    _insert(wh, "photo_assets", photo_id="ph1", kind="image", thumbnail_content_sha256="b" * 64,
+            thumbnail_source_sha256=source)
+    for still in stills:
+        _insert(wh, "photo_asset_files", source="example", account="a@example.com", source_native_id=still,
+                role="original", content_sha256=still, photo_id="ph1")
+
+
+def test_c32_finds_an_original_two_tasks_paid_for(paid_once) -> None:
+    _photo(paid_once, "d" * 64, "e" * 64, source="d" * 64)
+    # Merged into the same photo, but not the file its thumbnail was made from.
+    _agent_run(paid_once, "run-similar", "gmail_attachment_enrichment", "e" * 64, "1 day")
+    assert contract_audit.c32_enrichment().status == contract_audit.NOT_GRADED
+
+    _agent_run(paid_once, "run-same", "gmail_attachment_enrichment", "d" * 64, "60 days")
+    verdict = contract_audit.c32_enrichment()
+    assert verdict.status == contract_audit.RED, verdict.evidence
+    assert "paid for twice: {'originals read by two tasks': 1}" in verdict.evidence
+
+
 @pytest.mark.parametrize(("again", "named"), [
     (lambda wh: _transcription(wh, "memo-old", "a" * 64, "60 days"), "transcription"),
     (lambda wh: _agent_run(wh, "run-old", "photo_enrichment", "b" * 64, "60 days"), "photo_enrichment"),

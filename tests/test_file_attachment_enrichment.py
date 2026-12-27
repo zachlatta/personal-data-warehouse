@@ -102,6 +102,13 @@ class FakeWarehouse:
     def fail_ai_processing_claim(self, **kwargs) -> None:
         self.failed_claims.append(kwargs)
 
+    def release_ai_processing_claim(self, **_kwargs) -> None:
+        pass
+
+    # No other task has read the file; tests/test_original_file_reuse.py covers that.
+    def _query_dicts(self, _sql: str, _params=None) -> list[dict]:
+        return []
+
     def load_completed_agent_run_for_subject(self, **_kwargs) -> dict | None:
         return self.prior_run
 
@@ -238,7 +245,7 @@ def test_a_recovered_answer_is_stored_exactly_like_a_paid_one() -> None:
     output = {**useful_output(), "visible_text": [f"Card {card}"]}
     content = png_bytes()
 
-    paid = FakeWarehouse([(*candidate_row(content)[:10], "photo-1")])
+    paid = FakeWarehouse([(*candidate_row(content)[:10], "photo-1", "")])
     make_runner(paid, FakeAgent(output), FakeObjectStore(content), source=PHOTOS_SOURCE).sync(limit=10)
 
     recovered = FakeWarehouse(paid.candidate_rows)
