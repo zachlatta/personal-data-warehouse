@@ -596,6 +596,7 @@ type event struct {
 
 func (b *browser) read(from io.Reader) {
 	reader := bufio.NewReader(from)
+	parents := map[string]string{} // a frame's session to that of the frame around it
 	for {
 		raw, err := reader.ReadBytes(0)
 		if err != nil {
@@ -625,23 +626,35 @@ func (b *browser) read(from io.Reader) {
 			if ev.SessionID == "" {
 				continue
 			}
+			parents[ev.Params.SessionID] = ev.SessionID
 			for _, step := range watchFrames {
 				b.send(ev.Params.SessionID, step.method, step.params)
 			}
 		case "Target.detachedFromTarget":
-			detached := ev.Params.SessionID
+			// The browser says only that the outer frame is gone, not the frames in it.
+			gone := []string{ev.Params.SessionID}
+			for i := 0; i < len(gone); i++ {
+				delete(parents, gone[i])
+				for session, parent := range parents {
+					if parent == gone[i] {
+						gone = append(gone, session)
+					}
+				}
+			}
 			b.mu.Lock()
 			owner := b.owner
 			// A frame that is gone never answers what it was asked.
 			for id, sent := range b.replies {
-				if sent.session == detached {
+				if slices.Contains(gone, sent.session) {
 					delete(b.replies, id)
 					sent.reply <- reply{Error: &struct{ Message string }{"the frame is gone"}}
 				}
 			}
 			b.mu.Unlock()
 			if owner != nil {
-				owner.dropSession(detached)
+				for _, session := range gone {
+					owner.dropSession(session)
+				}
 			}
 		case "Fetch.requestPaused":
 			b.mu.Lock()
