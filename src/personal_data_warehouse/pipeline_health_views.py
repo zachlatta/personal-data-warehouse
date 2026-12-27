@@ -1328,7 +1328,7 @@ class PipelineHealthViews:
                    END AS missing_at_google_unchecked,
                    CASE WHEN listing_complete = 1 THEN pdw_cancelled_series_copies
                    END AS pdw_cancelled_series_copies,
-                   -- Empty in the rows from before these two were kept.
+                   -- Empty when the listing was incomplete or the row is older than these.
                    NULLIF(gap_reasons_json, '')::jsonb AS gap_reasons,
                    NULLIF(explained_json, '')::jsonb AS explained
             FROM judged
