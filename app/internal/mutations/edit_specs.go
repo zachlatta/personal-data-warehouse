@@ -74,6 +74,9 @@ type editField struct {
 	// End marks a datetime that ends a range: an all-day end is stored as the
 	// day after the last one.
 	End bool `json:"end,omitempty"`
+	// Timed marks a datetime that is never a whole day, nor one end of an event
+	// with another.
+	Timed bool `json:"timed,omitempty"`
 	// Columns are the parts of each row of a list; a list with none is of plain
 	// texts. Add lets a reviewer add rows.
 	Columns []editColumn `json:"columns,omitempty"`
@@ -125,6 +128,9 @@ type editSpec struct {
 	Lookup bool
 	// Siblings marks a kind whose lookup needs the request's other changes.
 	Siblings bool
+	// Judged marks a kind a save judges again: the review shows the new verdict
+	// before it offers to approve, so a save and an approval are never one press.
+	Judged bool
 }
 
 // editSpecs is keyed by the stored operation.
@@ -167,7 +173,7 @@ var editSpecs = map[string]editSpec{
 	GoogleDriveRemovePermissionOperation: {
 		Nothing: "Nothing to edit: this only removes the access shown.",
 	},
-	PolicyChangeOperation:             {Nothing: "Nothing to edit here: propose the change again so the policy is evaluated from the start."},
+	PolicyChangeOperation:             policyChangeEditSpec,
 	OnePasswordGetCredentialOperation: {Nothing: "Nothing to edit: this only shares the login shown."},
 	AppleMessagesSendMessageOperation: {Nothing: "Nothing to edit: PDW no longer sends iMessages, so this request cannot run."},
 }
@@ -425,6 +431,9 @@ func editDescriptor(m Mutation) map[string]any {
 	out := map[string]any{"fields": fields, "fixed": fixed}
 	if spec.Composer {
 		out["composer"] = true
+	}
+	if spec.Judged {
+		out["judged"] = true
 	}
 	return out
 }
@@ -982,6 +991,8 @@ func emailErrorField(err error) string {
 // against them (editSpec.Siblings).
 func (s *PostgresStore) editLookup(ctx context.Context, m Mutation, before Mutation, others []Mutation) (Mutation, error) {
 	switch m.Operation {
+	case PolicyChangeOperation:
+		return s.lookupEditedPolicyChange(ctx, m, others)
 	case ScreenTimelapsePurgeMomentOperation:
 		return s.lookupEditedScreenPurge(ctx, m)
 	case GmailModifyThreadLabelsOperation, GmailCreateFilterOperation, GmailReplaceFilterOperation, GmailCreateLabelOperation, GmailUpdateLabelOperation:

@@ -78,7 +78,8 @@ function renderItem(request, item, actions) {
 }
 
 // page: { requestId, title, status, revision, mutations (their number), pending,
-//   request }, kept up to date by the form.
+//   request }, kept up to date by the form; and unread, what unread() said of
+//   the form that this one takes the place of (optional).
 // host:
 //   tell(state, extra)   what just happened: ready, editing, confirming, edited,
 //                        decided, resized
@@ -104,9 +105,17 @@ export function createReviewForm(box, page, host) {
   let ui = {};
   let toldBusy = false;
   // The pages of changes on the page: the one on show, and each other that holds
-  // text that is not saved, kept as it is. offset -> { offset, request, list, messages }.
+  // text that is not saved, or a new verdict not seen, kept as it is. offset -> { offset, request, list, messages }.
   const views = new Map();
   let view = null;
+  // Changes PDW has judged again (editSpec.Judged) since they were last on show.
+  // While there is one, or an edit that will make one, nothing is approved. Each
+  // is kept with the offset of its page, and outlives a reload: id -> offset.
+  const unread = new Map(page.unread || []);
+  const isJudged = (v, id) => (v.request.mutations || []).some((m) => m.id === id && V.asMap(m.edit).judged);
+  const judgedEdits = () => [...pendingSaves.keys()].some((id) => [...views.values()].some((v) => isJudged(v, id)));
+  const mustLook = () => judgedEdits() || unread.size > 0;
+  const read = (v) => { [...unread].forEach(([id, at]) => { if (at === v.offset) unread.delete(id); }); };
 
   const offsetOf = (request) => Number(V.asMap(request && request.mutations_page).offset) || 0;
   const offset = () => (view ? view.offset : offsetOf(page.request));
@@ -118,7 +127,7 @@ export function createReviewForm(box, page, host) {
   function hasText() { return unsaved.size > 0 || !!(ui.reason && ui.reason.value.trim()); }
   function isBusy() {
     const active = document.activeElement;
-    return sending || currentAction !== "" || hasText() ||
+    return sending || currentAction !== "" || hasText() || unread.size > 0 ||
       !!(active && (active.isContentEditable || active.tagName === "INPUT" || active.tagName === "TEXTAREA"));
   }
   function tell(state, extra) {
@@ -160,6 +169,7 @@ export function createReviewForm(box, page, host) {
       if (!reloadWhenIdle) {
         at.request = body.request;
         if (at === view) page.request = body.request;
+        if (isJudged(at, mutationId)) unread.set(mutationId, at.offset);
         replaceMessage(at, mutationId, fields);
       }
       return body;
@@ -218,6 +228,8 @@ export function createReviewForm(box, page, host) {
     },
     setUnsaved,
     reload() {
+      read(view); // it was saved from its own form, on show
+      syncApproveLabels();
       notice(unsaved.size ? "Saved changes. What you typed elsewhere on this card is still here, not saved." : "Saved changes.", "ok-msg");
       tell("edited", { revision: page.revision, status: page.status });
       settle();
@@ -287,10 +299,14 @@ export function createReviewForm(box, page, host) {
   // How many changes Approve runs is said beside it and on it, whatever part of
   // them is on show.
   function syncApproveLabels() {
+    if (currentAction === "approve" && mustLook()) { askToConfirm(""); return; }
     const dirty = pendingSaves.size > 0;
     const total = page.mutations || 0;
     const runs = V.requestApproveCount(page.request || {});
-    if (ui.approve) ui.approve.textContent = (dirty ? "Save & Approve" : "Approve") + (total > 1 ? " " + runs : "");
+    if (ui.approve) {
+      ui.approve.textContent = judgedEdits() ? "Save & judge again" : unread.size ? "See the new verdict"
+        : (dirty ? "Save & Approve" : "Approve") + (total > 1 ? " " + runs : "");
+    }
     if (ui.confirm && currentAction === "approve") {
       const count = total <= 1 ? "" : runs === total ? " all " + total : " " + runs + " of " + total;
       ui.confirm.textContent = (dirty ? "Confirm save & approve" : "Confirm approve") + count + (total <= 1 || runs === 1 ? ": it runs" : ": they run");
@@ -354,6 +370,7 @@ export function createReviewForm(box, page, host) {
   function renderHead() {
     unsaved.clear();
     pendingSaves.clear();
+    if (!page.pending) unread.clear();
     currentAction = "";
     ui = {};
     views.clear();
@@ -403,11 +420,11 @@ export function createReviewForm(box, page, host) {
 
   // Shows the page that starts at to: as it was left when it holds unsaved text,
   // or read from PDW. Pages of two versions of the request are never mixed.
-  function turnTo(to) {
+  function turnTo(to, shown = () => {}) {
     if (sending) return;
     engaged();
     if (page.pending) askToConfirm("");
-    if (views.has(to)) { show(views.get(to)); return; }
+    if (views.has(to)) { show(views.get(to)); shown(); return; }
     notice("");
     send(() => host.page(to)).then((body) => {
       if (page.pending && body.status !== "pending_review") { decidedElsewhere(body.status); return; }
@@ -415,7 +432,7 @@ export function createReviewForm(box, page, host) {
         if (hasText()) changedElsewhere(); else host.reload();
         return;
       }
-      if ((body.request.mutations || []).length) show(drawView(body.request));
+      if ((body.request.mutations || []).length) { show(drawView(body.request)); shown(); }
     }).catch((err) => notice("Could not show those changes: " + err.message, "error"));
   }
 
@@ -425,8 +442,9 @@ export function createReviewForm(box, page, host) {
     views.set(next.offset, next);
     page.request = next.request;
     next.list.hidden = false;
+    read(next);
     if (last && last !== next) {
-      if (hasUnsaved(last)) last.list.hidden = true;
+      if (hasUnsaved(last) || (last.request.mutations || []).some((m) => unread.has(m.id))) last.list.hidden = true;
       else { views.delete(last.offset); last.list.parentNode.removeChild(last.list); }
       next.list.scrollIntoView({ block: "start" });
     }
@@ -531,7 +549,11 @@ export function createReviewForm(box, page, host) {
     box.appendChild(dock);
     syncApproveLabels();
 
-    ui.approve.addEventListener("click", () => { askToConfirm("approve"); tell("confirming"); });
+    ui.approve.addEventListener("click", () => {
+      if (mustLook()) { look(); return; }
+      askToConfirm("approve");
+      tell("confirming");
+    });
     reject.addEventListener("click", () => { askToConfirm("reject"); tell("confirming"); });
     ui.cancel.addEventListener("click", () => {
       askToConfirm("");
@@ -542,18 +564,39 @@ export function createReviewForm(box, page, host) {
     tell("ready", { status: page.status });
   }
 
+  async function saveAll() {
+    for (const [id, save] of [...pendingSaves]) {
+      // What is wrong with it is said beside it, so it comes on show.
+      try { await save(); } catch (err) { if (viewOf(id)) show(viewOf(id)); throw err; }
+    }
+  }
+
+  // Saves what is typed, brings a change that was judged again on show, and stops
+  // there: approving it is a press of its own.
+  function look() {
+    if (sending) return;
+    notice("");
+    saveAll().then(() => {
+      if (!unread.size) return;
+      const [id, to] = [...unread][0];
+      turnTo(to, () => {
+        const card = view.messages.get(id);
+        if (card) card.scrollIntoView({ block: "start" });
+        notice("Saved, and judged again. Read the new verdict, then approve.", "ok-msg");
+        tell("edited", { revision: page.revision, status: page.status });
+        settle();
+      });
+    }).catch((err) => { if (page.pending) explain(err); });
+  }
+
   function decide(action) {
+    if (action === "approve" && mustLook()) { askToConfirm(""); return; }
     ui.confirm.disabled = true;
     ui.cancel.disabled = true;
-    const saves = action === "approve" ? [...pendingSaves] : [];
-    ui.confirm.textContent = action === "approve" ? (saves.length ? "Saving & approving…" : "Approving…") : "Rejecting…";
+    const saves = action === "approve" && pendingSaves.size > 0;
+    ui.confirm.textContent = action === "approve" ? (saves ? "Saving & approving…" : "Approving…") : "Rejecting…";
     notice("");
-    let chain = Promise.resolve();
-    saves.forEach(([id, save]) => {
-      // What is wrong with it is said beside it, so it comes on show.
-      chain = chain.then(async () => { try { await save(); } catch (err) { if (viewOf(id)) show(viewOf(id)); throw err; } });
-    });
-    chain.then(() => send(() => host.decide(action, action === "reject" ? ui.reason.value.trim() : ""))).then((body) => {
+    (saves ? saveAll() : Promise.resolve()).then(() => send(() => host.decide(action, action === "reject" ? ui.reason.value.trim() : ""))).then((body) => {
       page.status = body.status || (action === "approve" ? "approved" : "rejected");
       if (typeof body.revision === "number" && body.revision > 0) page.revision = body.revision;
       if (page.request) {
@@ -581,6 +624,7 @@ export function createReviewForm(box, page, host) {
     decidedElsewhere,
     changedElsewhere,
     offset,
+    unread: () => [...unread],
     behind() { reloadWhenIdle = true; },
     render(message) {
       if (page.pending) renderPending();

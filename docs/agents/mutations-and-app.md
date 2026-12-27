@@ -700,6 +700,7 @@ review frame and on the card page. The phone app edits messages only.
   | `google_drive.upload_file`, `create_folder` | name; for a new folder also each person's access and email, or leaving them out |
   | `google_drive.add_permission`, `update_permission` | access; whether a new person is emailed |
   | `screen_timelapse.purge_moment` | one display or every display, of those the moment has |
+  | `pdw.mutation_policy` | a policy's mode, rules, limits and dates; the mode a policy is set to; a grant's label and end. Never which policy, kind of change, account or grantee. Switching all approvals, or revoking a grant, has nothing to edit |
 
   What a request is aimed at (the account, conversation, number, event, calendar, thermostat,
   file, email thread) never changes: an edit that names one is a 400. Propose a new request.
@@ -1782,4 +1783,10 @@ lengthen it (the second is applied only if it still narrows, otherwise it waits 
 Zach still gets a quiet "Policy narrowed" push. Everything else waits for him, and an
 approval applies the change in the approving transaction (no worker claims it); one
 whose policy, grant or switch has changed since Zach read its diff is refused ("propose it
-again").
+again"). An edit on the review card (`edit_policy.go`) goes through the proposal's validator and
+is judged from the start against the state as it is then, and the card shows the new diff and
+verdict before Approve. It never applies by itself, even when what is left only narrows. With an
+edit of one not saved, Approve reads "Save & judge again" (`editSpec.Judged`): it saves every open
+edit, shows the new verdict and stops, on the card and the web page. Approving is a second press.
+A verdict that waits on another page still waits after the card reloads (`unread` in
+`review_form.js`).

@@ -1389,9 +1389,9 @@ def test_c37_reads_the_cards_editors_from_the_card(monkeypatch, tmp_path: Path) 
         "apple_contacts.create_contact", "apple_contacts.update_contact", "apple_contacts.merge_contacts",
         "apple_notes.create_note", "apple_notes.update_note",
         "google_drive.upload_file", "google_drive.create_folder", "google_drive.add_permission", "google_drive.update_permission",
-        "screen_timelapse.purge_moment",
+        "screen_timelapse.purge_moment", "pdw.mutation_policy",
     }
-    assert len(nothing) == 10 and "gmail.archive_threads" in nothing and not editable & nothing
+    assert len(nothing) == 9 and "gmail.archive_threads" in nothing and not editable & nothing
     monkeypatch.setattr(contract_audit, "pdw_sql", lambda intent, sql, **_: [
         {"operation": "slack.send_message", "requests": 1, "decided_in_chat": 1}])
     assert contract_audit.c37_every_kind_in_an_app().status == contract_audit.NOT_GRADED

@@ -94,6 +94,7 @@ let writes = 0;         // a read that began before a change was sent says nothi
 let lastNews = Date.now();
 let timer = 0;
 let startAt = 0;        // the first change of the page to show
+let unread = [];        // the new verdicts the reviewer has yet to see (review_form.js)
 
 function show(...nodes) {
   clear(box);
@@ -183,7 +184,7 @@ function draw(request) {
   const total = V.requestMutationCount(request);
   const page = {
     requestId, title: request.title, status: request.status, revision: request.revision, mutations: total,
-    pending: request.status === "pending_review", request,
+    pending: request.status === "pending_review", request, unread,
   };
   formBox = h("div", "box");
   form = createReviewForm(formBox, page, {
@@ -198,7 +199,12 @@ function draw(request) {
       return { request, revision: request.revision, status: request.status };
     },
     decide: (action, reason) => send(() => (action === "approve" ? mutations.approve(requestId, page.revision) : mutations.reject(requestId, reason))),
-    reload: () => { startAt = form ? form.offset() : 0; form = null; load(); },
+    reload: () => {
+      startAt = form ? form.offset() : 0;
+      unread = form ? form.unread() : [];
+      form = null;
+      load();
+    },
     appendDocuments: (node) => node.appendChild(openInPDW()),
     actions: {
       // The frame may not save files either.
@@ -252,6 +258,7 @@ function seen(request) {
 
 function latest() {
   startAt = form.offset();
+  unread = form.unread();
   load();
 }
 

@@ -162,6 +162,20 @@ func formKinds() []formKind {
 			saved: map[string]any{"name": "Example folder", "parent_id": "folder-1", "initial_permissions": []any{shared("alex@example.com", "reader", false)}},
 			after: "alex@example.com · Can view · Gets no email", wrong: set("Name", " "), refusal: "Name must not be blank",
 		},
+		{
+			name: "policy", provider: mutations.PolicyChangeProvider, operation: mutations.PolicyChangeOperation,
+			payload: map[string]any{"action": "put_policy", "policy": map[string]any{"id": "example-heating", "operation": mutations.ResideoSetThermostatOperation, "account": "home",
+				"match": map[string]any{"device_id": map[string]any{"in": []any{"device-1"}}, "heat_setpoint": map[string]any{"min": 55, "max": 72}}, "deny": map[string]any{},
+				"limits": map[string]any{"max_per_day": 8, "max_per_hour": 1}, "mode": "dry_run", "valid_from": "2027-01-05T05:00:00Z", "valid_until": "2027-04-05T04:00:00Z"}},
+			preview: map[string]any{"policy_change": map[string]any{"narrowing": false, "summary": "creates policy example-heating", "widens": []any{"a new policy"}, "diff": []any{}, "base": "policy:none"}},
+			shows:   "creates policy example-heating",
+			steps: []string{set("Changes a day", "6"), tick("Minutes between changes: No limit"), set("Minutes between changes", "30"), set("Applies when 2 At least", "58"), tick("Add to Applies when"), set("Applies when 3 Setting", "hold"), set("Applies when 3 One of", "permanent"),
+				tick("Add to Refused when"), set("Refused when 1 Setting", "heat_setpoint"), set("Refused when 1 Below", "50"), set("Mode", "enforce"), set("Ends date", "2027-03-05"), set("Ends time zone", "America/New_York"), set("Ends time", "00:00")},
+			saved: map[string]any{"action": "put_policy", "policy": map[string]any{"id": "example-heating", "operation": mutations.ResideoSetThermostatOperation, "account": "home",
+				"match": map[string]any{"device_id": map[string]any{"in": []any{"device-1"}}, "heat_setpoint": map[string]any{"min": 58, "max": 72}, "hold": map[string]any{"in": []any{"permanent"}}}, "deny": map[string]any{"heat_setpoint": map[string]any{"below": 50}},
+				"limits": map[string]any{"max_per_day": 6, "max_per_hour": 1, "min_interval_minutes": 30}, "mode": "enforce", "valid_from": "2027-01-05T05:00:00Z", "valid_until": "2027-03-05T05:00:00Z"}},
+			wrong: set("Applies when 2 At least", "80"), refusal: "min is above max",
+		},
 	}
 }
 
@@ -175,6 +189,9 @@ func (k formKind) request(id string) mutations.Request {
 	r.Title = "Example " + k.name
 	m := &r.Mutations[0]
 	m.Provider, m.Operation, m.Title, m.Account = k.provider, k.operation, r.Title, "user@example.com"
+	if k.provider == mutations.PolicyChangeProvider {
+		m.Account, m.Reason = mutations.PolicyChangeAccount, "an example"
+	}
 	// As the queue holds them, not shared between requests.
 	for from, to := range map[*map[string]any]*map[string]any{&k.payload: &m.Payload, &k.preview: &m.Preview} {
 		raw, _ := json.Marshal(*from)
@@ -297,8 +314,20 @@ func TestEveryFormSavesAndApprovesInAChatsCardInABrowser(t *testing.T) {
 				c.show(k.name)
 				c.inView("the plain list to make way", "getComputedStyle(document.getElementById('mutations')).display === 'none'")
 				page.fill(k)
-				page.act("the approval", "press('Save & Approve')")
-				page.act("the confirmation", "press('Confirm save & approve: it runs')")
+				if k.name == "policy" {
+					// What it was judged to be is seen before it can be approved.
+					decided := len(c.store.decided())
+					page.act("the save", "!button('Save & Approve') && press('Save & judge again')")
+					page.see("the new verdict", "says('judged again as edited') && !!button('Approve')")
+					if got := len(c.store.decided()); got != decided {
+						t.Fatalf("saving a policy decided: %v", c.store.decided())
+					}
+					page.act("the approval", "press('Approve')")
+					page.act("the confirmation", "press('Confirm approve: it runs')")
+				} else {
+					page.act("the approval", "press('Save & Approve')")
+					page.act("the confirmation", "press('Confirm save & approve: it runs')")
+				}
 				page.see("the approval", "says('Approved. It runs shortly.')")
 				page.saysAsSaved(k)
 				k.holds(t, c.store.get(k.name))
@@ -387,7 +416,7 @@ func TestTheWebPageKeepsEveryFormWhileOneIsSavedInABrowser(t *testing.T) {
 var readOnlyKinds = []string{
 	"gmail.archive_threads", "gmail.unarchive_threads", "gmail.delete_filter", "gmail.delete_label",
 	"slack.mark_conversation_read", "apple_messages.mark_read", "apple_messages.send_message",
-	"google_drive.remove_permission", "pdw.mutation_policy", "onepassword.get_credential",
+	"google_drive.remove_permission", "onepassword.get_credential",
 }
 
 // readOnlyRequests is one request of each kind with no form, named after it.

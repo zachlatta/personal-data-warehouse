@@ -127,15 +127,23 @@ function renderDecisionDock(request, actions) {
     const controls = h("div", "decision-controls");
     const approveBtn = button("Approve " + count, "ok", async () => {
       const pendingSaves = actions.pendingSaves();
+      // A change that is judged again as it is saved (editSpec.Judged) is approved
+      // with a press of its own, once its new verdict is on the page.
+      const judged = actions.savesAreJudged();
       const prompt = pendingSaves.length
         ? "Save edits and approve? " + count + " mutation" + V.plural(count) + " will run upstream."
         : "Approve? " + count + " mutation" + V.plural(count) + " will run upstream.";
-      if (!confirmDialog(prompt)) return;
+      if (!judged && !confirmDialog(prompt)) return;
       errorNode.textContent = "";
       actions.held.problem = "";
       let saved = 0;
       try {
         for (const saveFn of pendingSaves) { await saveFn(); saved += 1; }
+        if (judged) {
+          actions.held.problem = "Saved, and judged again. Read the new verdict, then approve.";
+          actions.reload();
+          return;
+        }
         await mutations.approve(request.id, actions.held.revision);
         mutationsChanged();
         actions.reload();
@@ -147,7 +155,7 @@ function renderDecisionDock(request, actions) {
       }
     });
     dock._updateApproveLabel = (dirtyCount) => {
-      approveBtn.textContent = dirtyCount > 0 ? "Save & Approve " + count : "Approve " + count;
+      approveBtn.textContent = dirtyCount && actions.savesAreJudged() ? "Save & judge again" : (dirtyCount > 0 ? "Save & Approve " : "Approve ") + count;
     };
     dock._updateApproveLabel(actions.pendingSaves().length);
     const page = V.mutationPageView(request);
@@ -444,6 +452,7 @@ function paintDetail(root, ctx, request, actions, refreshing) {
     pendingSaves() {
       return [...mine.saves.values()];
     },
+    savesAreJudged: () => list.some((mutation) => mine.saves.has(mutation.id) && V.asMap(mutation.edit).judged),
   };
   // An editor kept from an earlier drawing tells the decision on show now.
   mine.onSaves = () => { if (decision && decision._updateApproveLabel) decision._updateApproveLabel(mine.saves.size); };

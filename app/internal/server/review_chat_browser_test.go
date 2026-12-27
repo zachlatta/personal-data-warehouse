@@ -69,8 +69,11 @@ func (s cardStore) edit(id, mutationID string, change func(payload map[string]an
 }
 
 // warehouseSays finishes an edit as the real queue's lookup would: a purge
-// counts what is left of it to delete.
+// counts what is left of it to delete, and a policy change is judged again.
 func warehouseSays(_ context.Context, m mutations.Mutation) (mutations.Mutation, error) {
+	if m.Operation == mutations.PolicyChangeOperation {
+		m.Preview = map[string]any{"policy_change": map[string]any{"narrowing": false, "summary": "judged again as edited", "widens": []any{"mode"}, "diff": []any{}}}
+	}
 	if only, _ := m.Payload["display_index"].(int); m.Operation == mutations.ScreenTimelapsePurgeMomentOperation && only > 0 {
 		section := m.Preview["screen_timelapse_purge"].(map[string]any)
 		shots := []any{}

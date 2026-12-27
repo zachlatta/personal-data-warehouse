@@ -148,17 +148,18 @@ function datetimeWidget(field, changed, form) {
   tick.setAttribute("aria-label", field.label + " all day");
   allDay.appendChild(tick);
   allDay.appendChild(h("span", "", "All day"));
+  allDay.hidden = field.timed === true;
   node.appendChild(allDay);
 
   let zoneWas = "";
   const setAllDay = (on) => { tick.checked = on; time.hidden = on; zone.hidden = on; };
   const me = { setAllDay, zone };
-  form.times.push(me);
   // The two ends of an event are both all-day or both timed, and the end keeps
-  // to the start's zone until it is given its own.
+  // to the start's zone until it is given its own. A timed field stands alone.
+  if (!field.timed) form.times.push(me);
   tick.addEventListener("change", () => { form.times.forEach((other) => other.setAllDay(tick.checked)); changed(); });
   zone.addEventListener("change", () => {
-    if (!field.end) form.times.forEach((other) => { if (other.zone.value === zoneWas) other.zone.value = zone.value; });
+    if (!field.end && !field.timed) form.times.forEach((other) => { if (other.zone.value === zoneWas) other.zone.value = zone.value; });
     zoneWas = zone.value;
     changed();
   });
