@@ -7,7 +7,7 @@
 <title>Review in PDW</title>
 <style nonce="{{.Nonce}}">
 {{.SharedCSS}}
-  html, body { height: auto; min-height: 0; margin: 0; padding: 0; background: transparent; color: var(--text); }
+  html, body { height: auto; min-height: 0; margin: 0; padding: 0; background: var(--surface); color: var(--text); }
   body { font: 13px/1.45 var(--font); overflow-x: hidden; }
   .box { display: flex; flex-direction: column; gap: 8px; padding: 2px; max-width: 100%; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -139,12 +139,22 @@
   }
   box.addEventListener("focusin", keepPage);
 
+  // Keep the shared app.css palette. Override only its dark-mode condition
+  // when the embedding card supplies a theme.
+  var darkRule = document.styleSheets && Array.from(document.styleSheets[0].cssRules).find(function (rule) {
+    return rule.conditionText === "(prefers-color-scheme: dark)";
+  });
+
   // The card posts a renewed link and the request's status. A link is only as
   // good as its signature, which PDW checks on every POST.
   function onCardMessage(event) {
     if (event.source !== window.parent || window.parent === window) return;
     var data = event.data;
-    if (!data || data.source !== "pdw-mutation-review" || data.requestId !== PAGE.requestId || PAGE.state !== "ready") return;
+    if (!data || data.source !== "pdw-mutation-review" || data.requestId !== PAGE.requestId) return;
+    if (darkRule && (data.theme === "light" || data.theme === "dark")) {
+      darkRule.media.mediaText = data.theme === "dark" ? "all" : "not all";
+    }
+    if (PAGE.state !== "ready") return;
     if (data.sig && Number(data.exp) > Number(PAGE.exp)) {
       useLink(String(data.exp), String(data.sig));
       if (linkWaiter) linkWaiter();

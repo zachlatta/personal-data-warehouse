@@ -6,7 +6,7 @@
 <title>Mutation review</title>
 <style>
   :root {
-    color-scheme: light dark;
+    color-scheme: light;
     --pdw-bg: var(--background, #ffffff);
     --pdw-fg: var(--foreground, #18181b);
     --pdw-card: var(--card, #ffffff);
@@ -20,6 +20,7 @@
     --pdw-radius: var(--radius, 0.5rem);
   }
   :root[data-theme="dark"] {
+    color-scheme: dark;
     --pdw-bg: var(--background, #09090b);
     --pdw-fg: var(--foreground, #fafafa);
     --pdw-card: var(--card, #18181b);
@@ -74,7 +75,7 @@
   }
   .note { color: var(--pdw-muted-fg); font-size: 11px; }
   .inline { border-top: 1px solid var(--pdw-border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
-  .inline iframe { width: 100%; border: 0; height: 120px; background: transparent; color-scheme: normal; }
+  .inline iframe { width: 100%; border: 0; height: 120px; background: transparent; color-scheme: inherit; }
   [hidden] { display: none !important; }
   [data-list="hidden"] #mutations, [data-list="hidden"] #more, [data-list="hidden"] #reason { display: none; }
 </style>
@@ -177,9 +178,22 @@
   });
 
   // --- theme and size ---
+  // Resolve the theme once, even when the frame has a different media preference.
+  var browserDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+  var hostTheme;
+  function applyTheme() {
+    var theme = hostTheme || (browserDark && browserDark.matches ? "dark" : "light");
+    document.documentElement.setAttribute("data-theme", theme);
+    postToFrame({ theme: theme });
+  }
+  if (browserDark) browserDark.addEventListener("change", applyTheme);
+  applyTheme();
   function applyHostContext(ctx) {
     if (!ctx) return;
-    if (ctx.theme === "light" || ctx.theme === "dark") document.documentElement.setAttribute("data-theme", ctx.theme);
+    if (ctx.theme === "light" || ctx.theme === "dark") {
+      hostTheme = ctx.theme;
+      applyTheme();
+    }
     var vars = ctx.styles && ctx.styles.variables;
     if (vars && typeof vars === "object") {
       Object.keys(vars).forEach(function (name) {
@@ -438,6 +452,7 @@
       return;
     }
     var frame = document.createElement("iframe");
+    frame.onload = applyTheme;
     frame.setAttribute("title", "Approve or reject in PDW");
     frame.setAttribute("src", target.url);
     frame.setAttribute("referrerpolicy", "no-referrer");

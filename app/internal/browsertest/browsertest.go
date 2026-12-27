@@ -935,3 +935,16 @@ func (p *Page) SetTimeZone(zone string) {
 		p.call(frame.session, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": zone}, nil)
 	}
 }
+
+// SetColorScheme emulates the browser preference even inside nested frames.
+func (p *Page) SetColorScheme(scheme string) {
+	p.t.Helper()
+	p.mu.Lock()
+	frames := slices.Clone(p.contexts)
+	p.mu.Unlock()
+	for _, frame := range frames {
+		p.call(frame.session, "Emulation.setEmulatedMedia", map[string]any{
+			"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}},
+		}, nil)
+	}
+}

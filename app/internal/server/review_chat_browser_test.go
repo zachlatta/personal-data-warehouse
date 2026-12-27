@@ -202,7 +202,7 @@ const post = (m) => frame.contentWindow.postMessage(m, "*");
 addEventListener("message", async (event) => {
   if (event.source !== frame.contentWindow || !event.data) return;
   const { id, method, params } = event.data;
-  if (method === "ui/initialize") post({ jsonrpc: "2.0", id, result: { protocolVersion: "2026-01-26", hostContext: { theme: "light" } } });
+  if (method === "ui/initialize") post({ jsonrpc: "2.0", id, result: { protocolVersion: "2026-01-26", hostContext: {} } });
   else if (method === "ui/notifications/initialized") {
     const card = { request_id: __REQUEST__, status: "pending_review" };
     post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { isError: false, structuredContent: card, content: [{ type: "text", text: JSON.stringify(card) }] } });
@@ -785,5 +785,35 @@ Sunday, February 8, 2032 4:30 PM PST (America/Los_Angeles)
 				t.Errorf("calendar labels in %s:\n%s\nwant:\n%s", zone, got, want)
 			}
 		})
+	}
+}
+
+func TestChatReviewThemeInABrowser(t *testing.T) {
+	k := formKind{name: "sample", provider: "google_calendar", operation: mutations.CalendarDeleteEventOperation,
+		payload: map[string]any{"calendar_id": "primary", "event_id": "example"},
+		preview: map[string]any{"event": map[string]any{"event_id": "example"}}}
+	c := openChat(t, k.request("sample"))
+	for _, browser := range []string{"light", "dark"} {
+		c.show("sample")
+		c.page.SetColorScheme(browser)
+		c.press("Edit this change")
+		c.inFrame("guest options", "shown(document.querySelector('select'))")
+		for _, host := range []string{"", "dark", "light"} {
+			want := host
+			if want == "" {
+				want = browser
+			}
+			if host != "" {
+				c.page.Eval("post({jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{theme:" + strconv.Quote(host) + "}})")
+			}
+			// Allow both message hops and a paint.
+			c.page.Eval("new Promise(resolve => setTimeout(resolve, 150))")
+			outer := c.page.FrameValue("card theme", `document.querySelector("#inline-frame") && getComputedStyle(document.querySelector(".card")).backgroundColor`)
+			inner := c.page.FrameValue("frame theme", `document.querySelector("#box") && getComputedStyle(document.documentElement).colorScheme`)
+			wantBG := map[string]string{"light": "rgb(255, 255, 255)", "dark": "rgb(24, 24, 27)"}[want]
+			if outer != wantBG || inner != want {
+				t.Errorf("host %q browser %s: card %v, frame %v, want %s", host, browser, outer, inner, want)
+			}
+		}
 	}
 }
