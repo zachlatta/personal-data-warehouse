@@ -313,7 +313,7 @@ def test_slack_coverage_sync_runs_current_stage(monkeypatch) -> None:
     coverage_call = calls[0]
     assert coverage_call["use_existing_conversations"] is True
     assert coverage_call["conversation_types"] == ("mpim",)
-    assert coverage_call["not_full_only"] is True
+    assert coverage_call["unconfirmed_start_only"] is True
     assert coverage_call["skip_known_errors"] is True
     assert coverage_call["conversation_limit"] == 50
     # Coverage must not force a full sync; channels with a partial cursor need to
@@ -341,7 +341,7 @@ def test_slack_coverage_sync_includes_im_backfill_stage(monkeypatch) -> None:
     assert len(summaries) == 1
     coverage_call = calls[0]
     assert coverage_call["conversation_types"] == ("im",)
-    assert coverage_call["not_full_only"] is True
+    assert coverage_call["unconfirmed_start_only"] is True
     assert coverage_call["skip_known_errors"] is True
     assert coverage_call["conversation_limit"] == 50
 

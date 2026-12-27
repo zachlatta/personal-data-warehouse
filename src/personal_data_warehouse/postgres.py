@@ -188,6 +188,7 @@ from personal_data_warehouse.schema import (
     SLACK_FILE_FINGERPRINT_COLUMNS,
     SLACK_MESSAGE_COLUMNS,
     SLACK_REACTION_COLUMNS,
+    SLACK_HISTORY_START_COLUMNS,
     SLACK_SYNC_STATE_COLUMNS,
     SLACK_TEAM_COLUMNS,
     SLACK_THREAD_SETTLED_COLUMNS,
@@ -748,6 +749,63 @@ SLACK_SYNC_STATE_READ_COLUMNS = (
     "updated_at",
 )
 SLACK_THREAD_STATE_READ_COLUMNS = SLACK_SYNC_STATE_READ_COLUMNS + SLACK_THREAD_SETTLED_COLUMNS
+SLACK_RUN_STATE_READ_COLUMNS = SLACK_SYNC_STATE_READ_COLUMNS + (
+    "history_start_confirmed_at",
+    "history_start_failed_at",
+)
+#: How long a conversation may hold messages before its start must be confirmed
+#: (marts_ops.slack_conversation_health). Coverage reads DMs and group DMs first,
+#: then private channels, then public ones. A backlog of every conversation there
+#: is takes the first two under a day, and just over two days when only 30% of runs
+#: win their lock, so three days is a repair that is not happening, and a week is a
+#: fault. Public channels are several times as many: about two weeks at that 30%,
+#: so three weeks, and never more than `late`.
+SLACK_HISTORY_START_LATE_SECONDS = 3 * 86400
+SLACK_HISTORY_START_STALE_SECONDS = 7 * 86400
+SLACK_HISTORY_START_PUBLIC_LATE_SECONDS = 21 * 86400
+
+
+def slack_history_start_unconfirmed_sql(state: str, stats: str) -> str:
+    """Holds messages, and Slack never said that nothing older exists."""
+    return (
+        f"(COALESCE({stats}.message_count, 0) > 0 AND "
+        f"COALESCE({state}.history_start_confirmed_at, {_EPOCH_SQL}) = {_EPOCH_SQL})"
+    )
+
+
+def slack_history_start_pending_sql(conversation: str, state: str, stats: str) -> str:
+    """Unconfirmed, and Slack would still answer: not archived and refused."""
+    return (
+        f"({slack_history_start_unconfirmed_sql(state, stats)} "
+        f"AND NOT ({conversation}.is_archived = 1 AND COALESCE({state}.status, '') = 'gone'))"
+    )
+
+
+def slack_history_start_late_seconds_sql(conversation: str) -> str:
+    return (
+        f"(CASE WHEN {conversation}.conversation_type = 'public_channel' "
+        f"THEN {SLACK_HISTORY_START_PUBLIC_LATE_SECONDS} ELSE {SLACK_HISTORY_START_LATE_SECONDS} END)"
+    )
+
+
+def slack_history_start_wanted_sql(state: str, stats: str) -> str:
+    """Worth a read from coverage: unconfirmed, never read at all, or empty after a failed read.
+
+    An empty conversation whose read answered is left to the freshness pass and
+    the sweep, which read a conversation holding no message from its start on
+    every poll. A read that failed is asked again, but only once that is older
+    than the one ``%s`` parameter, so a conversation that keeps failing
+    costs one call per retry interval.
+    """
+    attempted = f"COALESCE({state}.history_start_attempted_at, {_EPOCH_SQL})"
+    failed = f"COALESCE({state}.history_start_failed_at, {_EPOCH_SQL})"
+    return (
+        f"(({slack_history_start_unconfirmed_sql(state, stats)} OR (COALESCE({stats}.message_count, 0) = 0 "
+        f"AND ({attempted} = {_EPOCH_SQL} OR {failed} > {_EPOCH_SQL}))) "
+        f"AND {failed} < %s::timestamptz)"
+    )
+
+
 _SLACK_MEMBER_SQL = "(c.is_member = 1 OR c.is_im = 1 OR c.is_mpim = 1)"
 #: The short-thread backfill's lanes, in the order they drain: conversations
 #: Zach is in, then those of them that are archived (Slack still serves their
@@ -1119,7 +1177,7 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
         ("account", "team_id", "file_id", "conversation_id", "message_ts"),
     ),
     "slack_sync_state": TableSpec(
-        SLACK_SYNC_STATE_COLUMNS + SLACK_THREAD_SETTLED_COLUMNS,
+        SLACK_SYNC_STATE_COLUMNS + SLACK_THREAD_SETTLED_COLUMNS + SLACK_HISTORY_START_COLUMNS,
         ("account", "team_id", "object_type", "object_id"),
     ),
     "slack_account_state_item_rows": TableSpec(
@@ -3862,6 +3920,11 @@ def _column_constraint_sql(column: str, *, table: str) -> str:
 
 
 TIMESTAMP_COLUMNS = {
+    # ops.slack_sync_state
+    "history_start_confirmed_at",
+    "history_start_attempted_at",
+    "history_start_failed_at",
+    "history_start_pending_at",
     # base_whoop_private.heart_rate_second_hours
     "hour_at",
     # ops.google_reconciliation
@@ -17887,10 +17950,10 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
         slack_sync_state_non_thread_idx.
         """
         rows = self._query(
-            f"SELECT {', '.join(_identifier(column) for column in SLACK_SYNC_STATE_READ_COLUMNS)} "
+            f"SELECT {', '.join(_identifier(column) for column in SLACK_RUN_STATE_READ_COLUMNS)} "
             "FROM @slack_sync_state WHERE object_type <> 'thread'"
         )
-        return _slack_sync_state_by_key(rows)
+        return _slack_sync_state_by_key(rows, SLACK_RUN_STATE_READ_COLUMNS)
 
     def load_slack_thread_sync_state(
         self, *, account: str, team_id: str, object_ids: Sequence[str]
@@ -18019,7 +18082,8 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
         include_archived: bool = False,
         archived_only: bool = False,
         conversation_types: tuple[str, ...] = (),
-        not_full_only: bool = False,
+        unconfirmed_start_only: bool = False,
+        retry_failed_before: datetime | None = None,
         zero_messages_only: bool = False,
         skip_known_errors: bool = False,
         limit: int | None = None,
@@ -18040,8 +18104,9 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
         if conversation_types:
             where.append("c.conversation_type = ANY(%s)")
             params.append(list(conversation_types))
-        if not_full_only:
-            where.append("NOT (COALESCE(s.status, '') = 'ok' AND COALESCE(s.last_sync_type, '') = 'full')")
+        if unconfirmed_start_only:
+            where.append(slack_history_start_wanted_sql("s", "m"))
+            params.append(_ensure_utc(retry_failed_before or datetime.now(tz=UTC)))
         if zero_messages_only:
             where.append("COALESCE(m.message_count, 0) = 0")
         if skip_known_errors:
@@ -18071,8 +18136,11 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
              AND c.conversation_id = m.conversation_id
             WHERE {" AND ".join(where)}
             ORDER BY
-                (NOT (COALESCE(s.status, '') = 'ok' AND COALESCE(s.last_sync_type, '') = 'full')) DESC,
-                (COALESCE(m.message_count, 0) = 0) DESC,
+                -- By the last read that tried for the start, never by the last
+                -- poll (updated_at): an active conversation is polled every ten
+                -- minutes, so by poll time it was last on every run and its
+                -- missing start was never read.
+                COALESCE(s.history_start_attempted_at, '1970-01-01 00:00:00+00'::timestamptz) ASC,
                 -- Channels Zach is IN, before the ~13k he is not. Membership is
                 -- the strongest available signal that a conversation's contents
                 -- are addressed to him, and coverage is rate-limited enough that
@@ -18091,13 +18159,138 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
                     ELSE 5
                 END,
                 c.is_archived,
-                s.updated_at ASC NULLS FIRST,
+                -- Where people are talking now, first.
+                m.latest_message_at DESC NULLS LAST,
                 c.conversation_id
             {limit_clause}
             """,
             tuple(params),
         )
         return _json_payloads(rows)
+
+    def load_slack_history_start_backlog(self, *, due_before: datetime) -> dict[tuple[str, bool], bool]:
+        """The (conversation type, archived) groups coverage still has reads for.
+
+        The value says whether any of them is due: not tried since ``due_before``.
+        A group left with only conversations that keep failing, or histories
+        still being read a slice at a time, is not.
+        """
+        rows = self._query(
+            f"""
+            SELECT c.conversation_type, c.is_archived = 1,
+                   bool_or(COALESCE(s.history_start_attempted_at, {_EPOCH_SQL}) < %s::timestamptz)
+            FROM @slack_conversations AS c
+            LEFT JOIN @slack_sync_state AS s
+              ON s.account = c.account AND s.team_id = c.team_id
+             AND s.object_type = 'conversation' AND s.object_id = c.conversation_id
+            LEFT JOIN @slack_conversation_stats AS m
+              ON m.account = c.account AND m.team_id = c.team_id AND m.conversation_id = c.conversation_id
+            WHERE {slack_history_start_wanted_sql("s", "m")}
+              AND (COALESCE(s.status, '') <> 'gone' OR c.is_archived = 0)
+            GROUP BY 1, 2
+            """,
+            (_ensure_utc(due_before), _ensure_utc(due_before)),
+        )
+        return {(str(kind), bool(archived)): bool(due) for kind, archived, due in rows}
+
+    def mark_slack_history_start_pending(self, *, account: str, team_id: str, at: datetime) -> None:
+        """Start the clock of every conversation that holds messages without a confirmed start."""
+        self._command(
+            f"""
+            INSERT INTO @slack_sync_state AS s (
+                account, team_id, object_type, object_id,
+                cursor_ts, last_sync_type, status, error, updated_at, sync_version, history_start_pending_at
+            )
+            SELECT m.account, m.team_id, 'conversation', m.conversation_id, '', '', 'ok', '', {_EPOCH_SQL}, 0, %s
+            FROM @slack_conversation_stats AS m
+            LEFT JOIN @slack_sync_state AS h
+              ON h.account = m.account AND h.team_id = m.team_id
+             AND h.object_type = 'conversation' AND h.object_id = m.conversation_id
+            WHERE m.account = %s AND m.team_id = %s
+              AND {slack_history_start_unconfirmed_sql("h", "m")}
+              AND COALESCE(h.history_start_pending_at, {_EPOCH_SQL}) = {_EPOCH_SQL}
+            ON CONFLICT (account, team_id, object_type, object_id) DO UPDATE
+               SET history_start_pending_at = EXCLUDED.history_start_pending_at
+            """,
+            (_ensure_utc(at), account, team_id),
+        )
+
+    def stamp_slack_history_start_attempt(
+        self, *, account: str, team_id: str, conversation_id: str, at: datetime, sync_version: int
+    ) -> None:
+        """Count a read towards the start as tried and failed until it reports otherwise.
+
+        Written before the read, so a run killed in the middle leaves the
+        conversation waiting its retry interval and not first in line. The epoch
+        takes the stamp back, for a read the rate limit refused outright.
+        """
+        at = _ensure_utc(at)
+        self._command(
+            f"""
+            INSERT INTO @slack_sync_state AS s (
+                account, team_id, object_type, object_id, cursor_ts, last_sync_type, status, error,
+                updated_at, sync_version, history_start_attempted_at, history_start_failed_at
+            )
+            VALUES (%s, %s, 'conversation', %s, '', 'partial', 'ok', '', {_EPOCH_SQL}, %s, %s, %s)
+            ON CONFLICT (account, team_id, object_type, object_id) DO UPDATE
+               SET history_start_attempted_at = EXCLUDED.history_start_attempted_at,
+                   history_start_failed_at = EXCLUDED.history_start_failed_at
+            """,
+            (account, team_id, conversation_id, int(sync_version), at, at),
+        )
+
+    def record_slack_history_start_read(
+        self,
+        *,
+        account: str,
+        team_id: str,
+        conversation_id: str,
+        at: datetime,
+        sync_version: int,
+        reached_start: bool,
+        error: str = "",
+    ) -> None:
+        """Remember a read that tried for the first message, and whether Slack had nothing older.
+
+        An empty conversation is never confirmed: its first message is still to
+        come. Nothing takes a confirmation back, since a later poll cannot make
+        an older message exist. The poll time (``updated_at``) is left alone, and
+        a read that answered clears an earlier failure. ``error`` records one that
+        did not, which is what gets it asked again
+        (``slack_history_start_wanted_sql``).
+        """
+        at = _ensure_utc(at)
+        self._command(
+            f"""
+            INSERT INTO @slack_sync_state AS s (
+                account, team_id, object_type, object_id, cursor_ts, last_sync_type, status, error,
+                updated_at, sync_version, history_start_attempted_at, history_start_failed_at,
+                history_start_confirmed_at
+            )
+            SELECT %(account)s, %(team_id)s, 'conversation', %(conversation_id)s, '', 'partial',
+                   CASE WHEN %(error)s <> '' THEN 'error' ELSE 'ok' END, %(error)s,
+                   {_EPOCH_SQL}, %(sync_version)s, %(at)s,
+                   CASE WHEN %(error)s <> '' THEN %(at)s ELSE {_EPOCH_SQL} END,
+                   CASE WHEN %(reached_start)s AND EXISTS (
+                       SELECT 1 FROM @slack_conversation_stats AS m
+                       WHERE m.account = %(account)s AND m.team_id = %(team_id)s
+                         AND m.conversation_id = %(conversation_id)s AND m.message_count > 0
+                   ) THEN %(at)s ELSE {_EPOCH_SQL} END
+            ON CONFLICT (account, team_id, object_type, object_id) DO UPDATE
+               SET history_start_attempted_at = EXCLUDED.history_start_attempted_at,
+                   history_start_failed_at = EXCLUDED.history_start_failed_at,
+                   history_start_confirmed_at =
+                       GREATEST(s.history_start_confirmed_at, EXCLUDED.history_start_confirmed_at),
+                   status = CASE WHEN EXCLUDED.status = 'error' AND s.status = 'gone' THEN s.status
+                                 ELSE EXCLUDED.status END,
+                   error = CASE WHEN EXCLUDED.status = 'error' AND s.status = 'gone' THEN s.error
+                                ELSE EXCLUDED.error END
+            """,
+            {
+                "account": account, "team_id": team_id, "conversation_id": conversation_id,
+                "sync_version": int(sync_version), "at": at, "reached_start": reached_start, "error": error,
+            },
+        )
 
     def load_slack_known_conversation_ids(
         self,
@@ -18800,6 +18993,22 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
     # after landing), so it cannot distinguish arrival from re-reading. Judged
     # only for im/mpim (see SLACK_DM_LANDING_P95_SECONDS); a channel's landing
     # time is the sweep's rate budget, not a fault.
+    def _slack_history_start_overdue_sql(self) -> str:
+        """Conversations holding messages whose start is past due to be confirmed, as a scalar query."""
+        return f"""(
+            SELECT count(*)::bigint
+            FROM @slack_conversations AS c
+            JOIN @slack_sync_state AS h
+              ON h.account = c.account AND h.team_id = c.team_id
+             AND h.object_type = 'conversation' AND h.object_id = c.conversation_id
+            JOIN @slack_conversation_stats AS m
+              ON m.account = c.account AND m.team_id = c.team_id AND m.conversation_id = c.conversation_id
+            WHERE {slack_history_start_pending_sql("c", "h", "m")}
+              AND h.history_start_pending_at > {_EPOCH_SQL}
+              AND h.history_start_pending_at
+                  < now() - make_interval(secs => {slack_history_start_late_seconds_sql("c")})
+        )"""
+
     def _ensure_slack_conversation_health_view(self) -> None:
         # The view reads timeline.events. On a fresh database the Slack ensure
         # can run before any timeline sync has created it; make it exist once
@@ -18868,7 +19077,24 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
                     count(*) FILTER (WHERE ru.unread)::bigint AS read_state_unread_count,
                     count(*) FILTER (
                         WHERE ru.unread AND r.updated_at > now() - interval '2 hours'
-                    )::bigint AS read_state_refreshed_count
+                    )::bigint AS read_state_refreshed_count,
+                    -- The start of each history. Judged only for conversations
+                    -- that HOLD messages: an empty one has no start to miss,
+                    -- and the creation time Slack reports can be wrong, so
+                    -- neither is looked at.
+                    count(*) FILTER (WHERE COALESCE(s.message_count, 0) > 0
+                        AND h.history_start_confirmed_at > {_EPOCH_SQL})::bigint AS history_start_confirmed_count,
+                    count(*) FILTER (WHERE h.history_start_confirmed_at > now() - interval '24 hours')::bigint
+                        AS history_start_confirmed_24h,
+                    count(*) FILTER (WHERE hs.pending)::bigint AS history_start_pending_count,
+                    count(*) FILTER (WHERE hs.pending AND h.history_start_pending_at > {_EPOCH_SQL}
+                        AND h.history_start_pending_at < now() - make_interval(secs => hs.late_seconds))::bigint
+                        AS history_start_overdue_count,
+                    min(h.history_start_pending_at) FILTER (
+                        WHERE hs.pending AND h.history_start_pending_at > {_EPOCH_SQL})
+                        AS oldest_history_start_pending_at,
+                    count(*) FILTER (WHERE hs.unconfirmed AND NOT hs.pending)::bigint AS history_start_unreadable_count,
+                    max(hs.late_seconds)::bigint AS expected_history_start_seconds
                 FROM @slack_conversations AS c
                 LEFT JOIN @slack_conversation_stats AS s
                        ON s.account = c.account
@@ -18891,6 +19117,11 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
                        AND EXTRACT(EPOCH FROM s.latest_message_at)
                            > {_json_numeric("c.raw_json", "last_read")} AS unread
                 ) AS ru
+                CROSS JOIN LATERAL (
+                    SELECT {slack_history_start_unconfirmed_sql("h", "s")} AS unconfirmed,
+                           {slack_history_start_pending_sql("c", "h", "s")} AS pending,
+                           {slack_history_start_late_seconds_sql("c")} AS late_seconds
+                ) AS hs
                 LEFT JOIN expected AS e ON e.conversation_type = c.conversation_type
                 WHERE c.conversation_type <> ''
                 GROUP BY c.account, c.team_id, c.conversation_type, e.cycle_seconds, e.history_cycle_seconds
@@ -19032,7 +19263,16 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
                         WHEN p.read_state_refreshed_count::numeric / p.read_state_unread_count < 0.75 THEN 'stale'
                         WHEN p.read_state_refreshed_count::numeric / p.read_state_unread_count < 0.95 THEN 'late'
                         ELSE 'ok'
-                    END AS read_state_status
+                    END AS read_state_status,
+                    CASE
+                        WHEN p.history_start_overdue_count > 0 AND p.conversation_type <> 'public_channel'
+                         AND p.oldest_history_start_pending_at
+                             < now() - make_interval(secs => {SLACK_HISTORY_START_STALE_SECONDS}) THEN 'stale'
+                        WHEN p.history_start_overdue_count > 0 THEN 'late'
+                        -- Being worked through and not yet late: named, not called ok.
+                        WHEN p.history_start_pending_count > 0 THEN 'catching_up'
+                        ELSE 'ok'
+                    END AS history_start_status
                 FROM per_type AS p
                 LEFT JOIN expected AS e ON e.conversation_type = p.conversation_type
                 LEFT JOIN landing AS l
@@ -19098,12 +19338,14 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
                           AND p.history_polled_count::numeric / p.live_count < 0.75)
                       OR p.landing_status = 'stale'
                       OR p.read_state_status = 'stale'
+                      OR p.history_start_status = 'stale'
                         THEN 'stale'
                     WHEN p.refreshed_count::numeric / p.live_count < 0.95
                       OR (p.history_cycle_seconds IS NOT NULL
                           AND p.history_polled_count::numeric / p.live_count < 0.95)
                       OR p.landing_status = 'late'
                       OR p.read_state_status = 'late'
+                      OR p.history_start_status = 'late'
                         THEN 'late'
                     ELSE 'ok'
                 END AS status,
@@ -19117,7 +19359,15 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
                 -- the quiet-DM wake-ups left out of landing_sample_24h above
                 -- because they landed inside their own poll interval.
                 p.landing_wakeups_excluded_24h,
-                p.landing_wakeup_max_seconds
+                p.landing_wakeup_max_seconds,
+                p.history_start_status,
+                p.history_start_confirmed_count,
+                p.history_start_confirmed_24h,
+                p.history_start_pending_count,
+                p.history_start_overdue_count,
+                p.history_start_unreadable_count,
+                p.oldest_history_start_pending_at,
+                p.expected_history_start_seconds
             FROM judged AS p
             LEFT JOIN @slack_sync_state AS st
                    ON st.account = p.account
@@ -19999,7 +20249,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
         was a freshness window -- or a full stream cut short by the rate budget
         -- holds a cursor at "now" and no history below it. The messages
         themselves are the only record of that floor, so coverage reads it here
-        and asks Slack for everything older (see ``_sync_conversation_history_below``).
+        and asks Slack for everything older (see ``_read_towards_history_start``).
 
         One ordered index probe per conversation
         (``slack_messages_conversation_time_idx``), never a ``min()`` over the

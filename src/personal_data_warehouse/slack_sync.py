@@ -51,6 +51,19 @@ SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL = timedelta(minutes=30)
 #: once when conversations.list shows its `updated` moved (a first message) and
 #: otherwise every twenty hours, as a backstop inside the 24-hour cycle.
 SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL = timedelta(hours=20)
+#: Except while it is new: Slack leaves `updated` at the creation time when the
+#: first message follows within the minute, so a group DM read seconds after
+#: it was made and still empty waited out the whole backstop above.
+SLACK_FRESHNESS_YOUNG_WINDOW = timedelta(hours=24)
+SLACK_FRESHNESS_YOUNG_EMPTY_INTERVAL = timedelta(minutes=10)
+#: Pages one read towards a conversation's start may take. A longer history goes
+#: on below what it stored, in a later coverage run, so no single conversation
+#: takes a freshness pass or a coverage run for itself.
+SLACK_HISTORY_START_PAGES_PER_READ = 10
+#: How long a read towards a start that failed, or is still being done a slice at a
+#: time, waits before it counts as due again: until then it holds back neither the
+#: conversations nor the coverage stages behind it.
+SLACK_HISTORY_START_RETRY_INTERVAL = timedelta(hours=6)
 #: A conversation due within this much of a pass's start is polled by that pass
 #: rather than the next: half the five-minute schedule, so an interval of N
 #: ticks is N passes however the passes' start times jitter.
@@ -297,7 +310,10 @@ RETIRED_THREAD_BACKFILL_WALK_ID = "drained"
 THREAD_BACKFILL_DRAINED_COOLDOWN = timedelta(hours=6)
 # Every run first looks for gaps among parents this recent, ahead of the walk:
 # a new gap appears here, and must not wait behind a backlog of old ones.
-THREAD_BACKFILL_RECENT_WINDOW = timedelta(days=30)
+# Older than this is old history, for the thread walk and for a read towards a
+# conversation's start alike: its messages are stored and its files are not
+# (_sync_thread_refs, _read_towards_history_start).
+SLACK_RECENT_HISTORY_WINDOW = timedelta(days=30)
 # Parents one walk query reads, and how many such queries one run may make. The
 # bound is on parents read, so a run costs the same however few are short.
 THREAD_BACKFILL_SCAN_ROWS = 50_000
@@ -365,7 +381,9 @@ class SlackSyncRunner:
         include_archived_conversations: bool = False,
         archived_only: bool = False,
         conversation_types: tuple[str, ...] = (),
-        not_full_only: bool = False,
+        unconfirmed_start_only: bool = False,
+        history_page_limit: int | None = None,
+        on_account_started: Callable[[str, str], None] | None = None,
         zero_messages_only: bool = False,
         skip_known_errors: bool = False,
         conversation_limit: int | None = None,
@@ -418,7 +436,14 @@ class SlackSyncRunner:
         self._include_archived_conversations = include_archived_conversations
         self._archived_only = archived_only
         self._conversation_types = conversation_types
-        self._not_full_only = not_full_only
+        self._unconfirmed_start_only = unconfirmed_start_only
+        # conversations.history pages one run may spend reading towards starts:
+        # what keeps a backlog of long histories from taking the calls the
+        # freshness pass polls people's DMs with. None: only the rate limit.
+        self._history_pages_left = history_page_limit
+        # Called with (account, team_id) once Slack accepted the account, before
+        # any work: how a stage is recorded as tried even if this run is killed.
+        self._on_account_started = on_account_started
         self._zero_messages_only = zero_messages_only
         self._skip_known_errors = skip_known_errors
         self._conversation_limit = conversation_limit
@@ -523,6 +548,8 @@ class SlackSyncRunner:
         team_id = str(account.team_id or auth.get("team_id", ""))
         if not team_id:
             raise RuntimeError("Slack auth.test did not return team_id")
+        if self._on_account_started is not None:
+            self._on_account_started(account.account, team_id)
         team_info = self._call(client, "team.info")
 
         self._warehouse.insert_slack_teams(
@@ -615,7 +642,8 @@ class SlackSyncRunner:
                 include_archived=self._include_archived_conversations,
                 archived_only=self._archived_only,
                 conversation_types=self._conversation_types,
-                not_full_only=self._not_full_only,
+                unconfirmed_start_only=self._unconfirmed_start_only,
+                retry_failed_before=self._now() - SLACK_HISTORY_START_RETRY_INTERVAL,
                 zero_messages_only=self._zero_messages_only,
                 skip_known_errors=self._skip_known_errors,
                 limit=self._conversation_limit,
@@ -668,8 +696,10 @@ class SlackSyncRunner:
                     continue
                 conversation_id = str(conversation["id"])
                 state = state_by_key.get((account.account, team_id, "conversation", conversation_id))
-                if self._skip_completed_full and self._state_is_completed_full(state):
+                if self._skip_completed_full and self._history_start_confirmed(state):
                     continue
+                if self._history_pages_left is not None and self._history_pages_left <= 0:
+                    break
                 if self._sync_members_enabled and self._history_window is None:
                     self._sync_members(
                         account=account.account,
@@ -683,13 +713,13 @@ class SlackSyncRunner:
                 if history_floor is not None:
                     # History below what we hold is missing: the conversation
                     # was first read through a freshness window, or its full
-                    # stream was cut short. Walk downward from the oldest
+                    # read was cut short. Walk downward from the oldest
                     # stored message instead of topping up from the cursor --
                     # the top-up is what left eight member channels holding
                     # nothing before the day they were discovered.
                     sync_type = "backfill"
                     try:
-                        result = self._sync_conversation_history_below(
+                        result = self._read_towards_history_start(
                             account=account.account,
                             team_id=team_id,
                             conversation_id=conversation_id,
@@ -730,7 +760,9 @@ class SlackSyncRunner:
                     messages_written += result["messages_written"]
                     files_written += result["files_written"]
                     continue
-                oldest_ts = self._oldest_ts_for_conversation(state)
+                # Coverage exists to reach the start: with no floor to read below,
+                # it reads from the top, whatever cursor the state row carries.
+                oldest_ts = None if self._unconfirmed_start_only else self._oldest_ts_for_conversation(state)
                 if oldest_ts is not None and not conversation_may_have_activity_since(
                     conversation,
                     oldest_ts,
@@ -875,8 +907,8 @@ class SlackSyncRunner:
         client,
         synced_at: datetime,
         conversations: list,
-    ) -> tuple[list, set[str], dict[str, float]]:
-        """List every DM, group DM and private channel, and return the ones never cached.
+    ) -> tuple[list, dict[str, float]]:
+        """List every DM, group DM and private channel, and add the ones never cached.
 
         Also returns each listed conversation's `updated` (seconds), which is how
         the pass learns that a DM that never held a message got its first one:
@@ -892,7 +924,6 @@ class SlackSyncRunner:
         Only genuinely new ids are written, so the walk does not rewrite thousands
         of rows every five minutes. A failure here never fails the pass.
         """
-        newly_discovered: set[str] = set()
         listed: list[Mapping[str, object]] = []
         listed_updated: dict[str, float] = {}
         try:
@@ -909,13 +940,13 @@ class SlackSyncRunner:
         except (SlackApiCallError, SlackRateLimitBudgetExceeded) as exc:
             self._logger.warning("Could not list Slack direct conversations for discovery: %s", exc)
             if not listed:
-                return conversations, newly_discovered, listed_updated
+                return conversations, listed_updated
         for item in listed:
             updated = conversation_updated_ts(item)
             if updated is not None:
                 listed_updated[str(item["id"])] = updated
         if not listed or not hasattr(self._warehouse, "load_slack_known_conversation_ids"):
-            return conversations, newly_discovered, listed_updated
+            return conversations, listed_updated
         known = self._warehouse.load_slack_known_conversation_ids(
             account=account,
             team_id=team_id,
@@ -923,7 +954,7 @@ class SlackSyncRunner:
         )
         new = [item for item in listed if str(item["id"]) not in known]
         if not new:
-            return conversations, newly_discovered, listed_updated
+            return conversations, listed_updated
         self._warehouse.insert_slack_conversations(
             [
                 conversation_to_row(account=account, team_id=team_id, conversation=item, synced_at=synced_at)
@@ -937,8 +968,7 @@ class SlackSyncRunner:
             if self._conversation_types and conversation_type(item) not in self._conversation_types:
                 continue
             conversations = [*conversations, item]
-            newly_discovered.add(str(item["id"]))
-        return conversations, newly_discovered, listed_updated
+        return conversations, listed_updated
 
     def _sync_account_freshness_priority(
         self,
@@ -959,17 +989,15 @@ class SlackSyncRunner:
                 conversation_types=self._conversation_types,
             )
             self._logger.info("Freshness loaded %s cached active Slack conversations for %s", len(conversations), account.account)
-            newly_discovered_ids: set[str] = set()
             listed_updated: dict[str, float] = {}
             if self._discover_new_direct_conversations:
-                conversations, listed_new_ids, listed_updated = self._discover_unlisted_direct_conversations(
+                conversations, listed_updated = self._discover_unlisted_direct_conversations(
                     account=account.account,
                     team_id=team_id,
                     client=client,
                     synced_at=synced_at,
                     conversations=conversations,
                 )
-                newly_discovered_ids = newly_discovered_ids | listed_new_ids
         else:
             conversations = self._refresh_active_conversations(
                 account=account.account,
@@ -977,8 +1005,9 @@ class SlackSyncRunner:
                 client=client,
                 synced_at=synced_at,
             )
-            newly_discovered_ids = set()
             listed_updated = {}
+
+        self._warehouse.mark_slack_history_start_pending(account=account.account, team_id=team_id, at=synced_at)
 
         # Conversations whose own cursor was lost — e.g. clobbered to '' by the
         # pre-"Preserve Slack cursor on empty partial sync" empty-window bug, which
@@ -1019,6 +1048,25 @@ class SlackSyncRunner:
             # messages we already have, if any. A never-synced conversation has no
             # messages and so no derived cursor, preserving its latest.ts-gated behavior.
             return derived_cursors.get(str(conversation_id))
+
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+
+        def _last_polled(conversation: Mapping[str, object]) -> float:
+            state = state_by_key.get((account.account, team_id, "conversation", str(conversation["id"])))
+            updated = state.get("updated_at") if isinstance(state, Mapping) else None
+            if not isinstance(updated, datetime) or updated <= epoch:
+                return float("-inf")
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=UTC)
+            return updated.timestamp()
+
+        def _never_read(conversation: Mapping[str, object]) -> bool:
+            # Whichever path stored it, and however many passes ago: no poll of
+            # it has been recorded and it holds no message.
+            return (
+                _last_polled(conversation) == float("-inf")
+                and _conversation_cursor_ts(conversation) is None
+            )
 
         priority_groups = (
             ("im",),
@@ -1061,12 +1109,12 @@ class SlackSyncRunner:
             for conversation in group_conversations:
                 if not conversation.get("id"):
                     continue
-                is_new = str(conversation["id"]) in newly_discovered_ids
-                # A conversation we have only just learned about is exempt from the
-                # activity gate: the gate falls back to the cached `latest.ts` when there
-                # is no cursor, and a DM created an hour outside the window would be
-                # skipped on exactly the pass that first found it.
-                if not is_new and not conversation_may_have_activity_since(
+                # A conversation never read is exempt from the activity gate: the
+                # gate falls back to the cached `latest.ts` when there is no
+                # cursor, and a DM created an hour outside the window would be
+                # skipped on exactly the pass that should first read it.
+                # Public channels keep the gate: the sweep and coverage read them.
+                if not (_never_read(conversation) and group[0] != "public_channel") and not conversation_may_have_activity_since(
                     conversation,
                     oldest_ts,
                     cursor_ts=_conversation_cursor_ts(conversation),
@@ -1094,16 +1142,6 @@ class SlackSyncRunner:
             interval.total_seconds() for interval in SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS
         )
         type_rank = {group: index for index, group in enumerate(priority_groups)}
-        epoch = datetime(1970, 1, 1, tzinfo=UTC)
-
-        def _last_polled(conversation: Mapping[str, object]) -> float:
-            state = state_by_key.get((account.account, team_id, "conversation", str(conversation["id"])))
-            updated = state.get("updated_at") if isinstance(state, Mapping) else None
-            if not isinstance(updated, datetime) or updated <= epoch:
-                return float("-inf")
-            if updated.tzinfo is None:
-                updated = updated.replace(tzinfo=UTC)
-            return updated.timestamp()
 
         def _never_written(conversation: Mapping[str, object]) -> bool:
             # Polled, and still holding no message: no cursor and no stored
@@ -1124,7 +1162,10 @@ class SlackSyncRunner:
             return updated is not None and updated >= _last_polled(conversation)
 
         def _hot(conversation: Mapping[str, object], oldest_ts: float) -> bool:
-            if str(conversation["id"]) in newly_discovered_ids:
+            state = state_by_key.get((account.account, team_id, "conversation", str(conversation["id"])))
+            if _never_read(conversation) and not self._history_start_failed(state):
+                # One whose read already failed goes by its activity, or it
+                # would come before every hot chat on every pass.
                 return True
             if _never_written(conversation):
                 return _first_contact(conversation)
@@ -1136,7 +1177,11 @@ class SlackSyncRunner:
             if _never_written(conversation):
                 # conversations.list's `updated` is metadata, not a message.
                 # A first message is caught by _first_contact; this rotation is
-                # the backstop for the rare one Slack does not mark.
+                # the backstop for one Slack does not mark, short while the
+                # conversation is new and a first message is likely.
+                created = float(str(conversation.get("created") or 0))
+                if abs(now_ts - created) < SLACK_FRESHNESS_YOUNG_WINDOW.total_seconds():
+                    return SLACK_FRESHNESS_YOUNG_EMPTY_INTERVAL.total_seconds()
                 return SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL.total_seconds()
             warm, cool, cold = (
                 channel_intervals if kind in ("private_channel", "public_channel") else dm_intervals
@@ -1241,7 +1286,6 @@ class SlackSyncRunner:
                 )
                 break
             cursor_ts = _conversation_cursor_ts(conversation)
-            is_new = str(conversation["id"]) in newly_discovered_ids
             # Resume from our own cursor when it predates the freshness window so a
             # conversation that fell behind (e.g. was skipped while its cached
             # latest.ts was stale) is caught up in full, not just over the last
@@ -1250,11 +1294,10 @@ class SlackSyncRunner:
             conversation_oldest_ts: float | None = oldest_ts
             if cursor_ts is not None and 0 < cursor_ts < oldest_ts:
                 conversation_oldest_ts = cursor_ts
-            elif is_new:
-                # We hold nothing for it, so the window is not a top-up, it is a
-                # truncation: one production DM's first message sat eight
-                # minutes outside the window and waited eight hours for the coverage
-                # floor walk. Streaming in full is cheap for something this new.
+            elif cursor_ts is None:
+                # We hold nothing for it, so a window is not a top-up, it is a
+                # truncation. True however often it was polled: a chat read
+                # while empty is still unread. Costs the same one call.
                 conversation_oldest_ts = None
             conversations_seen += 1
             try:
@@ -1702,7 +1745,7 @@ class SlackSyncRunner:
             account=account.account,
             team_id=team_id,
             lanes=THREAD_BACKFILL_RECENT_LANES,
-            since_ts=self._now().timestamp() - THREAD_BACKFILL_RECENT_WINDOW.total_seconds(),
+            since_ts=self._now().timestamp() - SLACK_RECENT_HISTORY_WINDOW.total_seconds(),
             limit=limit,
         )
         stopped = run(recent.refs, historical=False).stopped
@@ -1930,6 +1973,12 @@ class SlackSyncRunner:
             conversation_id = str(conversation["id"])
             state = state_by_key.get((account.account, team_id, "conversation", conversation_id))
             cursor_ts = self._state_cursor_ts(state)
+            if cursor_ts is None:
+                # A lost cursor is not an unread channel: go on from the newest
+                # message held, so no hole opens between the two.
+                cursor_ts = self._warehouse.load_slack_conversation_message_high_water(
+                    account=account.account, team_id=team_id, conversation_ids=[conversation_id]
+                ).get(conversation_id)
             conversations_seen += 1
             try:
                 result = self._sync_conversation_messages(
@@ -1943,7 +1992,6 @@ class SlackSyncRunner:
                     # full. Otherwise resume exactly at the cursor, so the common
                     # case is a single page that comes back empty.
                     oldest_ts=cursor_ts if cursor_ts else None,
-                    history_is_complete=self._state_is_completed_full(state),
                 )
             except SlackRateLimitBudgetExceeded as exc:
                 # Every conversation persisted its own cursor as it went, and the
@@ -2305,10 +2353,9 @@ class SlackSyncRunner:
         synced_at: datetime,
         sync_version: int,
         oldest_ts: float | None,
-        history_is_complete: bool = False,
     ) -> dict[str, int]:
         if oldest_ts is None:
-            return self._sync_full_conversation_messages_streaming(
+            return self._read_towards_history_start(
                 account=account,
                 team_id=team_id,
                 conversation_id=conversation_id,
@@ -2329,14 +2376,7 @@ class SlackSyncRunner:
                 object_type="conversation",
                 object_id=conversation_id,
                 cursor_ts=cursor_value,
-                # A top-up of a channel whose backfill already reached the start
-                # of its history has not made that history incomplete, and
-                # saying otherwise has a cost: coverage selects on
-                # NOT (ok AND full), so demoting every swept channel to
-                # 'partial' would hand coverage all ~13k public channels as
-                # backfill candidates and have it re-fetch fourteen-day windows
-                # of them forever, out of the same rate budget the sweep needs.
-                last_sync_type="full" if history_is_complete else "partial",
+                last_sync_type="partial",
                 status=status,
                 error="",
                 updated_at=synced_at,
@@ -2453,44 +2493,26 @@ class SlackSyncRunner:
         conversations: Sequence[object],
         state_by_key: Mapping[tuple[str, str, str, str], Any],
     ) -> dict[str, str]:
-        """Which conversations on this page need history BELOW what we hold.
+        """The oldest message held, for each conversation whose start is not confirmed.
 
-        A conversation is complete when its state reads ``ok``/``full``. One
-        that has a cursor but is not complete holds some messages and no
-        promise about anything older: the freshness pass gives a never-synced
-        member conversation a cursor at "now" from a four-hour window, and a
-        full stream the rate budget interrupted persists its newest page as
-        the cursor. The old coverage path then topped such a conversation up
-        from ``cursor - lookback`` forever and never reached further back, so
-        the state stayed ``partial`` while the history stayed missing --
-        measured 2026-08-28, eight of fifteen member channels discovered on
-        08-24 held nothing before that day, one of them a 3k-messages-a-day
-        channel created in May.
-
-        The floor is the oldest top-level message stored, read from the
-        messages table rather than from state: it is the only record of how
-        far down a conversation has actually been read, it needs no new state
-        shape, and it is exactly what the eight production channels already
-        carry -- so they heal on the first coverage slice after deploy.
-
-        Returns nothing for a conversation with no cursor (a full stream from
-        the top is the right call), for one already complete, or when the run
-        is a window/forced-full run that decides depth on its own.
+        The messages are the only record of how far down a conversation was
+        read, so a read cut short resumes there and never starts over. It is the
+        oldest top-level message; a conversation that holds none is absent, and
+        is read from the top. Nothing for a window or forced-full run, which
+        decides its depth on its own.
         """
         if self._history_window is not None or self._settings.slack_force_full_sync:
             return {}
-        candidates: list[str] = []
-        for conversation in conversations:
-            if not isinstance(conversation, Mapping) or not conversation.get("id"):
-                continue
-            conversation_id = str(conversation["id"])
-            state = state_by_key.get((account, team_id, "conversation", conversation_id))
-            if self._state_is_completed_full(state):
-                continue
-            if self._state_cursor_ts(state) is None:
-                continue
-            candidates.append(conversation_id)
-        if not candidates or not hasattr(self._warehouse, "load_slack_conversation_message_low_water"):
+        candidates = [
+            str(conversation["id"])
+            for conversation in conversations
+            if isinstance(conversation, Mapping)
+            and conversation.get("id")
+            and not self._history_start_confirmed(
+                state_by_key.get((account, team_id, "conversation", str(conversation["id"])))
+            )
+        ]
+        if not candidates:
             return {}
         return self._warehouse.load_slack_conversation_message_low_water(
             account=account,
@@ -2498,7 +2520,7 @@ class SlackSyncRunner:
             conversation_ids=candidates,
         )
 
-    def _sync_conversation_history_below(
+    def _read_towards_history_start(
         self,
         *,
         account: str,
@@ -2507,44 +2529,79 @@ class SlackSyncRunner:
         client,
         synced_at: datetime,
         sync_version: int,
-        latest_ts: str,
+        latest_ts: str | None = None,
     ) -> dict[str, int]:
-        """Stream a conversation's history OLDER than ``latest_ts`` to its start.
+        """Read history newest first towards the conversation's first message.
 
-        The forward cursor is never touched: every state write here carries an
-        empty ``cursor_ts``, which the upsert preserves, so the freshness and
-        sweep paths keep resuming from the newest message we hold. Progress is
-        the messages themselves -- the next slice reads a lower floor -- so a
-        rate-budget abort partway down costs nothing but the pages not yet
-        fetched. Reaching the start of the conversation marks it ``full``.
+        From the top when PDW holds nothing (``latest_ts`` None), else below the
+        oldest message held. Only this read can confirm the start, and only when
+        Slack returned its last page. It stops at SLACK_HISTORY_START_PAGES_PER_READ
+        pages or at the rate limit; what it stored is where the next one resumes.
+
+        Below a floor it writes neither the cursor nor the poll time: those say
+        how far UP the conversation was read, and moving the poll time would make
+        the freshness pass wait longer before polling an active conversation.
         """
         messages_written = 0
         files_written = 0
+        pages = 0
+        page_limit = min(
+            SLACK_HISTORY_START_PAGES_PER_READ,
+            SLACK_HISTORY_START_PAGES_PER_READ if self._history_pages_left is None else self._history_pages_left,
+        )
+        # A row in base_slack.files makes the fingerprint job fetch the picture.
+        # What was sent lately gets one whichever job reads it first, since the
+        # next poll resumes above it and never would; old history gets none, and
+        # keeps each file's metadata in its message.
+        files_since = self._now().timestamp() - SLACK_RECENT_HISTORY_WINDOW.total_seconds()
+        newest = ""
+        reached_start = False
 
-        def persist(*, completed: bool) -> None:
-            self._warehouse.insert_slack_sync_state(
+        def record(*, error: str = "") -> None:
+            if latest_ts is None and (newest or reached_start):
+                self._warehouse.insert_slack_sync_state(
+                    account=account,
+                    team_id=team_id,
+                    object_type="conversation",
+                    object_id=conversation_id,
+                    cursor_ts=newest,
+                    last_sync_type="full" if reached_start else "partial",
+                    status="ok",
+                    error="",
+                    updated_at=synced_at,
+                    sync_version=sync_version,
+                )
+            self._warehouse.record_slack_history_start_read(
                 account=account,
                 team_id=team_id,
-                object_type="conversation",
-                object_id=conversation_id,
-                cursor_ts="",
-                last_sync_type="full" if completed else "partial",
-                status="ok",
-                error="",
-                updated_at=synced_at,
+                conversation_id=conversation_id,
+                at=synced_at,
+                sync_version=sync_version,
+                reached_start=reached_start,
+                error=error,
+            )
+
+        def stamp(at: datetime) -> None:
+            self._warehouse.stamp_slack_history_start_attempt(
+                account=account,
+                team_id=team_id,
+                conversation_id=conversation_id,
+                at=at,
                 sync_version=sync_version,
             )
 
+        if self._unconfirmed_start_only:
+            stamp(synced_at)
+        params = {"inclusive": "true"} if latest_ts is None else {"latest": latest_ts, "inclusive": "false"}
         try:
-            for messages in iter_cursor_pages(
+            for messages, next_cursor in iter_cursor_pages_with_cursor(
                 client,
                 "conversations.history",
                 "messages",
                 limit=self._settings.slack_page_size,
                 call=self._call,
                 channel=conversation_id,
-                latest=latest_ts,
-                inclusive="false",
+                **params,
             ):
                 page_written, page_files = self._ingest_history_page(
                     account=account,
@@ -2553,16 +2610,42 @@ class SlackSyncRunner:
                     client=client,
                     messages=messages,
                     synced_at=synced_at,
+                    files_since=files_since,
                 )
                 messages_written += page_written
                 files_written += page_files
-                if page_written:
-                    persist(completed=False)
+                pages += 1
+                if self._history_pages_left is not None:
+                    self._history_pages_left -= 1
+                newest = max(
+                    [newest or "0", *(str(m["ts"]) for m in messages if isinstance(m, Mapping) and m.get("ts"))],
+                    key=float,
+                )
+                newest = "" if newest == "0" else newest
+                reached_start = not next_cursor
+                if pages >= page_limit:
+                    break
         except SlackRateLimitBudgetExceeded:
-            persist(completed=False)
+            # A read the limit refused outright did not have its turn.
+            if pages:
+                record()
+            elif self._unconfirmed_start_only:
+                stamp(datetime(1970, 1, 1, tzinfo=UTC))
+            raise
+        except Exception as exc:
+            # Its turn all the same, whatever went wrong and wherever it came
+            # from, so one bad conversation cannot stay first in line. It is asked
+            # again after SLACK_HISTORY_START_RETRY_INTERVAL. The error is what the
+            # run must report, so a stamp that fails too only gets a log line.
+            try:
+                record(error=type(exc).__name__ if not isinstance(exc, SlackApiCallError) else str(exc))
+            except Exception as record_exc:
+                self._logger.warning(
+                    "Could not record the failed history read of %s: %s", conversation_id, type(record_exc).__name__
+                )
             raise
 
-        persist(completed=True)
+        record()
         return {"messages_written": messages_written, "files_written": files_written}
 
     def _ingest_history_page(
@@ -2574,6 +2657,7 @@ class SlackSyncRunner:
         client,
         messages: Sequence[object],
         synced_at: datetime,
+        files_since: float,
     ) -> tuple[int, int]:
         rows, reaction_rows, file_rows = self._message_related_rows(
             account=account,
@@ -2612,6 +2696,7 @@ class SlackSyncRunner:
                 reaction_rows.extend(reply_reactions)
                 file_rows.extend(reply_files)
 
+        file_rows = [row for row in file_rows if float(str(row["message_ts"])) >= files_since]
         self._warehouse.insert_slack_messages(rows)
         self._advance_broadcast_parents(
             account=account, team_id=team_id, conversation_id=conversation_id, messages=messages
@@ -2619,74 +2704,6 @@ class SlackSyncRunner:
         self._warehouse.insert_slack_message_reactions(reaction_rows)
         self._warehouse.insert_slack_files(file_rows)
         return len(rows), len(file_rows)
-
-    def _sync_full_conversation_messages_streaming(
-        self,
-        *,
-        account: str,
-        team_id: str,
-        conversation_id: str,
-        client,
-        synced_at: datetime,
-        sync_version: int,
-    ) -> dict[str, int]:
-        messages_written = 0
-        files_written = 0
-        latest_cursor = ""
-
-        def persist_cursor(cursor_value: str, *, completed: bool) -> None:
-            self._warehouse.insert_slack_sync_state(
-                account=account,
-                team_id=team_id,
-                object_type="conversation",
-                object_id=conversation_id,
-                cursor_ts=cursor_value,
-                # Mark "partial" until the whole conversation has been streamed,
-                # so coverage keeps the channel in its candidate set until done.
-                last_sync_type="full" if completed else "partial",
-                status="ok",
-                error="",
-                updated_at=synced_at,
-                sync_version=sync_version,
-            )
-
-        try:
-            for messages in iter_cursor_pages(
-                client,
-                "conversations.history",
-                "messages",
-                limit=self._settings.slack_page_size,
-                call=self._call,
-                channel=conversation_id,
-                inclusive="true",
-            ):
-                page_written, page_files = self._ingest_history_page(
-                    account=account,
-                    team_id=team_id,
-                    conversation_id=conversation_id,
-                    client=client,
-                    messages=messages,
-                    synced_at=synced_at,
-                )
-                messages_written += page_written
-                files_written += page_files
-                page_latest = max(
-                    (str(message.get("ts")) for message in messages if isinstance(message, Mapping) and message.get("ts")),
-                    default="",
-                )
-                if page_latest and (not latest_cursor or float(page_latest) > float(latest_cursor)):
-                    latest_cursor = page_latest
-                    # Persist progress so a rate-limit abort partway through a
-                    # multi-year channel doesn't restart from scratch next pass.
-                    persist_cursor(latest_cursor, completed=False)
-        except SlackRateLimitBudgetExceeded:
-            if latest_cursor:
-                persist_cursor(latest_cursor, completed=False)
-            raise
-
-        persist_cursor(latest_cursor, completed=True)
-
-        return {"messages_written": messages_written, "files_written": files_written}
 
     def _message_related_rows(
         self,
@@ -2754,12 +2771,15 @@ class SlackSyncRunner:
             return None
         return max(0.0, float(cursor_ts) - self._settings.slack_lookback_days * 24 * 60 * 60)
 
-    def _state_is_completed_full(self, state: Any) -> bool:
-        if not state:
-            return False
-        last_sync_type = state.get("last_sync_type") if isinstance(state, Mapping) else getattr(state, "last_sync_type", "")
-        status = state.get("status") if isinstance(state, Mapping) else getattr(state, "status", "")
-        return last_sync_type == "full" and status == "ok"
+    def _history_start_confirmed(self, state: Any) -> bool:
+        """Whether Slack ever said that nothing older than what we hold exists."""
+        confirmed = state.get("history_start_confirmed_at") if isinstance(state, Mapping) else None
+        return isinstance(confirmed, datetime) and confirmed.timestamp() > 0
+
+    def _history_start_failed(self, state: Any) -> bool:
+        """Whether the last read towards the start ended in an error."""
+        failed = state.get("history_start_failed_at") if isinstance(state, Mapping) else None
+        return isinstance(failed, datetime) and failed.timestamp() > 0
 
     def _state_is_ok(self, state: Any) -> bool:
         return self._state_has_status(state, "ok")
@@ -3308,9 +3328,9 @@ def main() -> None:
         help="Comma-separated cached conversation types to sync, like im,mpim,private_channel,public_channel",
     )
     parser.add_argument(
-        "--not-full-only",
+        "--unconfirmed-start-only",
         action="store_true",
-        help="When using cached conversations, only load conversations not marked full/ok",
+        help="When using cached conversations, only load conversations whose first message was never confirmed",
     )
     parser.add_argument(
         "--zero-messages-only",
@@ -3366,7 +3386,7 @@ def main() -> None:
     parser.add_argument(
         "--skip-completed-full",
         action="store_true",
-        help="When force-full syncing, skip conversations already marked full/ok in slack_sync_state",
+        help="When force-full syncing, skip conversations whose first message was already reached",
     )
     args = parser.parse_args()
 
@@ -3399,7 +3419,7 @@ def main() -> None:
             include_archived_conversations=args.include_archived_conversations,
             archived_only=args.archived_only,
             conversation_types=conversation_types,
-            not_full_only=args.not_full_only,
+            unconfirmed_start_only=args.unconfirmed_start_only,
             zero_messages_only=args.zero_messages_only,
             skip_known_errors=args.skip_known_errors,
             conversation_limit=args.conversation_limit,

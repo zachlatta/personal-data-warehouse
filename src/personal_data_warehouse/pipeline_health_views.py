@@ -954,6 +954,17 @@ class PipelineHealthViews:
         # doing versus his `self` tier, one row per channel per daily run
         # (screen_self_audit.py). Rates and the verdict are derived here, so a
         # run that stops arriving reads `unknown` rather than yesterday's green.
+        # The screen sees only what a frame happened to catch, so its matches say
+        # nothing about a chat whose start PDW never read, sends of his included.
+        # So the Slack row also counts chats whose first message is overdue to
+        # be confirmed.
+        # Guarded: this can run before ensure_slack_tables has made the table, or
+        # widened an older one right after a deploy; the next ensure adds it.
+        slack_starts_overdue = (
+            self._slack_history_start_overdue_sql()
+            if "history_start_pending_at" in self._present_columns("slack_sync_state")
+            else "0::bigint"
+        )
         self._ensure_view(
             "marts_screen_self_audit",
             f"""
@@ -986,6 +997,8 @@ class PipelineHealthViews:
                        CASE WHEN self_events > 0
                             THEN round(self_events_with_screen::numeric / self_events, 4) END AS screen_coverage
                 FROM runs
+            ), slack_starts AS MATERIALIZED (
+                SELECT {slack_starts_overdue} AS overdue
             )
             SELECT
                 measured_at,
@@ -1013,6 +1026,7 @@ class PipelineHealthViews:
                     WHEN self_events >= {SCREEN_SELF_AUDIT_MIN_EVENTS}
                      AND self_events_with_screen::numeric / self_events < {SCREEN_SELF_AUDIT_MIN_COVERAGE}
                         THEN 'attention'
+                    WHEN channel = 'slack' AND run_rank = 1 AND slack_starts.overdue > 0 THEN 'attention'
                     ELSE 'ok'
                 END AS status,
                 sent_recall,
@@ -1030,8 +1044,10 @@ class PipelineHealthViews:
                 delivered_emails,
                 delivered_emails - delivered_emails_in_self AS delivered_emails_missing,
                 delivered_emails_duplicated,
-                self_emails_unverified
-            FROM rated
+                self_emails_unverified,
+                CASE WHEN channel = 'slack' AND run_rank = 1 THEN slack_starts.overdue END
+                    AS slack_history_starts_overdue
+            FROM rated CROSS JOIN slack_starts
             """,
         )
 

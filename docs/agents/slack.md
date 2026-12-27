@@ -40,8 +40,10 @@ Three things now hold this up, and the second is the one that is easy to undo:
 - **Both rotations are driven by state, not the wall clock.**
   `_metadata_conversation_types` picks the conversation type whose walk is furthest behind
   (preferring one mid-walk); `_coverage_stage` picks the coverage stage that has gone
-  longest without running, from a `coverage_stage` row per stage in `ops.slack_sync_state`
-  written only *after* the work happens. A clock rotation **silently forfeits a stage's
+  longest without a turn inside the first tier with a read due (see
+  [below](#every-conversation-is-read-from-its-first-message)), from a `coverage_stage` row
+  per stage in `ops.slack_sync_state`, written when a run that holds the lock starts on it:
+  written only on success, a stage whose runs kept raising was picked every time. A clock rotation **silently forfeits a stage's
   turn whenever that run loses the shared Slack lock**, and a lock-starved stage still
   returns `MaterializeResult` with `skipped_due_to_lock: true` and a green run. Measured:
   six of every eight metadata runs did nothing (mpim metadata went 11.5 hours between
@@ -260,24 +262,62 @@ into `ok` the way it already did `gone`.
   channel per day with `messages_posted_count`. Compare against it rather than
   against a feeling that search results look thin.
 
-**A member channel discovered late holds nothing before the day it was found, unless
-coverage walks DOWN.** Measured 2026-08-28: of 15 member public channels created after
-2026-05-18 and first listed by the page-1 discovery fix on 08-24, 8 held nothing before
-08-24/25 — one of them a channel created in May that Slack shows posting ~3k messages a
-day. Freshness polled them, read its four-hour window and persisted the
-newest message as the cursor with `last_sync_type = 'partial'`, and coverage — which
-selects on `NOT (ok AND full)` — then topped each one up from `cursor - 14 days` on every
-rotation, which never reaches further back than the window it already had. A full stream
-cut short by the rate budget leaves the same shape. Coverage now reads each partial
-conversation's **floor** — the oldest top-level message in `base_slack.messages`, via
-`load_slack_conversation_message_low_water` — and streams `conversations.history` with
-`latest = floor` to the start of the conversation, never touching the forward cursor
-(every state write carries `cursor_ts = ''`, which the upsert preserves). The messages
-table is the cursor, so a budget abort resumes from a lower floor next slice, and the
-eight production channels heal on their first coverage slice after deploy with no state
-repair: their state already IS "ok, partial, cursor set", which is exactly the shape the
-floor lookup selects. `test_member_channel_first_seen_by_freshness_is_backfilled_below_its_floor_by_coverage`
-reproduces the whole round trip.
+### Every conversation is read from its first message
+
+**"Read this one from its start" is a stored fact, never something one pass remembers.**
+Until 2026-12 only the pass that first listed a conversation read it in full; every later
+one read a recent window. A group DM listed seconds after it was made, and still empty,
+was read once, waited hours for the empty-chat backstop (Slack had left `updated` at the
+creation time), and was then read through a four-hour window. Coverage should have read
+below the oldest message, but it ordered its candidates by the last *poll*: an active
+conversation is polled every ten minutes, so it was last in line on every run, and each
+poll also erased the `full` mark that said which histories were complete. Now:
+
+- **A conversation holding no message is read from the top on every poll**, whichever path
+  stored it. It costs the same one call as a window.
+- **`ops.slack_sync_state.history_start_confirmed_at`** is set only when Slack returned the
+  last page of a read below everything held, and only if messages are held: an empty chat
+  has a first message still to come. No later poll clears it, so a chat whose start really
+  is late is asked once. It speaks of the start only: a hole in the middle (a long catch-up
+  the rate limit cut after its newest page) is not something it can see.
+- **Coverage takes the unconfirmed ones, ordered by `history_start_attempted_at`** (the last
+  read that *tried for the start*), members and latest activity first. It reads below the
+  oldest top-level message in `base_slack.messages`
+  (`load_slack_conversation_message_low_water`), so a history cut short resumes there. It
+  writes neither the cursor nor the poll time, so it never makes a poll look done. It does
+  share the rate limit, so in a backlog a conversation that is due but not hot can wait longer.
+- **DMs and group DMs first, then private channels, then public ones** (`tier` in
+  `COVERAGE_STAGES`): a tier runs only when nothing before it is due. A read that failed, for
+  any reason, is asked again after `SLACK_HISTORY_START_RETRY_INTERVAL` (6 h) from
+  `history_start_failed_at`, which is stamped before the read so a killed run counts, and which
+  a poll for new messages does not clear; the run still fails with the read's own error.
+  A long history read a slice at a time is due again after the same 6 h. So neither holds up
+  the tiers behind it, and a stage with a backlog runs at least every `COVERAGE_STARVATION_LIMIT` (48 h). New
+  conversations do not wait for this: the freshness pass and the sweep read them.
+- **What bounds it:** `SLACK_HISTORY_START_PAGES_PER_READ` (10) pages per conversation and
+  `SLACK_ASSET_COVERAGE_PAGE_LIMIT` (60) per run, inside the shared rate-limit budget.
+- **Files: a row for a message of the last 30 days, none for an older one**
+  (`SLACK_RECENT_HISTORY_WINDOW`, the line [the thread walk](#threads-stored-in-part) draws),
+  whichever job reads it first. A row makes the image fingerprint job fetch the picture's
+  thumbnail; an old message keeps its file's metadata in `raw_json`.
+- **An empty chat made in the last day is polled every ten minutes**
+  (`SLACK_FRESHNESS_YOUNG_EMPTY_INTERVAL`) instead of every twenty hours.
+
+**Health.** `marts_ops.slack_conversation_health.history_start_status`, folded into `status`,
+counts conversations that HOLD messages and are unconfirmed, from the day PDW noticed
+(`history_start_pending_at`). Creation time is not used (the one Slack reports can be wrong), and
+empty chats never count. `catching_up` is a backlog inside its time; `late` is three days
+for DMs, group DMs and private channels and three weeks for public ones; `stale` is seven
+days (never public). `history_start_confirmed_24h` tells a moving backlog from a stuck one.
+Archived conversations Slack refuses are `history_start_unreadable_count`. The Slack row of
+`marts_ops.screen_self_audit` reads `attention` while any is overdue. Tests:
+`tests/test_slack_history_start.py`.
+
+```sql
+SELECT conversation_type, history_start_status, history_start_confirmed_count,
+       history_start_pending_count, history_start_overdue_count, history_start_confirmed_24h
+FROM marts_ops.slack_conversation_health ORDER BY conversation_type;
+```
 
 **Landing latency is now a column, judged for DMs.** `marts_ops.slack_conversation_health`
 carries `landing_p50_seconds` / `landing_p95_seconds` (over messages written in the last
@@ -318,10 +358,9 @@ created since it last passed waits for it: measured 2026-08-28, a group DM creat
 first reached `timeline.events` at **05:36 the next day** (13.6h). The median DM was 3
 minutes the whole time, which is why this reads as a p95 problem and not as an outage. The
 freshness pass now lists DMs, group DMs and private channels itself every pass (see
-[Polling](#polling-how-the-sync-finds-new-messages)), and **a brand-new conversation streams in
-full and skips the activity gate**: one production DM's first message sat *eight minutes*
-outside the four-hour window and waited eight more hours for the coverage floor walk.
-Streaming in full is cheap precisely because the conversation is new.
+[Polling](#polling-how-the-sync-finds-new-messages)), and **a conversation never read skips the
+activity gate and is read from its start**
+([above](#every-conversation-is-read-from-its-first-message)).
 
 ## Polling: how the sync finds new messages
 
@@ -339,7 +378,7 @@ three things:
 
 - **It lists DMs, group DMs and private channels** (`conversations.list`,
   `types=im,mpim,private_channel`, 1,000 a page: ~8 calls for ~6,700 conversations), writes
-  only the ids never cached, and streams those in full in the same pass. Before this a new
+  only the ids never cached, and reads those from their start. Before this a new
   conversation waited for the rotating discovery walk: group DMs created on 2026-09-30 took
   ~8 hours to land.
 - **It polls each conversation when it is due.** DMs and group DMs
@@ -347,7 +386,7 @@ three things:
   every pass, within 30 days every ten minutes, within a year every four hours, older every
   twenty hours (`SLACK_ASSET_FRESHNESS_DUE_MINUTES=warm,cool,cold` overrides these; the
   session allowed `15,60,360`). Never-written ones are polled on first contact and every
-  twenty hours otherwise. Channels Zach is in follow `SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS`
+  twenty hours otherwise, or every ten minutes in their first day. Channels Zach is in follow `SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS`
   (ten minutes, four hours, twenty hours) for warm private channels and active member
   public channels (inside their freshness window), with quieter warm member public channels
   on `SLACK_FRESHNESS_PUBLIC_MEMBER_WARM_INTERVAL` (30 minutes), plus every pass for a
@@ -438,7 +477,8 @@ hour after deploy).** Warm DMs were still polled about every fifteen minutes, no
   pass already lists every DM and group DM each run, so a never-written conversation listed
   with `updated` at or after its last poll is polled that pass, in the first lane. The rest
   rotate on `SLACK_FRESHNESS_NEVER_WRITTEN_INTERVAL` (currently 20 hours, originally 6h), a
-  backstop for the rare first message Slack does not mark.
+  backstop for a first message Slack does not mark. A conversation made in the last day is
+  polled every ten minutes instead (`SLACK_FRESHNESS_YOUNG_EMPTY_INTERVAL`).
 - **First messages are judged.** In `marts_ops.slack_conversation_health` a first message
   has no anchor and always counts in `landing_p95_seconds`, never as a wake-up. Expected:
   a marked first contact lands within one pass plus the timeline fast lane, under ~9
@@ -460,7 +500,7 @@ token pass budget, with 10/20 public sweep freeing ten more calls a pass):
 
 | what | cadence |
 | --- | --- |
-| DMs and group DMs | hot (<4h) every pass; 4h-30d every 10m; 30d-365d every 4h; >365d & never-written every 20h |
+| DMs and group DMs | hot (<4h) every pass; 4h-30d every 10m; 30d-365d every 4h; >365d & never-written every 20h (never-written in its first day: every 10m) |
 | private channels | hot (<3h) every pass; 3h-30d every 10m; 30d-365d every 4h; >365d every 20h |
 | member public channels | active (<4h) every 10m; 4h-30d every 30m; 30d-365d every 4h; >365d every 20h |
 

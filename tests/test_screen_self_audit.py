@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector
+from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.screen_self_audit import (
     AUDITED_ADAPTERS,
     RECALL_MAX_WINDOW_DAYS,
@@ -407,3 +409,49 @@ def test_the_audit_checks_both_emails_of_one_turn(warehouse):  # noqa: F811
     _set_tier(warehouse, "claude_code|both|1", "background", False)
     row = _agent_email_audit(warehouse, now + timedelta(seconds=2))
     assert (row["status"], row["delivered_emails_missing"]) == ("failing", 2)
+
+
+def test_slack_cannot_read_ok_while_a_chats_start_is_overdue(warehouse):  # noqa: F811
+    _provision_every_table(warehouse)
+    warehouse.ensure_timeline_tables()
+    warehouse.ensure_pipeline_health_tables()
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    t = now - timedelta(hours=SETTLE_HOURS + 24)
+    _frame(warehouse, "laptop", t, "Slack", "Zach posted a message in a fictional channel.")
+    _event(warehouse, "slack_message", t + timedelta(minutes=1))
+    run_screen_self_audit(warehouse, now=now)
+
+    def slack():
+        return warehouse._query(
+            "SELECT status, slack_history_starts_overdue FROM @marts_screen_self_audit"
+            " WHERE is_latest AND channel = 'slack'"
+        )[0]
+
+    assert slack() == ("ok", 0)
+
+    warehouse._command(
+        "INSERT INTO @slack_conversations (account, team_id, conversation_id, conversation_type)"
+        " VALUES ('zrl', 'T1', 'G_CUT', 'mpim')", ()
+    )
+    warehouse._command(
+        "INSERT INTO @slack_conversation_stats (account, team_id, conversation_id, message_count)"
+        " VALUES ('zrl', 'T1', 'G_CUT', 3)", ()
+    )
+    warehouse.mark_slack_history_start_pending(account="zrl", team_id="T1", at=now - timedelta(days=2))
+    assert slack() == ("ok", 0), "not overdue yet"
+    warehouse._command("UPDATE @slack_sync_state SET history_start_pending_at = now() - interval '4 days'", ())
+    assert slack() == ("attention", 1)
+
+
+def test_the_audit_view_is_built_before_slack_state_has_the_new_columns(warehouse):  # noqa: F811
+    """Right after a deploy the health collector may run before the first Slack run."""
+    _provision_every_table(warehouse)
+    warehouse._command("DROP VIEW @marts_screen_self_audit, @marts_ops_slack_conversation_health", ())
+    warehouse._command("ALTER TABLE @slack_sync_state DROP COLUMN history_start_pending_at", ())
+
+    fresh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=warehouse._schema, initialize=False)
+    try:
+        fresh.ensure_pipeline_health_tables()
+        assert fresh._query("SELECT count(*) FROM @marts_screen_self_audit") == [(0,)]
+    finally:
+        fresh.close()

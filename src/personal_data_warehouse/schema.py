@@ -1904,6 +1904,20 @@ SLACK_SYNC_STATE_COLUMNS = (
 #: again until either value moves. Thread rows only; '' / 0 everywhere else.
 SLACK_THREAD_SETTLED_COLUMNS = ("settled_reply_count", "settled_latest_reply_ts")
 
+#: What PDW knows about the START of a conversation's history (conversation rows
+#: only; the epoch means never). ``confirmed``: Slack returned the last page of a
+#: read below everything held, so nothing older exists. ``attempted``: the last
+#: read that tried. ``failed``: that read did not end, by an error or a killed
+#: run; only such a read that answers clears it, never a poll for new messages.
+#: ``pending``: when the conversation was first seen to hold messages without that
+#: proof, which is what its health is judged from.
+SLACK_HISTORY_START_COLUMNS = (
+    "history_start_confirmed_at",
+    "history_start_attempted_at",
+    "history_start_failed_at",
+    "history_start_pending_at",
+)
+
 SLACK_ACCOUNT_STATE_ITEM_ROW_COLUMNS = (
     "source",
     "account",

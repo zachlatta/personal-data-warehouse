@@ -87,6 +87,9 @@ class FakeWarehouse:
         # hold, the floor coverage backfills below.
         self.message_low_water: dict[tuple[str, str, str], str] = {}
         self.low_water_calls = []
+        self.start_pending_marks: list[dict] = []
+        self.start_reads: list[dict] = []
+        self.start_stamps: list[dict] = []
         self.known_conversation_id_calls: list[list[str]] = []
         self.state_loads: list[str] = []
         self.thread_state_calls: list[list[str]] = []
@@ -127,7 +130,8 @@ class FakeWarehouse:
         include_archived=False,
         archived_only=False,
         conversation_types=(),
-        not_full_only=False,
+        unconfirmed_start_only=False,
+        retry_failed_before=None,
         zero_messages_only=False,
         skip_known_errors=False,
         limit=None,
@@ -141,7 +145,7 @@ class FakeWarehouse:
                 "include_archived": include_archived,
                 "archived_only": archived_only,
                 "conversation_types": conversation_types,
-                "not_full_only": not_full_only,
+                "unconfirmed_start_only": unconfirmed_start_only,
                 "zero_messages_only": zero_messages_only,
                 "skip_known_errors": skip_known_errors,
                 "limit": limit,
@@ -162,12 +166,11 @@ class FakeWarehouse:
             )["conversation_type"] not in conversation_types:
                 continue
             payloads.append(payload)
-        if not_full_only:
+        if unconfirmed_start_only:
             payloads = [
                 payload
                 for payload in payloads
-                if self.states.get((account, team_id, "conversation", str(payload["id"])), {}).get("last_sync_type") != "full"
-                or self.states.get((account, team_id, "conversation", str(payload["id"])), {}).get("status") != "ok"
+                if not self.states.get((account, team_id, "conversation", str(payload["id"])), {}).get("history_start_confirmed_at")
             ]
         if skip_known_errors:
             # Like the warehouse: a gone verdict holds only while the
@@ -325,6 +328,15 @@ class FakeWarehouse:
 
     def insert_slack_sync_state(self, **kwargs):
         self.state_updates.append(kwargs)
+
+    def mark_slack_history_start_pending(self, **kwargs):
+        self.start_pending_marks.append(kwargs)
+
+    def stamp_slack_history_start_attempt(self, **kwargs):
+        self.start_stamps.append(kwargs)
+
+    def record_slack_history_start_read(self, **kwargs):
+        self.start_reads.append(kwargs)
 
     def mark_slack_conversation_inactive(self, *, account, team_id, conversation_id):
         self.inactivated_conversations.append(
@@ -631,6 +643,8 @@ def test_runner_full_sync_collects_workspace_conversations_messages_threads_and_
         warehouse=warehouse,
         logger=NullLogger(),
         client_factory=lambda account: client,
+        # The day after: a file sent lately gets a row, old history does not.
+        now=lambda: datetime.fromtimestamp(1714060800, tz=UTC),
         sleep=lambda seconds: None,
     ).sync_all()
 
@@ -1016,7 +1030,7 @@ def test_runner_returns_partial_when_known_error_sync_hits_rate_limit_budget(mon
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
-        not_full_only=True,
+        unconfirmed_start_only=True,
         skip_known_errors=True,
         sync_thread_replies=False,
         sleep=sleeps.append,
@@ -1194,12 +1208,12 @@ def test_runner_can_filter_cached_conversations_by_type(monkeypatch):
     assert [params["channel"] for method, params in client.calls if method == "conversations.history"] == ["D1", "G1"]
 
 
-def test_runner_can_load_only_not_full_cached_conversations(monkeypatch):
+def test_runner_can_load_only_conversations_with_an_unconfirmed_start(monkeypatch):
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse(
-        states={("zrl", "T1", "conversation", "C_DONE"): {"status": "ok", "last_sync_type": "full"}}
+        states={("zrl", "T1", "conversation", "C_DONE"): {"history_start_confirmed_at": datetime(2026, 1, 1, tzinfo=UTC)}}
     )
     warehouse.conversation_payloads = [
         {"id": "C_DONE", "name": "done", "is_channel": True},
@@ -1223,13 +1237,13 @@ def test_runner_can_load_only_not_full_cached_conversations(monkeypatch):
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
-        not_full_only=True,
+        unconfirmed_start_only=True,
         conversation_limit=10,
         sync_thread_replies=False,
         sleep=lambda seconds: None,
     ).sync_all()
 
-    assert warehouse.conversation_payload_calls[0]["not_full_only"] is True
+    assert warehouse.conversation_payload_calls[0]["unconfirmed_start_only"] is True
     assert warehouse.conversation_payload_calls[0]["limit"] == 10
     assert [params["channel"] for method, params in client.calls if method == "conversations.history"] == ["C_BACKLOG"]
 
@@ -1268,7 +1282,7 @@ def test_runner_can_skip_known_conversation_errors(monkeypatch):
         sync_members=False,
         use_existing_conversations=True,
         archived_only=True,
-        not_full_only=True,
+        unconfirmed_start_only=True,
         skip_known_errors=True,
         sync_thread_replies=False,
         sleep=lambda seconds: None,
@@ -1486,6 +1500,7 @@ def test_runner_freshness_priority_refreshes_conversations_and_syncs_ui_order(mo
             ],
             "conversations.history": [
                 {"ok": True, "messages": [{"ts": "1999.000000", "user": "U1", "text": "dm"}], "response_metadata": {}},
+                {"ok": True, "messages": [{"ts": "1000.000000", "user": "U0", "text": "old dm"}], "response_metadata": {}},
                 {"ok": True, "messages": [{"ts": "1997.000000", "user": "U2", "text": "group"}], "response_metadata": {}},
                 {"ok": True, "messages": [{"ts": "1996.000000", "user": "U3", "text": "private"}], "response_metadata": {}},
                 {"ok": True, "messages": [{"ts": "1995.000000", "user": "U4", "text": "public"}], "response_metadata": {}},
@@ -1512,11 +1527,11 @@ def test_runner_freshness_priority_refreshes_conversations_and_syncs_ui_order(mo
     history_params = [params for method, params in client.calls if method == "conversations.history"]
     assert list_params["exclude_archived"] == "true"
     assert list_params["types"] == "public_channel,private_channel,mpim,im"
-    assert [params["channel"] for params in history_params] == ["D_NEW", "G_MPIM", "G_PRIVATE", "C_PUBLIC"]
-    assert all(float(params["oldest"]) == pytest.approx(1400.0) for params in history_params)
+    assert [params["channel"] for params in history_params] == ["D_NEW", "D_OLD", "G_MPIM", "G_PRIVATE", "C_PUBLIC"]
+    assert not any("oldest" in params for params in history_params), "nothing is held, so each is read from its start"
     assert summary.sync_type == "freshness_priority"
-    assert summary.conversations_seen == 4
-    assert summary.messages_written == 4
+    assert summary.conversations_seen == 5
+    assert summary.messages_written == 5
     assert len(warehouse.conversations) == 5
 
 
@@ -2745,6 +2760,54 @@ def test_coverage_rotation_runs_a_never_run_stage_first(monkeypatch):
     assert _coverage_stage(warehouse=warehouse, now=now)["key"] != "public_channel"
 
 
+def _pick_stage(backlog, ran_hours_ago, now=datetime(2026, 8, 24, 15, 30, tzinfo=UTC)):
+    from types import SimpleNamespace
+
+    from personal_data_warehouse.defs.slack_sync import COVERAGE_STAGES, _coverage_stage
+
+    states = {
+        ("zrl", "T1", "coverage_stage", stage["key"]): {
+            "updated_at": now - timedelta(hours=ran_hours_ago.get(stage["key"], 1))
+        }
+        for stage in COVERAGE_STAGES
+    }
+    return _coverage_stage(
+        warehouse=SimpleNamespace(
+            load_slack_sync_state_by_type=lambda object_type: states,
+            load_slack_history_start_backlog=lambda due_before: backlog,
+        ),
+        now=now,
+    )["key"]
+
+
+def test_coverage_drains_dms_and_group_dms_then_private_then_public_channels():
+    everything = {
+        (kind, archived): True
+        for kind in ("im", "mpim", "private_channel", "public_channel") for archived in (False, True)
+    }
+    waited = {"public_channel": 40, "public_channel_archived": 40, "private_channel": 30, "private_channel_archived": 30}
+
+    # However long the others waited, the two direct stages share the runs.
+    assert _pick_stage(everything, {**waited, "im": 1, "mpim": 2}) == "mpim"
+    assert _pick_stage(everything, {**waited, "im": 2, "mpim": 1}) == "im"
+    channels = {group: due for group, due in everything.items() if group[0].endswith("channel")}
+    assert _pick_stage(channels, waited) in ("private_channel", "private_channel_archived")
+    public = {group: due for group, due in channels.items() if group[0] == "public_channel"}
+    assert _pick_stage(public, {**waited, "public_channel": 41}) == "public_channel"
+
+
+def test_a_coverage_stage_that_never_empties_does_not_starve_the_ones_after_it():
+    # What is left of the group DMs was tried within the retry interval.
+    tried = {("mpim", False): False, ("public_channel", False): True}
+    assert _pick_stage(tried, {}) == "public_channel"
+    # Nothing else to do: the unfinished ones go on.
+    assert _pick_stage({("mpim", False): False}, {}) == "mpim"
+    # And a stage waiting two days gets a run whatever stands before it.
+    busy = {("mpim", False): True, ("public_channel", False): True}
+    assert _pick_stage(busy, {"public_channel": 47}) == "mpim"
+    assert _pick_stage(busy, {"public_channel": 49}) == "public_channel"
+
+
 def test_coverage_rotation_falls_back_to_the_clock_without_state(monkeypatch):
     from personal_data_warehouse.defs.slack_sync import _coverage_stage, _coverage_stage_for_time
     from types import SimpleNamespace
@@ -2765,6 +2828,8 @@ def test_coverage_sync_records_the_stage_it_ran(monkeypatch):
             calls.append(kwargs)
 
         def sync_all(self):
+            # The runner reports each account as it starts on it.
+            calls[-1]["on_account_started"]("zrl", "T1")
             return [
                 SlackSyncSummary(
                     account="zrl", team_id="T1", sync_type="partial",
@@ -3044,37 +3109,26 @@ def test_runner_public_sweep_records_a_gone_channel_and_keeps_going(monkeypatch)
     assert [touch["conversation_id"] for touch in warehouse.conversation_touches] == ["C_LIVE"]
 
 
-def test_runner_public_sweep_keeps_a_completed_backfill_marked_full(monkeypatch):
-    # Coverage selects backfill candidates with NOT (status ok AND type full).
-    # Topping a channel up does not make its history incomplete, and demoting it
-    # would hand coverage all ~13k public channels to re-walk out of the same
-    # rate budget the sweep needs.
+def test_runner_public_sweep_top_up_says_nothing_about_the_start(monkeypatch):
+    # Coverage offers a channel whose first message was never confirmed. A
+    # top-up from the cursor neither proves a start nor takes one back, or
+    # coverage would re-walk every swept channel out of the sweep's own budget.
     settings = _sweep_settings(monkeypatch)
     warehouse = FakeWarehouse(
         states={
             ("zrl", "T1", "conversation", "C_FULL"): {
-                "status": "ok",
-                "last_sync_type": "full",
-                "cursor_ts": "1713974400.000100",
-            },
-            ("zrl", "T1", "conversation", "C_PARTIAL"): {
-                "status": "ok",
-                "last_sync_type": "partial",
-                "cursor_ts": "1713974400.000100",
+                "status": "ok", "last_sync_type": "partial", "cursor_ts": "1713974400.000100",
+                "history_start_confirmed_at": datetime(2026, 1, 1, tzinfo=UTC),
             },
         }
     )
-    warehouse.public_sweep_payloads = [
-        {"id": "C_FULL", "name": "backfilled", "is_channel": True},
-        {"id": "C_PARTIAL", "name": "mid-backfill", "is_channel": True},
-    ]
+    warehouse.public_sweep_payloads = [{"id": "C_FULL", "name": "backfilled", "is_channel": True}]
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
             "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
             "conversations.history": [
                 {"ok": True, "messages": [{"ts": "1713980000.000100", "user": "U1", "text": "a"}], "response_metadata": {}},
-                {"ok": True, "messages": [{"ts": "1713980000.000200", "user": "U1", "text": "b"}], "response_metadata": {}},
             ],
         }
     )
@@ -3093,10 +3147,8 @@ def test_runner_public_sweep_keeps_a_completed_backfill_marked_full(monkeypatch)
         sleep=lambda seconds: None,
     ).sync_all()
 
-    written = {update["object_id"]: update["last_sync_type"] for update in warehouse.state_updates}
-    assert written["C_FULL"] == "full"
-    # An unfinished backfill stays unfinished, so coverage keeps working on it.
-    assert written["C_PARTIAL"] == "partial"
+    assert _history_calls(client)[0]["oldest"] == 1713974400.0001
+    assert warehouse.start_reads == []
 
 
 # --- coverage must backfill below a cursor that was set without history ------
@@ -3111,7 +3163,7 @@ def _coverage_runner(settings, warehouse, client, **overrides):
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
-        not_full_only=True,
+        unconfirmed_start_only=True,
         skip_known_errors=True,
         sync_thread_replies=False,
         sleep=lambda seconds: None,
@@ -3128,8 +3180,8 @@ def test_coverage_backfill_resumes_from_the_floor_after_a_rate_limit_abort(monke
     """A budget abort must leave the conversation partial with its cursor intact.
 
     The floor is the messages table, so nothing else needs recording: the next
-    slice reads a lower floor and continues. What must NOT happen is the state
-    flipping to ``full`` (coverage would drop it) or the cursor being written.
+    slice reads a lower floor and continues. What must NOT happen is the start
+    being confirmed (coverage would drop it) or the poll state being written.
     """
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
@@ -3165,16 +3217,14 @@ def test_coverage_backfill_resumes_from_the_floor_after_a_rate_limit_abort(monke
     assert summary.sync_type == "backfill"
     assert [row["message_ts"] for row in warehouse.messages] == ["1787700000.000100"], "the page before the abort is kept"
     state_writes = [u for u in warehouse.state_updates if u["object_type"] == "conversation"]
-    assert state_writes, "progress below the floor is recorded as partial"
-    assert all(u["last_sync_type"] == "partial" for u in state_writes)
-    assert all(u["cursor_ts"] == "" for u in state_writes)
+    assert state_writes == [], "a read below the floor is not a poll: it moves neither the cursor nor the poll time"
+    assert [read["reached_start"] for read in warehouse.start_reads] == [False]
 
 
 def test_coverage_still_streams_a_conversation_with_no_cursor_from_the_top(monkeypatch):
     """No state at all means no history at all: the existing full stream is right.
 
-    The floor lookup is only for conversations that hold *some* history, so a
-    never-synced channel must not be asked for a floor it cannot have.
+    A conversation that holds no message has no floor to read below.
     """
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
@@ -3193,7 +3243,6 @@ def test_coverage_still_streams_a_conversation_with_no_cursor_from_the_top(monke
 
     _coverage_runner(settings, warehouse, client).sync_all()
 
-    assert warehouse.low_water_calls == []
     call = _history_calls(client)[0]
     assert "latest" not in call and "oldest" not in call
     assert [u for u in warehouse.state_updates if u["object_type"] == "conversation"][-1]["last_sync_type"] == "full"
@@ -3211,7 +3260,12 @@ def test_runner_freshness_applies_window_and_limit_per_conversation_type(monkeyp
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    warehouse = FakeWarehouse()
+    warehouse = FakeWarehouse(
+        states={
+            ("zrl", "T1", "conversation", conversation_id): {"cursor_ts": cursor, "status": "ok"}
+            for conversation_id, cursor in (("D_OLD", "1450.000000"), ("D_NEW", "1500.000000"), ("C_LIVE", "1990.000000"))
+        }
+    )
     warehouse.conversation_payloads = [
         {"id": "D_OLD", "user": "U0", "is_im": True, "latest": {"ts": "1450.000000"}},
         {"id": "D_NEW", "user": "U1", "is_im": True, "latest": {"ts": "1500.000000"}},
@@ -3638,7 +3692,7 @@ def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every
     ).sync_all()
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
-    assert polled == ["D_FIRST_CONTACT", "D_NEVER_POLLED", "G_EMPTY_DUE"]
+    assert polled == ["D_NEVER_POLLED", "D_FIRST_CONTACT", "G_EMPTY_DUE"]
     # Nothing known is rewritten by the listing.
     assert warehouse.conversations == []
 
@@ -3900,7 +3954,7 @@ def test_freshness_keeps_20_day_quiet_dms_in_the_ten_minute_warm_tier(monkeypatc
     assert polled == ["D_45D_DUE", "D_20D_DUE"]
 
 
-def test_member_channel_first_seen_by_freshness_is_backfilled_below_its_floor_by_coverage(monkeypatch):
+def test_member_channel_first_read_through_a_window_is_backfilled_below_its_floor_by_coverage(monkeypatch):
     """The 2026-08-28 hole: discovered late, cursor at "now", history never fetched.
 
     A member channel that discovery first lists months after its creation
@@ -3915,7 +3969,7 @@ def test_member_channel_first_seen_by_freshness_is_backfilled_below_its_floor_by
 
     Coverage must read the floor -- the oldest message stored -- and stream
     everything older, leaving the forward cursor alone, until the start of the
-    conversation marks it ``full``.
+    conversation confirms it.
     """
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
@@ -3923,55 +3977,13 @@ def test_member_channel_first_seen_by_freshness_is_backfilled_below_its_floor_by
     now = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
     channel = {"id": "C_LATE", "name": "late-discovered", "is_channel": True, "is_member": True}
 
-    # Step 1: freshness polls the channel and reads its window.
-    freshness_warehouse = FakeWarehouse()
-    freshness_warehouse.conversation_payloads = [channel]
-    freshness_client = FakeSlackClient(
-        {
-            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
-            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club", "domain": "hackclub"}}],
-            "conversations.history": [
-                {
-                    "ok": True,
-                    "messages": [
-                        {"ts": "1787832000.000200", "user": "U2", "text": "newest"},
-                        {"ts": "1787830000.000100", "user": "U2", "text": "older, still in window"},
-                    ],
-                    "response_metadata": {},
-                }
-            ],
-        }
-    )
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=freshness_warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: freshness_client,
-        now=lambda: now,
-        history_window=timedelta(hours=4),
-        freshness_priority=True,
-        use_existing_conversations=True,
-        conversation_types=("public_channel",),
-        sync_users=False,
-        sync_members=False,
-        sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
-
-    window_call = _history_calls(freshness_client)[0]
-    assert "oldest" in window_call, "freshness reads a window, not the whole history"
-    state_write = [u for u in freshness_warehouse.state_updates if u["object_type"] == "conversation"][-1]
-    assert state_write["cursor_ts"] == "1787832000.000200"
-    assert state_write["last_sync_type"] == "partial", "a windowed first read must not claim complete history"
-
-    # Step 2: coverage sees exactly that state shape, plus the messages the
-    # window stored -- the oldest of which is the floor.
+    # The state a window left, plus the messages it stored: the oldest is the floor.
     coverage_warehouse = FakeWarehouse(
         states={
             ("zrl", "T1", "conversation", "C_LATE"): {
-                "cursor_ts": state_write["cursor_ts"],
-                "last_sync_type": state_write["last_sync_type"],
-                "status": state_write["status"],
+                "cursor_ts": "1787832000.000200",
+                "last_sync_type": "partial",
+                "status": "ok",
             }
         }
     )
@@ -4006,11 +4018,8 @@ def test_member_channel_first_seen_by_freshness_is_backfilled_below_its_floor_by
     assert {row["message_ts"] for row in coverage_warehouse.messages} == {"1779000000.000100", "1778000000.000100"}
 
     state_writes = [u for u in coverage_warehouse.state_updates if u["object_type"] == "conversation"]
-    assert all(u["cursor_ts"] == "" for u in state_writes), (
-        "the forward cursor is preserved by the upsert on empty, and must never be regressed to May"
-    )
-    assert state_writes[-1]["last_sync_type"] == "full"
-    assert state_writes[-1]["status"] == "ok"
+    assert state_writes == [], "the forward cursor must never be regressed to May"
+    assert [read["reached_start"] for read in coverage_warehouse.start_reads] == [True]
     assert summary.sync_type == "backfill"
 
 
@@ -4024,7 +4033,11 @@ def test_a_poll_only_freshness_pass_lists_direct_conversations_to_find_new_ones(
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    warehouse = FakeWarehouse()
+    warehouse = FakeWarehouse(
+        states={("zrl", "T1", "conversation", "D_KNOWN"): {
+            "cursor_ts": "1500.000000", "status": "ok", "updated_at": datetime.fromtimestamp(1900, tz=UTC),
+        }}
+    )
     warehouse.conversation_payloads = [
         {"id": "D_KNOWN", "user": "U1", "is_im": True},
     ]

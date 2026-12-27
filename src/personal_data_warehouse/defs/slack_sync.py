@@ -26,6 +26,7 @@ from personal_data_warehouse.slack_sync import (
     SLACK_CONVERSATION_LIST_COMPLETE,
     SLACK_CONVERSATION_LIST_STATE_TYPE,
     SLACK_COVERAGE_STAGE_STATE_TYPE,
+    SLACK_HISTORY_START_RETRY_INTERVAL,
     SlackSessionApiClient,
     SlackSessionFallbackClient,
     SlackSyncRunner,
@@ -244,16 +245,20 @@ def run_slack_freshness_sync(*, settings, warehouse, logger) -> list[SlackSyncSu
     return summaries
 
 
+#: conversations.history pages one coverage run may read, whatever the length of
+#: the histories it meets: the 50 one-page reads a run of DMs already cost, and a
+#: few more so that a long one advances too. Every seven minutes that is ~9 a minute.
+SLACK_COVERAGE_PAGE_LIMIT = 60
+
+
 def run_slack_coverage_sync(*, settings, warehouse, logger, now: datetime | None = None) -> list[SlackSyncSummary]:
     current_time = now or datetime.now(tz=UTC)
     summaries: list[SlackSyncSummary] = []
     coverage = _coverage_stage(warehouse=warehouse, now=current_time)
     if coverage is not None:
-        # Don't force a full sync: channels with a partial cursor resume from cursor
-        # via _oldest_ts_for_conversation; channels with no state still get a full
-        # streaming sync. Forcing full on every coverage pass restreamed large
-        # multi-year channels from scratch and exhausted the rate-limit budget
-        # before any progress was recorded.
+        # Not a forced full sync: a conversation that holds messages is read below
+        # its oldest one, so a history cut short resumes there, and one that holds
+        # none is read from the top (SlackSyncRunner._read_towards_history_start).
         summaries.extend(
             SlackSyncRunner(
                 settings=settings,
@@ -263,43 +268,41 @@ def run_slack_coverage_sync(*, settings, warehouse, logger, now: datetime | None
                 sync_members=False,
                 use_existing_conversations=True,
                 archived_only=coverage["archived_only"],
+                include_archived_conversations=coverage.get("include_archived", False),
                 conversation_types=coverage["conversation_types"],
-                not_full_only=True,
+                unconfirmed_start_only=True,
                 zero_messages_only=coverage["zero_messages_only"],
                 skip_known_errors=True,
                 conversation_limit=_coverage_stage_limit(coverage),
+                history_page_limit=_int_env("SLACK_ASSET_COVERAGE_PAGE_LIMIT", SLACK_COVERAGE_PAGE_LIMIT),
                 sync_thread_replies=False,
                 max_rate_limit_sleep_seconds=_rate_limit_budget_seconds(),
+                # Recorded when the run starts, not when it succeeds: a stage
+                # whose runs raise or are killed would otherwise stay the longest
+                # waiting one and be picked every time. A run that lost the
+                # shared lock never gets here, so it still forfeits nothing.
+                on_account_started=lambda account, team_id: _record_coverage_stage_run(
+                    warehouse=warehouse, stage=coverage, account=account, team_id=team_id, now=current_time
+                ),
             ).sync_all()
-        )
-        # Record the run only after it happened, and only per account that
-        # reported a summary: a stage whose run raised must keep its old
-        # timestamp so the rotation comes straight back to it.
-        _record_coverage_stage_run(
-            warehouse=warehouse, stage=coverage, summaries=summaries, now=current_time
         )
 
     return summaries
 
 
-def _record_coverage_stage_run(*, warehouse, stage, summaries, now: datetime) -> None:
-    writer = getattr(warehouse, "insert_slack_sync_state", None)
-    if writer is None:
-        return
-    scopes = {(summary.account, summary.team_id) for summary in summaries}
-    for account, team_id in sorted(scopes):
-        writer(
-            account=account,
-            team_id=team_id,
-            object_type=SLACK_COVERAGE_STAGE_STATE_TYPE,
-            object_id=str(stage["key"]),
-            cursor_ts="",
-            last_sync_type="coverage",
-            status="ok",
-            error="",
-            updated_at=now,
-            sync_version=int(now.timestamp() * 1_000_000),
-        )
+def _record_coverage_stage_run(*, warehouse, stage, account: str, team_id: str, now: datetime) -> None:
+    warehouse.insert_slack_sync_state(
+        account=account,
+        team_id=team_id,
+        object_type=SLACK_COVERAGE_STAGE_STATE_TYPE,
+        object_id=str(stage["key"]),
+        cursor_ts="",
+        last_sync_type="coverage",
+        status="ok",
+        error="",
+        updated_at=now,
+        sync_version=int(now.timestamp() * 1_000_000),
+    )
 
 
 # Per-run public sweep budget (see run_slack_public_sweep_sync).
@@ -597,9 +600,12 @@ def run_intelligent_slack_sync(*, settings, warehouse, logger, now: datetime | N
 # One entry per coverage stage, in the wall-clock slot order the rotation used
 # before it became state-driven. `key` is what ops.slack_sync_state records, so
 # renaming one resets that stage's clock — treat these as stable identifiers.
+# `tier` is the order a backlog drains in: DMs and group DMs, then private
+# channels, then public ones.
 COVERAGE_STAGES: tuple[dict[str, object], ...] = (
     {
         "key": "public_channel",
+        "tier": 2,
         "conversation_types": ("public_channel",),
         "archived_only": False,
         "zero_messages_only": False,
@@ -608,14 +614,17 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
     },
     {
         "key": "mpim",
+        "tier": 0,
         "conversation_types": ("mpim",),
         "archived_only": False,
+        "include_archived": True,
         "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_MPIM_COVERAGE_LIMIT",
         "limit_default": 50,
     },
     {
         "key": "private_channel",
+        "tier": 1,
         "conversation_types": ("private_channel",),
         "archived_only": False,
         "zero_messages_only": False,
@@ -624,6 +633,7 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
     },
     {
         "key": "private_channel_archived",
+        "tier": 1,
         "conversation_types": ("private_channel",),
         "archived_only": True,
         "zero_messages_only": False,
@@ -632,6 +642,7 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
     },
     {
         "key": "public_channel_archived_zero",
+        "tier": 2,
         "conversation_types": ("public_channel",),
         "archived_only": True,
         "zero_messages_only": True,
@@ -640,6 +651,7 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
     },
     {
         "key": "public_channel_archived",
+        "tier": 2,
         "conversation_types": ("public_channel",),
         "archived_only": True,
         "zero_messages_only": False,
@@ -651,8 +663,10 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         # fetches IMs active within its short recent window, so a DM whose last
         # activity predates that window is otherwise never pulled.
         "key": "im",
+        "tier": 0,
         "conversation_types": ("im",),
         "archived_only": False,
+        "include_archived": True,
         "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_IM_COVERAGE_LIMIT",
         "limit_default": 50,
@@ -662,8 +676,20 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
 _COVERAGE_STAGES_BY_KEY = {str(stage["key"]): stage for stage in COVERAGE_STAGES}
 
 
+#: A stage with a backlog runs at least this often whatever its tier. The tiers
+#: already pass on what is not due, so this is for a tier that always has more
+#: due than it can read. Longer than a full DM and group DM backlog takes when
+#: only 30% of runs win their lock, so it does not break into that.
+COVERAGE_STARVATION_LIMIT = timedelta(hours=48)
+
+
 def _coverage_stage(*, warehouse, now: datetime) -> dict[str, object]:
-    """Pick the coverage stage that has gone longest without running.
+    """Pick the coverage stage: the first tier with a read due, longest wait first inside it.
+
+    A stage whose only conversations left keep failing, or are long histories
+    read a slice at a time, is not due again for
+    SLACK_HISTORY_START_RETRY_INTERVAL, so the tiers after it get the runs
+    between. When nothing is due, whatever is still unfinished takes the run.
 
     The wall-clock rotation gave each of the seven stages one slot per 49
     minutes and forfeited it whenever that run lost the shared Slack lock. In
@@ -676,7 +702,35 @@ def _coverage_stage(*, warehouse, now: datetime) -> dict[str, object]:
     if states is None:
         stage = _coverage_stage_for_time(now)
         return stage if stage is not None else dict(COVERAGE_STAGES[0])
-    return min(COVERAGE_STAGES, key=lambda stage: _last_run_at(states.get(str(stage["key"]))))
+
+    def last_run(stage: Mapping[str, object]) -> float:
+        return _last_run_at(states.get(str(stage["key"])))
+
+    backlog = _coverage_backlog(warehouse, now=now)
+    waiting = [stage for stage in COVERAGE_STAGES if backlog and _stage_groups(stage) & backlog.keys()]
+    if not waiting:
+        return min(COVERAGE_STAGES, key=last_run)
+    starved = [stage for stage in waiting if now.timestamp() - last_run(stage) >= COVERAGE_STARVATION_LIMIT.total_seconds()]
+    if starved:
+        return min(starved, key=lambda stage: (stage["tier"], last_run(stage)))
+    due = [stage for stage in waiting if any(backlog.get(group) for group in _stage_groups(stage))]
+    return min(due or waiting, key=lambda stage: (stage["tier"], last_run(stage)))
+
+
+def _coverage_backlog(warehouse, *, now: datetime) -> dict[tuple[str, bool], bool]:
+    """(conversation type, archived) -> whether a read is due; empty when nobody can say."""
+    loader = getattr(warehouse, "load_slack_history_start_backlog", None)
+    try:
+        return loader(due_before=now - SLACK_HISTORY_START_RETRY_INTERVAL) if loader is not None else {}
+    except Exception:  # pragma: no cover - a scheduling hint must never break sync
+        return {}
+
+
+def _stage_groups(stage: Mapping[str, object]) -> set[tuple[str, bool]]:
+    if stage["zero_messages_only"]:
+        return set()  # its channels are the archived public stage's too
+    archived = (True,) if stage["archived_only"] else (False, True) if stage.get("include_archived") else (False,)
+    return {(str(kind), flag) for kind in stage["conversation_types"] for flag in archived}
 
 
 def _coverage_stage_limit(stage: Mapping[str, object]) -> int:
