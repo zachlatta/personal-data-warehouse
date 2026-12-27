@@ -976,6 +976,29 @@ _GMAIL_SIGNATURE_REMINDER = (
     f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} AND t.subject ~* '^\\s*reminder\\M' "
     f"AND {_GMAIL_SIGNATURE_WORDING})"
 )
+# Three more kinds of mail from the same services.
+#
+# Somebody else looked at a document. It asks Zach for nothing, whoever is addressed
+# and whatever thread it is in. Its subject repeats the document's title, which can
+# sound like a request ("Robin viewed Please DocuSign: ..."), so the service's own
+# sentence in the text decides. A text that also asks for a signature is a request.
+_GMAIL_SIGNING_VIEWED = (
+    f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} "
+    "AND t.subject ~* '^[^:]+ viewed( |$)' "
+    "AND (t.snippet || ' ' || t.body_text) ~* '(opened\\s+and\\s+viewed\\s+your\\s+document|"
+    "document viewed:|your document has been viewed)' "
+    "AND (t.snippet || ' ' || t.body_text) !~* '(your signature|signature (is )?requested|sent you|"
+    "(please|kindly|and|you to) (counter)?sign)\\M')"
+)
+# A person's words on a document, carried by the service.
+_GMAIL_SIGNING_COMMENT = (
+    f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} "
+    "AND t.subject ~* '^\\s*(re:\\s*)?new comments? on\\M')"
+)
+# The request again, sent on a timer because it is about to lapse: a reminder.
+_GMAIL_SIGNING_EXPIRATION = (
+    f"(t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN} AND t.subject ~* '^\\s*expiration pending\\s*:')"
+)
 # A newsletter declares the list it goes to and a one-click way off it (List-Id
 # with RFC 8058). One-click alone proves nothing: a friend's party invitation, an
 # event service and Gmail's multi-send all carry it. Nor does Precedence: bulk: a
@@ -1337,7 +1360,8 @@ _GMAIL_BULK_FALLBACK = (
 _GMAIL_DIRECT_DEMOTION = (
     f"CASE WHEN {_GMAIL_AUTO_REPLY} THEN 'noise' "
     # Their software puts mass-mail headers on these too.
-    f"WHEN {_GMAIL_RELAYED_MESSAGE} OR {_GMAIL_STAFF_ANSWER} THEN 'direct' "
+    f"WHEN {_GMAIL_RELAYED_MESSAGE} OR {_GMAIL_STAFF_ANSWER} "
+    f"  OR {_GMAIL_SIGNING_COMMENT} OR {_GMAIL_SIGNING_EXPIRATION} THEN 'direct' "
     # A relayed mention can be titled like an alert ("[repo] ERROR: ..."), and
     # GitHub and Docs put list headers on every relay; the relay rules above
     # already decided which of their copies are aimed at him.
@@ -1363,25 +1387,21 @@ _GMAIL_DIRECT_DEMOTION = (
     "ELSE 'direct' END"
 )
 
-# The completed gmail_email signature deployed before person-written mail was
-# taken out of the bulk fallback and the vacation responder out of the
-# participation checks. Upgrading from it walks only the rows those rules can
-# move: every stored `direct` row (demotions), and the few others that meet a
-# rule's own condition. A `cc` row can also leave `cc` when an automatic reply
-# was Zach's only part in its thread; a read-only replay of the stored `cc` rows
-# of those threads found none that changes, so they are left out. That proof
-# holds for this one step only: the next change to this adapter's SQL must redo
-# it or empty this tuple
+# The completed gmail_email signature deployed before notices from signing services
+# ("viewed", "New comment on", "Expiration Pending") had tiers of their own. Every
+# rule that step added first asks for a signing service's address, and an event's
+# actor is that address, so upgrading walks only their mail, whatever its tier. That
+# proof holds for this one step only: the next change to this adapter's SQL must
+# redo it or empty this tuple
 # (test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for).
 _GMAIL_TARGETED_REWALK_FROM_SIGNATURES = (
-    "28060fdb0ddf749c4e0b6c3a1936b1d540b7d74c4a64db04fa8be4dd4da9f3e6",
+    "2902230dcf62f6411d940427e4f5826cacbbc050430f8af598753afe20ed6d87",
 )
 _GMAIL_TARGETED_REWALK_PAGE_SQL = f"""
     SELECT tl.occurred_at, tl.event_id
     FROM (
-        -- Sorted first, so the page's tests stop at its last row. Tested first,
-        -- every page read the stored headers of all older mail.
-        SELECT occurred_at, event_id, priority, actor, title, metadata
+        -- Sorted first, so the page's tests stop at its last row.
+        SELECT occurred_at, event_id, actor
         FROM @timeline_events
         WHERE source = 'gmail'
           AND adapter = 'gmail_email'
@@ -1390,20 +1410,7 @@ _GMAIL_TARGETED_REWALK_PAGE_SQL = f"""
         ORDER BY occurred_at DESC, event_id DESC
         OFFSET 0
     ) tl
-    WHERE (tl.priority = 'direct'
-           -- A job title inside a longer address no longer makes it a machine's.
-           OR (tl.priority IN ('noise', 'cc')
-               AND tl.actor ~* {_GMAIL_COMPOUND_ROLE_PATTERN})
-           OR (tl.priority = 'noise' AND tl.actor ~* {_GMAIL_ESIGN_SENDER_PATTERN})
-           -- GitHub and other relays are settled before the bulk fallback.
-           OR (tl.priority = 'noise' AND tl.actor !~* {_GMAIL_RELAY_SENDER_PATTERN}
-               AND (tl.title ~* '^\\s*re:' OR tl.metadata->'labels' ? 'CATEGORY_UPDATES')
-               AND EXISTS (
-                   SELECT 1 FROM @gmail_messages t
-                   WHERE t.account = split_part(tl.event_id, '|', 1)
-                     AND t.message_id = split_part(tl.event_id, '|', 2)
-                     AND ({_GMAIL_RELAYED_MESSAGE} OR {_GMAIL_STAFF_ANSWER}
-                          OR ('CATEGORY_UPDATES' = ANY(t.label_ids) AND {_GMAIL_TYPED_IN_MAIL_CLIENT})))))
+    WHERE tl.actor ~* {_GMAIL_ESIGN_SENDER_PATTERN}
     ORDER BY tl.occurred_at DESC, tl.event_id DESC
     LIMIT %(limit)s
 """
@@ -1489,6 +1496,12 @@ _GMAIL_EMAIL = _simple_adapter(
         f"WHEN {_GMAIL_FROM_SELF} THEN "
         f"  CASE WHEN ({_GMAIL_MERGE_CLUSTER} OR {_GMAIL_SEQUENCE_CLUSTER}) AND NOT {_GMAIL_THREAD_INBOUND_BEFORE} THEN 'noise' ELSE 'self' END "
         "WHEN 'SPAM' = ANY(t.label_ids) OR 'TRASH' = ANY(t.label_ids) THEN 'noise' "
+        # Settled before the thread and address rules, which read all three as
+        # part of a conversation.
+        f"WHEN {_GMAIL_SIGNING_COMMENT} THEN CASE WHEN {_GMAIL_ADDRESSED} THEN 'direct' ELSE 'cc' END "
+        f"WHEN {_GMAIL_SIGNING_EXPIRATION} THEN "
+        f"  CASE WHEN {_GMAIL_ADDRESSED} AND {_GMAIL_I_POSTED_IN_THREAD} THEN 'direct' ELSE 'cc' END "
+        f"WHEN {_GMAIL_SIGNING_VIEWED} THEN 'noise' "
         # Marketplace member-address messages carry one person's words to him;
         # product offers/access requests remain cc rather than direct.
         "WHEN t.from_address ~* '@members\\.ebay\\.com>?$' THEN 'direct' "
