@@ -387,48 +387,53 @@ func holdLock(t *testing.T, store *PostgresStore, key string) func() {
 	return func() { _ = tx.Rollback() }
 }
 
-// waitForLock waits until some session is blocked on the advisory lock of key. A
-// pause instead would end before a busy machine has got that far.
-func waitForLock(t *testing.T, store *PostgresStore, key string) {
+// waitsForALock reports true once some session of the test database waits for a
+// lock, and false if done closes without one. A pause instead would end before a
+// busy machine has got that far, and a missing lock would look like a held one.
+func waitsForALock(t *testing.T, store *PostgresStore, done <-chan struct{}) bool {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		var blocked bool
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		ended := false
+		select {
+		case <-done:
+			ended = true
+		default:
+		}
+		var waiting bool
 		if err := store.db.QueryRow(`
-			SELECT EXISTS (SELECT 1 FROM pg_locks
-			 WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
-			   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-			   AND (classid::bigint << 32) | objid::bigint = hashtextextended($1, 0))`, key).Scan(&blocked); err != nil {
+			SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			 WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		if blocked {
-			return
+		if waiting || ended {
+			return waiting
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no session ever waited for the lock of %s", key)
+			t.Fatal("the other session neither waited for a lock nor ended")
 		}
 	}
 }
 
-// waitsFor runs write and reports whether it was still blocked after a pause
-// while the lock was held, and that it finished once released.
-func waitsFor(t *testing.T, release func(), write func() error) {
+// start runs f beside the test: its error, and a channel that closes at its end.
+func start(f func() error) (result <-chan error, done <-chan struct{}) {
+	errs, ended := make(chan error, 1), make(chan struct{})
+	go func() { defer close(ended); errs <- f() }()
+	return errs, ended
+}
+
+// waitsFor runs write, checks that it is blocked while the lock is held, and
+// that it finishes once released.
+func waitsFor(t *testing.T, store *PostgresStore, release func(), write func() error) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- write() }()
-	select {
-	case err := <-done:
-		release()
-		t.Fatalf("the write did not wait for the claim's lock (err %v)", err)
-	case <-time.After(300 * time.Millisecond):
-	}
+	result, done := start(write)
+	waited := waitsForALock(t, store, done)
 	release()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the write never finished after the lock was released")
+	err := <-result
+	if !waited {
+		t.Fatalf("the write did not wait for the claim's lock (err %v)", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -436,14 +441,14 @@ func TestPolicyWritersWaitForTheClaimsLock(t *testing.T) {
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	t.Cleanup(func() { _ = f.store.SetAutoApprove(context.Background(), true, "test") })
-	waitsFor(t, holdLock(t, f.store, policyLockPrefix+policySettingsLockID), func() error {
+	waitsFor(t, f.store, holdLock(t, f.store, policyLockPrefix+policySettingsLockID), func() error {
 		return f.store.SetAutoApprove(ctx, false, "app:test")
 	})
-	waitsFor(t, holdLock(t, f.store, policyLockPrefix+f.policyID), func() error {
+	waitsFor(t, f.store, holdLock(t, f.store, policyLockPrefix+f.policyID), func() error {
 		_, err := f.store.SetPolicyMode(ctx, f.policyID, PolicyModeOff, "app:test")
 		return err
 	})
-	waitsFor(t, holdLock(t, f.store, policyLockPrefix+f.policyID), func() error {
+	waitsFor(t, f.store, holdLock(t, f.store, policyLockPrefix+f.policyID), func() error {
 		tx, err := f.store.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -499,9 +504,10 @@ func TestPolicyOutcomesTakePolicyLocksInSortedOrder(t *testing.T) {
 		}
 	}
 	release := holdLock(t, f.store, policyLockPrefix+b)
-	done := make(chan error, 1)
-	go func() { _, err := f.store.ClaimPolicyOutcomes(ctx, 500); done <- err }()
-	waitForLock(t, f.store, policyLockPrefix+b)
+	result, done := start(func() error { _, err := f.store.ClaimPolicyOutcomes(ctx, 500); return err })
+	if !waitsForALock(t, f.store, done) {
+		t.Fatalf("the outcome loop did not wait for policy B's lock: %v", <-result)
+	}
 	var free bool
 	if err := f.store.db.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, policyLockPrefix+a).Scan(&free); err != nil {
 		t.Fatal(err)
@@ -510,7 +516,7 @@ func TestPolicyOutcomesTakePolicyLocksInSortedOrder(t *testing.T) {
 		_, _ = f.store.db.ExecContext(ctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, policyLockPrefix+a)
 	}
 	release()
-	if err := <-done; err != nil {
+	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
 	if free {

@@ -13,6 +13,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.lock_waits import waits_for_a_lock
 from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse.pipeline_health_views import TIMELINE_HEAP_RESIDENCY_FLOOR
@@ -1780,8 +1781,7 @@ def test_a_chunk_and_its_first_vector_committing_together_still_meet(
         )
         writer = threading.Thread(target=_insert_embedding, args=(other, "sha-race"))
         writer.start()
-        writer.join(timeout=1.0)
-        assert writer.is_alive(), "the embedding trigger must wait for the open chunk write"
+        assert waits_for_a_lock(writer), "the embedding trigger must wait for the open chunk write"
         warehouse._command("COMMIT")
         writer.join(timeout=30)
         assert not writer.is_alive()

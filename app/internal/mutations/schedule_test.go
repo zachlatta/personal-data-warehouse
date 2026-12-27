@@ -244,12 +244,13 @@ func TestCancelAndAClaimSendingBackDoNotDeadlock(t *testing.T) {
 	if _, err := claim.ExecContext(ctx, expandForTest(`SELECT id FROM @upstream_mutations WHERE request_id = $1 FOR UPDATE`), proposal.RequestID); err != nil {
 		t.Fatal(err)
 	}
-	cancelled := make(chan error, 1)
-	go func() {
+	cancelled, done := start(func() error {
 		_, err := f.service.CancelRequest(ctx, proposal.RequestID, CancelInput{Actor: "app:test", Reason: "trip moved"})
-		cancelled <- err
-	}()
-	time.Sleep(300 * time.Millisecond)
+		return err
+	})
+	if !waitsForALock(t, f.store, done) {
+		t.Fatalf("the cancel did not wait for the claim: %v", <-cancelled)
+	}
 	// The send-back: back to review, the mutations then the request.
 	if _, err := claim.ExecContext(ctx, expandForTest(`UPDATE @upstream_mutations SET status = 'pending_review', approved_by = '' WHERE request_id = $1`), proposal.RequestID); err != nil {
 		t.Fatalf("send-back mutations: %v", err)
@@ -290,12 +291,13 @@ func TestARequestDecisionTakesTheWorkersLockOrder(t *testing.T) {
 	if _, err := worker.ExecContext(ctx, expandForTest(`SELECT id FROM @upstream_mutations WHERE request_id = $1 FOR UPDATE`), proposal.RequestID); err != nil {
 		t.Fatal(err)
 	}
-	denied := make(chan error, 1)
-	go func() {
+	denied, done := start(func() error {
 		_, err := f.store.RejectRequest(ctx, proposal.RequestID, "app:test", "no")
-		denied <- err
-	}()
-	time.Sleep(300 * time.Millisecond)
+		return err
+	})
+	if !waitsForALock(t, f.store, done) {
+		t.Fatalf("the deny did not wait for the worker: %v", <-denied)
+	}
 	if _, err := worker.ExecContext(ctx, expandForTest(`UPDATE @upstream_mutation_requests SET updated_at = now() WHERE id = $1`), proposal.RequestID); err != nil {
 		t.Fatalf("the worker's request update (deadlock?): %v", err)
 	}
