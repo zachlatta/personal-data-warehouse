@@ -18,6 +18,7 @@ func (w *blockedRefreshHeartbeat) upsert(ctx context.Context, run uploaderHeartb
 }
 
 func TestMCPRefreshHeartbeatBoundsDatabaseWrite(t *testing.T) {
+	t.Parallel()
 	writer := &blockedRefreshHeartbeat{}
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -118,6 +118,14 @@ def _go() -> str:
     return go
 
 
+def _go_test_parallelism() -> int:
+    """Per-share `go test -p` parallelism: 4 on CI, scaled with CPUs locally."""
+    if os.environ.get("CI"):
+        return 4
+    cpus = os.cpu_count() or 4
+    return max(2, min(8, cpus // 4))
+
+
 def packages_of_share(packages: list[str], share: int) -> list[str]:
     """The packages one share of the Go suite tests: heaviest first onto the
     lightest share, so each package is in exactly one."""
@@ -149,9 +157,9 @@ def test_the_go_suite_passes(share: int, record_property) -> None:
     )
     assert listed.returncode == 0 and listed.stdout, listed.stderr
     # CI restores a build cache; it must not also restore the last run's results.
-    # There each share has a machine to itself; here both may run at once, and
-    # together they start no more programs than one `go test -p 4` did.
-    flags = ["-p", "4", "-count=1"] if os.environ.get("CI") else ["-p", "2"]
+    flags = ["-p", str(_go_test_parallelism())]
+    if os.environ.get("CI"):
+        flags.append("-count=1")
     packages = [f"./{name.removeprefix(GO_MODULE).lstrip('/')}" for name in listed.stdout.split()]
     result = subprocess.run(
         [_go(), "test", *flags, *packages_of_share(packages, share)],
@@ -290,3 +298,14 @@ def test_the_whole_report_is_bounded_however_much_fails(stderr: str) -> None:
     assert report.startswith("--- FAIL: Test0 ")
     assert "a_test.go:0: x" in report
     assert len(go_failure_report("", stderr)) <= MAX_REPORT_CHARS
+
+def test_go_test_parallelism_scales_locally_and_pins_ci(monkeypatch) -> None:
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setattr(os, "cpu_count", lambda: 48)
+    assert _go_test_parallelism() == 4
+
+    monkeypatch.delenv("CI", raising=False)
+    for cpus, want in [(2, 2), (4, 2), (8, 2), (16, 4), (32, 8), (48, 8), (None, 2)]:
+        monkeypatch.setattr(os, "cpu_count", lambda c=cpus: c)
+        assert _go_test_parallelism() == want
+

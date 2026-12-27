@@ -43,6 +43,7 @@ func serveObjectRequest(t *testing.T, store objectstore.ObjectStore, maxBytes in
 }
 
 func TestObjectDownloadServesDriveSourceByAccount(t *testing.T) {
+	t.Parallel()
 	primary := &fakeObjectStore{content: []byte("primary")}
 	driveStore := &fakeObjectStore{
 		meta:    objectstore.ObjectMetadata{StorageFileID: "DRIVEID", ContentType: "image/png", SizeBytes: 5},
@@ -91,6 +92,7 @@ func TestObjectDownloadServesDriveSourceByAccount(t *testing.T) {
 }
 
 func TestObjectDownloadDriveSourceDoesNotLeakStoreToNextRequest(t *testing.T) {
+	t.Parallel()
 	primary := &fakeObjectStore{
 		meta:    objectstore.ObjectMetadata{StorageFileID: "fid", ContentType: "text/plain", SizeBytes: 7},
 		content: []byte("primary"),
@@ -122,6 +124,7 @@ func TestObjectDownloadDriveSourceDoesNotLeakStoreToNextRequest(t *testing.T) {
 }
 
 func TestObjectDownloadServesContent(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
 			StorageFileID: "fid", ContentType: "application/pdf", SizeBytes: 4,
@@ -155,6 +158,7 @@ func TestObjectDownloadServesContent(t *testing.T) {
 // response says no-transform, so a stored HTML original arrived 367 bytes
 // longer than it was stored and failed its checksum.
 func TestObjectDownloadForbidsProxiesFromRewritingHTML(t *testing.T) {
+	t.Parallel()
 	page := "<html><body>original</body></html>"
 	store := &fakeObjectStore{
 		meta:    objectstore.ObjectMetadata{StorageFileID: "fid", ContentType: "text/html", SizeBytes: int64(len(page))},
@@ -169,6 +173,7 @@ func TestObjectDownloadForbidsProxiesFromRewritingHTML(t *testing.T) {
 }
 
 func TestObjectDownloadExportsGoogleNativeDocAsDocx(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
 			StorageFileID: "doc", ContentType: "application/vnd.google-apps.document",
@@ -189,6 +194,7 @@ func TestObjectDownloadExportsGoogleNativeDocAsDocx(t *testing.T) {
 }
 
 func TestObjectDownloadHead(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta:    objectstore.ObjectMetadata{StorageFileID: "fid", ContentType: "image/png", SizeBytes: 4},
 		content: []byte("data"),
@@ -206,6 +212,7 @@ func TestObjectDownloadHead(t *testing.T) {
 }
 
 func TestObjectDownloadRejectsExpiredLink(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{content: []byte("data")}
 	rec := serveObjectRequest(t, store, 1024, http.MethodGet, signedObjectPath("fid", objectsTestNow.Add(-time.Second)))
 	if rec.Code != http.StatusForbidden {
@@ -214,6 +221,7 @@ func TestObjectDownloadRejectsExpiredLink(t *testing.T) {
 }
 
 func TestObjectDownloadRejectsTamperedSig(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{content: []byte("data")}
 	exp := objectsTestNow.Add(time.Hour)
 	target := objectsPathPrefix + "fid?exp=" + strconv.FormatInt(exp.Unix(), 10) + "&sig=bogus"
@@ -224,6 +232,7 @@ func TestObjectDownloadRejectsTamperedSig(t *testing.T) {
 }
 
 func TestObjectDownloadRejectsSigForOtherFile(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{content: []byte("data")}
 	exp := objectsTestNow.Add(time.Hour)
 	target := objectsPathPrefix + "other?exp=" + strconv.FormatInt(exp.Unix(), 10) +
@@ -235,6 +244,7 @@ func TestObjectDownloadRejectsSigForOtherFile(t *testing.T) {
 }
 
 func TestObjectDownloadMissingObject(t *testing.T) {
+	t.Parallel()
 	rec := serveObjectRequest(t, &fakeObjectStore{notFound: true}, 1024, http.MethodGet, signedObjectPath("gone", objectsTestNow.Add(time.Hour)))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d", rec.Code)
@@ -248,6 +258,7 @@ func TestObjectDownloadMissingObject(t *testing.T) {
 // Slack no longer resolves (deleted/tombstoned) explains itself instead of
 // answering with the generic body that reads like a route typo.
 func TestObjectDownloadDeletedSlackFile(t *testing.T) {
+	t.Parallel()
 	slackStore := objectstore.NewSlackFileStore(objectstore.SlackFileStoreOptions{
 		Tokens:     []string{"tok"},
 		HTTPClient: &slackAPIFake{fileID: "F0123ABCDEF"},
@@ -263,6 +274,7 @@ func TestObjectDownloadDeletedSlackFile(t *testing.T) {
 }
 
 func TestObjectDownloadOversizeObject(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{meta: objectstore.ObjectMetadata{StorageFileID: "fid", SizeBytes: 2048}}
 	rec := serveObjectRequest(t, store, 1024, http.MethodGet, signedObjectPath("fid", objectsTestNow.Add(time.Hour)))
 	if rec.Code != http.StatusRequestEntityTooLarge {
@@ -274,6 +286,7 @@ func TestObjectDownloadOversizeObject(t *testing.T) {
 // a signed /objects/{slack file id} link routed through WithSlackFiles to a
 // SlackFileStore backed by a fake Slack API.
 func TestObjectDownloadServesSlackFileViaRouter(t *testing.T) {
+	t.Parallel()
 	const fileID = "F0123ABCDEF"
 	urlPrivate := "https://files.slack.com/files-pri/T01-" + fileID + "/notes.pdf"
 	slackStore := objectstore.NewSlackFileStore(objectstore.SlackFileStoreOptions{
@@ -340,6 +353,7 @@ func (f *slackAPIFake) Do(req *http.Request) (*http.Response, error) {
 }
 
 func TestObjectDownloadBlocksExternalSlackFileWithZeroDownloadRequests(t *testing.T) {
+	t.Parallel()
 	const fileID = "F0123ABCDEF"
 	fake := &slackAPIFake{
 		fileID:     fileID,
@@ -377,6 +391,7 @@ func slackFakeJSON(body string) *http.Response {
 }
 
 func TestObjectDownloadRejectsOtherMethods(t *testing.T) {
+	t.Parallel()
 	rec := serveObjectRequest(t, &fakeObjectStore{}, 1024, http.MethodPost, signedObjectPath("fid", objectsTestNow.Add(time.Hour)))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d", rec.Code)
@@ -406,6 +421,7 @@ func assertStoredFileHeaders(t *testing.T, header http.Header, disposition, file
 }
 
 func TestObjectDownloadShowsOnlyPassiveTypesInTheBrowser(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ contentType, filename, served, disposition string }{
 		{"text/html", "page.html", "text/html", "attachment"},
 		{"text/html", "", "text/html", "attachment"},
@@ -448,6 +464,7 @@ func TestObjectDownloadShowsOnlyPassiveTypesInTheBrowser(t *testing.T) {
 }
 
 func TestObjectDownloadErrorsAreSandboxedToo(t *testing.T) {
+	t.Parallel()
 	for name, rec := range map[string]*httptest.ResponseRecorder{
 		"expired": serveObjectRequest(t, &fakeObjectStore{}, 1024, http.MethodGet, signedObjectPath("fid", objectsTestNow.Add(-time.Second))),
 		"missing": serveObjectRequest(t, &fakeObjectStore{notFound: true}, 1024, http.MethodGet, signedObjectPath("fid", objectsTestNow.Add(time.Hour))),
@@ -460,6 +477,7 @@ func TestObjectDownloadErrorsAreSandboxedToo(t *testing.T) {
 }
 
 func TestObjectDownloadNamesASlackFile(t *testing.T) {
+	t.Parallel()
 	const fileID = "F0123ABCDEF"
 	slackStore := objectstore.NewSlackFileStore(objectstore.SlackFileStoreOptions{
 		Tokens: []string{"tok"},
@@ -544,6 +562,7 @@ func (f *slackRedirectingFake) Do(req *http.Request) (*http.Response, error) {
 // A Slack page, drawing or XML file arrives through a redirect and is still
 // handed to the browser as a sandboxed download.
 func TestObjectDownloadServesRedirectedSlackFilesAsStoredFiles(t *testing.T) {
+	t.Parallel()
 	const fileID = "F0123ABCDEF"
 	for _, c := range []struct{ name, mimetype, disposition string }{
 		{"page.html", "text/html", "attachment"},

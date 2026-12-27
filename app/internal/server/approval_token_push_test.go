@@ -11,6 +11,7 @@ import (
 )
 
 func TestApprovalTokenRequestedNotificationIsAttributedHighRiskAwareAndValidUTF8(t *testing.T) {
+	t.Parallel()
 	token := mutations.ApprovalToken{
 		ID:            "abcdefgh23456712",
 		Reason:        strings.Repeat("é", 400) + " please trust me",
@@ -41,6 +42,7 @@ func TestApprovalTokenRequestedNotificationIsAttributedHighRiskAwareAndValidUTF8
 }
 
 func TestApprovalTokenRequestedNotificationStatesTheExactScope(t *testing.T) {
+	t.Parallel()
 	const texts, mail = mutations.AndroidMessagesSendMessageOperation, mutations.GmailSendEmailOperation
 	ask := mutations.ApprovalTokenAsk{Requester: "[agent token tok_1]", HighRisk: []string{texts}, Token: mutations.ApprovalToken{
 		ID: "abcdefgh23456712", Reason: strings.Repeat("because ", 60),
@@ -65,6 +67,7 @@ func TestApprovalTokenRequestedNotificationStatesTheExactScope(t *testing.T) {
 }
 
 func TestApprovalTokenWithdrawnNotificationReplacesPendingAlertQuietly(t *testing.T) {
+	t.Parallel()
 	token := mutations.ApprovalToken{
 		ID:                  "abcdefgh23456712",
 		RequestedSpec:       mutations.ApprovalTokenSpec{Scope: mutations.ApprovalScopeOperations},

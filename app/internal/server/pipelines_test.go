@@ -69,6 +69,7 @@ func newPipelinesTestRunner() *fakeTimelineRunner {
 }
 
 func TestPipelinesAPIRequiresBearer(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, newPipelinesTestRunner())
 	resp, _ := timelineGET(t, srv, "/api/pipelines", false)
 	if resp.StatusCode != http.StatusUnauthorized {
@@ -77,6 +78,7 @@ func TestPipelinesAPIRequiresBearer(t *testing.T) {
 }
 
 func TestPipelinesAPIReturnsPipelinesAndTables(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, newPipelinesTestRunner())
 	resp, body := timelineGET(t, srv, "/api/pipelines", true)
 	if resp.StatusCode != http.StatusOK {
@@ -107,6 +109,7 @@ func TestPipelinesAPIReturnsPipelinesAndTables(t *testing.T) {
 // directly: the app's query runner assumes the read-only query role, and the
 // views are what the catalog publishes.
 func TestPipelinesAPIReadsTheMartsViews(t *testing.T) {
+	t.Parallel()
 	runner := newPipelinesTestRunner()
 	srv := newTimelineTestServer(t, runner)
 	if resp, body := timelineGET(t, srv, "/api/pipelines", true); resp.StatusCode != http.StatusOK {
@@ -143,6 +146,7 @@ func TestPipelinesAPIReadsTheMartsViews(t *testing.T) {
 // Between the app deploying and the collector's first run the marts_ops views do
 // not exist. That has to read as "warming", not as a broken dashboard.
 func TestPipelinesAPITreatsMissingViewsAsPending(t *testing.T) {
+	t.Parallel()
 	runner := newPipelinesTestRunner()
 	runner.argErrs = map[string]error{
 		warehouse.SQLRelation("marts_pipeline_health"): errors.New(
@@ -166,6 +170,7 @@ func TestPipelinesAPITreatsMissingViewsAsPending(t *testing.T) {
 }
 
 func TestPipelinesAPISurfacesQueryFailures(t *testing.T) {
+	t.Parallel()
 	runner := newPipelinesTestRunner()
 	runner.argErrs = map[string]error{
 		warehouse.SQLRelation("marts_pipeline_health"): errFakeQuery,
@@ -178,6 +183,7 @@ func TestPipelinesAPISurfacesQueryFailures(t *testing.T) {
 }
 
 func TestPipelinesPageIsServedUnauthenticated(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, newPipelinesTestRunner())
 	resp, body := timelineGET(t, srv, pipelinesPagePath, false)
 	if resp.StatusCode != http.StatusOK {
@@ -196,6 +202,7 @@ func TestPipelinesPageIsServedUnauthenticated(t *testing.T) {
 
 // The page has to be reachable: an unlinked dashboard is one nobody opens.
 func TestTimelinePageLinksToPipelines(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, newPipelinesTestRunner())
 	_, shell := timelineGET(t, srv, "/timeline", false)
 	if !strings.Contains(string(shell), `href="`+pipelinesPagePath+`"`) {
@@ -210,6 +217,7 @@ func TestTimelinePageLinksToPipelines(t *testing.T) {
 // app's stylesheet rather than carrying its own palette, and its header is the
 // app's header, with a tab for every page and its own tab marked current.
 func TestPipelinesPageSharesTheAppDesign(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(pipelinesPageHTML, `href="/app/app.css"`) {
 		t.Fatal("the pipelines page must link the shared /app/app.css")
 	}
@@ -229,6 +237,7 @@ func TestPipelinesPageSharesTheAppDesign(t *testing.T) {
 // Both pages read the same localStorage key and accept the same #token= handoff,
 // so unlocking one unlocks the other.
 func TestPipelinesPageSharesTheTimelineToken(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, newPipelinesTestRunner())
 	_, api := timelineGET(t, srv, "/app/api.js", false)
 	for _, needle := range []string{"pdw_timeline_token", "#token="} {
@@ -244,6 +253,7 @@ func TestPipelinesPageSharesTheTimelineToken(t *testing.T) {
 // Go raw string literals cannot contain a backtick, so the embedded JS must not
 // either (the timeline page carries the same constraint).
 func TestPipelinesPageAvoidsBackticks(t *testing.T) {
+	t.Parallel()
 	if strings.Contains(pipelinesPageHTML, "`") {
 		t.Fatal("the pipelines page must not contain a backtick")
 	}
@@ -252,6 +262,7 @@ func TestPipelinesPageAvoidsBackticks(t *testing.T) {
 // Every status the marts_ops view can emit needs a color and a tooltip, or a new
 // state renders as an unexplained gray row.
 func TestPipelinesPageExplainsEveryStatus(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{
 		"ok", "late", "stale", "failing", "attention", "manual", "no_data", "unknown",
 	} {
@@ -347,6 +358,7 @@ func newFullPipelinesTestRunner() *fakeTimelineRunner {
 // All four levels have to reach the browser, or the SQL surface and the web
 // surface disagree about what the warehouse's health is.
 func TestPipelinesAPIReturnsEveryHealthLevel(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, newFullPipelinesTestRunner())
 	resp, body := timelineGET(t, srv, "/api/pipelines", true)
 	if resp.StatusCode != http.StatusOK {
@@ -384,6 +396,7 @@ func TestPipelinesAPIReturnsEveryHealthLevel(t *testing.T) {
 // different collector, so one of them missing must not take the whole dashboard
 // down: the four levels that DO work are exactly what a health page is for.
 func TestPipelinesAPIDegradesPerLevel(t *testing.T) {
+	t.Parallel()
 	for _, relation := range []string{
 		warehouse.SQLRelation("marts_mart_view_health"),
 		warehouse.SQLRelation("marts_timeline_adapter_health"),
@@ -423,6 +436,7 @@ func TestPipelinesAPIDegradesPerLevel(t *testing.T) {
 // Same rule as the pipeline rows: read the published marts_ops views, never the
 // ops snapshot tables, because the app's runner assumes the read-only role.
 func TestPipelinesAPIReadsEveryHealthLevelThroughMarts(t *testing.T) {
+	t.Parallel()
 	runner := newFullPipelinesTestRunner()
 	srv := newTimelineTestServer(t, runner)
 	if resp, body := timelineGET(t, srv, "/api/pipelines", true); resp.StatusCode != http.StatusOK {
@@ -455,6 +469,7 @@ func TestPipelinesAPIReadsEveryHealthLevelThroughMarts(t *testing.T) {
 // newest_event_at was collected, stored, shipped and rendered for months and
 // never judged. The API has to carry the verdict, or the page cannot show it.
 func TestPipelinesAPICarriesTheEventVerdict(t *testing.T) {
+	t.Parallel()
 	runner := newFullPipelinesTestRunner()
 	srv := newTimelineTestServer(t, runner)
 	if resp, body := timelineGET(t, srv, "/api/pipelines", true); resp.StatusCode != http.StatusOK {
@@ -476,6 +491,7 @@ func TestPipelinesAPICarriesTheEventVerdict(t *testing.T) {
 
 // A section nobody can read is a section nobody acts on.
 func TestPipelinesPageRendersEveryHealthLevel(t *testing.T) {
+	t.Parallel()
 	for _, needle := range []string{
 		"marts_ops.mart_view_health",
 		"marts_ops.timeline_adapter_health",
@@ -494,6 +510,7 @@ func TestPipelinesPageRendersEveryHealthLevel(t *testing.T) {
 // The statuses only these levels can emit need a color and a tooltip too, or a
 // mart with an unmeasured input renders as an unexplained gray row.
 func TestPipelinesPageExplainsTheNewStatuses(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"backfilling", "unmeasured", "unmonitored"} {
 		if !strings.Contains(pipelinesPageHTML, status+": ") {
 			t.Fatalf("page does not colour status %q", status)
@@ -507,6 +524,7 @@ func TestPipelinesPageExplainsTheNewStatuses(t *testing.T) {
 // "we did not look" must not read as "nothing ever arrived", and the page has
 // to say which one it means.
 func TestPipelinesPageDistinguishesUnmeasuredFromNoData(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(pipelinesPageHTML, "we did not look") {
 		t.Fatal("page must explain that unmeasured is not no_data")
 	}
@@ -523,6 +541,7 @@ func TestPipelinesPageDistinguishesUnmeasuredFromNoData(t *testing.T) {
 // counts and the legend all disappeared while the pipeline rows above them
 // looked perfectly fine.
 func TestPipelinesPageNormalizesPostgresArrayLiterals(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(pipelinesPageHTML, "function list(value)") {
 		t.Fatal("page must carry the text[] literal normalizer")
 	}
@@ -554,6 +573,7 @@ func TestPipelinesPageNormalizesPostgresArrayLiterals(t *testing.T) {
 // A health page that omits exactly the detectors written for the failures the
 // page could not see is worse than no page.
 func TestPipelinesPageCoversEveryOpsHealthView(t *testing.T) {
+	t.Parallel()
 	source, err := os.ReadFile("pipelines.go")
 	if err != nil {
 		t.Fatalf("read pipelines.go: %v", err)
@@ -594,6 +614,7 @@ func TestPipelinesPageCoversEveryOpsHealthView(t *testing.T) {
 }
 
 func TestPipelinesPageTreatsPausedAsIntentional(t *testing.T) {
+	t.Parallel()
 	for _, fragment := range []string{
 		`"manual", "paused", "ok"`,
 		// paused reads like manual: a calm, expected state, not an alarm.
@@ -613,6 +634,7 @@ func TestPipelinesPageTreatsPausedAsIntentional(t *testing.T) {
 // 2026-09-30 it named an `ok` pipeline beside two marts reading attention
 // because of a different one.
 func TestPipelinesPageNamesTheInputThatColouredAMart(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(pipelineMartHealthSQL, "cause_pipelines") {
 		t.Fatalf("the marts query must read cause_pipelines")
 	}
@@ -622,6 +644,7 @@ func TestPipelinesPageNamesTheInputThatColouredAMart(t *testing.T) {
 }
 
 func TestPipelinesNotificationCoverageDegradesSafelyWhenViewNotYetCreated(t *testing.T) {
+	t.Parallel()
 	// marts_ops.notification_health keeps its original 7 columns for rollback
 	// safety, and coverage lives in its own optional view so Go deploys safely
 	// before Python ensure creates marts_ops.notification_coverage.
@@ -685,6 +708,7 @@ func TestPipelinesNotificationCoverageDegradesSafelyWhenViewNotYetCreated(t *tes
 // 2026-10-01 the CLI composed timeline.context() SQL itself and MCP agents had
 // to hand-write it through query.
 func TestContextIsOneToolOnEverySurface(t *testing.T) {
+	t.Parallel()
 	var found tool.Tool
 	for _, candidate := range readOnlyTools(nil) {
 		if candidate.Name() == "context" {
@@ -703,6 +727,7 @@ func TestContextIsOneToolOnEverySurface(t *testing.T) {
 }
 
 func TestPipelinesAPIReportsRealSearchLatency(t *testing.T) {
+	t.Parallel()
 	runner := newPipelinesTestRunner()
 	runner.argResults[warehouse.SQLRelation("marts_search_request_latency")] = query.RawResult{
 		Rows: []map[string]any{
@@ -736,6 +761,7 @@ func TestPipelinesAPIReportsRealSearchLatency(t *testing.T) {
 // so the page reads it -- through to_jsonb, because the app deploys before the
 // ensure path adds the column and a named missing column would empty the section.
 func TestPipelinesSearchLatencyReadsTheLiteralLegCutShareToleratingAnOlderView(t *testing.T) {
+	t.Parallel()
 	for _, col := range []string{"exact_cut_requests", "exact_cut_share", "hybrid_requests"} {
 		if !strings.Contains(pipelineSearchLatencySQL, "->> '"+col+"'") {
 			t.Errorf("search latency SQL must read %s through to_jsonb: %s", col, pipelineSearchLatencySQL)
@@ -744,6 +770,7 @@ func TestPipelinesSearchLatencyReadsTheLiteralLegCutShareToleratingAnOlderView(t
 }
 
 func TestPipelinesAPIKeepsOtherRowsWhenSearchLatencyViewIsMissing(t *testing.T) {
+	t.Parallel()
 	runner := newPipelinesTestRunner()
 	runner.argErrs = map[string]error{
 		warehouse.SQLRelation("marts_search_request_latency"): errors.New(`ERROR: relation "marts_ops.search_request_latency" does not exist (SQLSTATE 42P01)`),
@@ -760,6 +787,7 @@ func TestPipelinesAPIKeepsOtherRowsWhenSearchLatencyViewIsMissing(t *testing.T) 
 }
 
 func TestPipelinesPageExplainsRealTrafficLatency(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{"Real searches · ", "fewer than 20 requests", "p50 and p90 targets: 2s", "of searches over 2s", "state.search_latency", "Slowest leg", "host pressure", "literal leg cut", "attention at 15%"} {
 		if !strings.Contains(pipelinesPageHTML, text) {
 			t.Errorf("real-traffic latency page is missing %q", text)
@@ -768,6 +796,7 @@ func TestPipelinesPageExplainsRealTrafficLatency(t *testing.T) {
 }
 
 func TestPipelinesNotificationHealthCarriesAndroidDeliveryCheck(t *testing.T) {
+	t.Parallel()
 	for _, col := range []string{"android_accepted_24h", "android_posted_24h", "android_missing_24h"} {
 		if !strings.Contains(pipelineNotificationHealthSQL, col) {
 			t.Fatalf("pipelineNotificationHealthSQL must select %s: %s", col, pipelineNotificationHealthSQL)
@@ -787,6 +816,7 @@ func TestPipelinesNotificationHealthCarriesAndroidDeliveryCheck(t *testing.T) {
 // The dashboard's own filter and reload must not live there: on a phone they
 // are the only way to narrow a long list to what needs attention.
 func TestPipelinesControlsStayReachableOnAPhone(t *testing.T) {
+	t.Parallel()
 	head := pipelinesPageHTML[strings.Index(pipelinesPageHTML, `<div class="page-head">`):]
 	head = head[:strings.Index(head, `<div id="tiles">`)]
 	for _, id := range []string{`id="attention"`, `id="reload"`} {
@@ -803,6 +833,7 @@ func TestPipelinesControlsStayReachableOnAPhone(t *testing.T) {
 // reach the page, and a deploy where the app runs before the Python ensure path
 // has created the view or the sla_* columns degrades to empty sections.
 func TestPipelinesAPIReturnsSourceSLAsAndToleratesTheirAbsence(t *testing.T) {
+	t.Parallel()
 	runner := newFullPipelinesTestRunner()
 	runner.argResults[warehouse.SQLRelation("marts_ops_source_upstream_health")] = query.RawResult{
 		Columns: []string{"pipeline"},
@@ -863,6 +894,7 @@ func TestPipelinesAPIReturnsSourceSLAsAndToleratesTheirAbsence(t *testing.T) {
 // the word, and show the reason; and the app, which deploys before the Python
 // ensure path adds the reason columns, must not name them as columns.
 func TestPipelinesPageExplainsAnAwayLaptop(t *testing.T) {
+	t.Parallel()
 	for _, needle := range []string{`"unknown", "away"`, "away: \"var(--", "away: \"a laptop asleep", "o.status_reason ||", "p.status_reason ?"} {
 		if !strings.Contains(pipelinesPageHTML, needle) {
 			t.Fatalf("pipelines page is missing %q", needle)
@@ -880,6 +912,7 @@ func TestPipelinesPageExplainsAnAwayLaptop(t *testing.T) {
 
 // A wiped dev box's rows read `ended`: ranked, coloured and explained like `away`.
 func TestPipelinesPageExplainsAWipedDevBox(t *testing.T) {
+	t.Parallel()
 	for _, needle := range []string{`"away", "ended"`, "ended: \"var(--", "ended: \"a burst dev box"} {
 		if !strings.Contains(pipelinesPageHTML, needle) {
 			t.Fatalf("pipelines page is missing %q", needle)
@@ -888,6 +921,7 @@ func TestPipelinesPageExplainsAWipedDevBox(t *testing.T) {
 }
 
 func TestPipelinesPageExplainsMissingReports(t *testing.T) {
+	t.Parallel()
 	for _, needle := range []string{`!o.observed_at ? "unobserved"`, "never reported", "archived",
 		`!o.observed_at ? "nothing to compare until the first report"`} {
 		if !strings.Contains(pipelinesPageHTML, needle) {
@@ -897,6 +931,7 @@ func TestPipelinesPageExplainsMissingReports(t *testing.T) {
 }
 
 func TestPipelinesPageExplainsAnExemptSource(t *testing.T) {
+	t.Parallel()
 	for _, needle := range []string{"exempt: \"", "marts_ops.source_upstream_health", "sla_exemption"} {
 		if !strings.Contains(pipelinesPageHTML, needle) {
 			t.Fatalf("pipelines page is missing %q", needle)

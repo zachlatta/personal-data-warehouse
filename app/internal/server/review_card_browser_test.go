@@ -603,37 +603,38 @@ func TestALongRequestScrollsInsideTheFramedCardInABrowser(t *testing.T) {
 		long.Mutations = append(long.Mutations, m)
 	}
 	long.MutationCount, long.PendingMutationCount = 40, 40
-	c := openFramedCard(t, browsertest.Open, long)
 	for _, screen := range []string{"laptop", "phone"} {
-		c.page.Resize(screens[screen][0], screens[screen][1])
-		c.store.set("long", func(r *mutations.Request) { r.Status = mutations.StatusPendingReview })
-		c.show("long")
-		if screen == "laptop" {
+		t.Run(screen, func(t *testing.T) {
+			t.Parallel()
+			c := openFramedCard(t, browsertest.Open, long)
+			c.page.Resize(screens[screen][0], screens[screen][1])
+			c.store.set("long", func(r *mutations.Request) { r.Status = mutations.StatusPendingReview })
+			c.show("long")
 			c.signIn(muxAPITestSecret)
-		}
-		c.page.WaitFor("the greatest height", "frame.style.height === '1400px'")
-		c.inFrame("a request that scrolls down, not sideways", `(() => {
-			const page = document.documentElement;
-			return innerHeight === 1400 && page.scrollHeight > 2 * innerHeight && page.scrollWidth <= innerWidth && !!button("Approve");
-		})()`)
-		for _, part := range []string{"0", "0.5", "1"} {
-			scrolled := func() {
-				c.inFrame("the card to scroll", "(() => { const end = document.documentElement.scrollHeight - innerHeight; scrollTo(0, "+part+" * end); return Math.abs(scrollY - "+part+" * end) < 2; })()")
+			c.page.WaitFor("the greatest height", "frame.style.height === '1400px'")
+			c.inFrame("a request that scrolls down, not sideways", `(() => {
+				const page = document.documentElement;
+				return innerHeight === 1400 && page.scrollHeight > 2 * innerHeight && page.scrollWidth <= innerWidth && !!button("Approve");
+			})()`)
+			for _, part := range []string{"0", "0.5", "1"} {
+				scrolled := func() {
+					c.inFrame("the card to scroll", "(() => { const end = document.documentElement.scrollHeight - innerHeight; scrollTo(0, "+part+" * end); return Math.abs(scrollY - "+part+" * end) < 2; })()")
+				}
+				scrolled()
+				c.click("Approve", "!!button('Confirm approve: it runs')")
+				c.click("Cancel", "!!button('Approve')")
+				c.click("Reject", "!!button('Confirm reject')")
+				c.click("Cancel", "!!button('Approve')")
+				scrolled()
+				c.click("Edit", "document.activeElement === editor()")
+				c.inFrame("the first message in view", "editor().getBoundingClientRect().top >= 0 && editor().getBoundingClientRect().top < innerHeight")
+				c.inFrame("nothing focused", "(document.activeElement.blur(), true)")
 			}
-			scrolled()
 			c.click("Approve", "!!button('Confirm approve: it runs')")
-			c.click("Cancel", "!!button('Approve')")
-			c.click("Reject", "!!button('Confirm reject')")
-			c.click("Cancel", "!!button('Approve')")
-			scrolled()
-			c.click("Edit", "document.activeElement === editor()")
-			c.inFrame("the first message in view", "editor().getBoundingClientRect().top >= 0 && editor().getBoundingClientRect().top < innerHeight")
-			c.inFrame("nothing focused", "(document.activeElement.blur(), true)")
-		}
-		c.click("Approve", "!!button('Confirm approve: it runs')")
-		c.click("Confirm approve: it runs", "says('Approved. It runs shortly.')")
-		c.hears("long", "approved")
-		c.told("")
+			c.click("Confirm approve: it runs", "says('Approved. It runs shortly.')")
+			c.hears("long", "approved")
+			c.told("")
+			c.page.NoProblems("long")
+		})
 	}
-	c.page.NoProblems("long")
 }

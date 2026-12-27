@@ -3,6 +3,7 @@ package browsertest
 import (
 	"io"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 )
@@ -76,4 +77,10 @@ func TestARequestTheBrowserGivesUpEndsInABrowser(t *testing.T) {
 		}
 		page.Eval("asked.abort()")
 	}
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	Shutdown()
+	os.Exit(code)
 }

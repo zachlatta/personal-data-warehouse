@@ -144,6 +144,7 @@ func (s *recordingMutationStore) SupersedeRequest(context.Context, string, strin
 // are intentionally short, the server-level Instructions string is the only
 // place this discovery happens; it must not regress.
 func TestServerInstructionsCarryDiscoveryKeywords(t *testing.T) {
+	t.Parallel()
 	for _, kw := range []string{
 		"Slack",
 		"Gmail",
@@ -162,6 +163,7 @@ func TestServerInstructionsCarryDiscoveryKeywords(t *testing.T) {
 }
 
 func TestServerInstructionsTellAgentsToSearchBeforeSchemaDiscovery(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{"text, topic, person", "search first", "no schema discovery", "the context tool"} {
 		if !strings.Contains(strings.ToLower(serverInstructions), strings.ToLower(want)) {
 			t.Fatalf("serverInstructions missing %q: %s", want, serverInstructions)
@@ -170,6 +172,7 @@ func TestServerInstructionsTellAgentsToSearchBeforeSchemaDiscovery(t *testing.T)
 }
 
 func TestSearchToolIsAvailableToMCPAndCLI(t *testing.T) {
+	t.Parallel()
 	tool := searchTool(query.NewService(fakeRunner{}, query.Options{}))
 	if !tool.Surfaces().ShowsOnMCP() || !tool.Surfaces().ShowsOnCLI() {
 		t.Fatalf("search surfaces = %v; want MCP and CLI", tool.Surfaces())
@@ -177,6 +180,7 @@ func TestSearchToolIsAvailableToMCPAndCLI(t *testing.T) {
 }
 
 func TestMCPServerRegistersMutationProposalToolsWhenConfigured(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]query.RawResult{}}
 	mutationSvc := mutations.NewService(fakeMutationStore{request: mutations.Request{
 		ID:     "req-123",
@@ -237,6 +241,7 @@ func TestMCPServerRegistersMutationProposalToolsWhenConfigured(t *testing.T) {
 }
 
 func TestMCPServerProposeGmailSendEmailAcceptsVariants(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]query.RawResult{}}
 	store := &recordingMutationStore{request: mutations.Request{
 		ID:     "req-variants",
@@ -312,6 +317,7 @@ func TestMCPServerProposeGmailSendEmailAcceptsVariants(t *testing.T) {
 // {"error":"..."} map and IsError=true. This is the path mutation tools take
 // when service validation rejects an input.
 func TestMCPHandlerErrorWrapsAsIsError(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]query.RawResult{}}
 	mutationSvc := mutations.NewService(fakeMutationStore{request: mutations.Request{ID: "ignored"}}, mutations.Config{BaseURL: "https://mcp.example.test"})
 	srv := NewMCPServerWithMutations(runner, query.Options{MaxRows: 5, MaxFieldChars: 100}, mutationSvc)
@@ -363,6 +369,7 @@ func TestMCPHandlerErrorWrapsAsIsError(t *testing.T) {
 }
 
 func TestMCPServerExposesSchemaOverviewTool(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]query.RawResult{
 		"SELECT current_database() AS database": {
 			Columns: []string{"database"},
@@ -572,6 +579,7 @@ func TestMCPServerExposesSchemaOverviewTool(t *testing.T) {
 }
 
 func TestMCPQueryAcceptsStringifiedQueriesArgument(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]query.RawResult{
 		"SELECT 1 AS n": {
 			Columns: []string{"n"},
@@ -681,6 +689,7 @@ func hookLine(t *testing.T, name string, result tool.CallResult) string {
 }
 
 func TestMcpToolHooksOnResultLogsHowTheCallWent(t *testing.T) {
+	t.Parallel()
 	line := hookLine(t, "echo", tool.CallResult{Duration: 3 * time.Millisecond, Size: 21})
 	for _, want := range []string{`"is_error":false`, `"duration":3000000`, `"size_bytes":21`} {
 		if !strings.Contains(line, want) {
@@ -693,6 +702,7 @@ func TestMcpToolHooksOnResultLogsHowTheCallWent(t *testing.T) {
 }
 
 func TestMcpToolHooksOnResultLogsTheOutputOfAToolThatOptedIn(t *testing.T) {
+	t.Parallel()
 	line := hookLine(t, "echo", tool.CallResult{LogOutput: true, Output: map[string]any{"value": "hi", "n": 2}})
 	// JSON-encoded as a string field.
 	if !strings.Contains(line, `\"value\":\"hi\"`) || !strings.Contains(line, `\"n\":2`) {
@@ -701,6 +711,7 @@ func TestMcpToolHooksOnResultLogsTheOutputOfAToolThatOptedIn(t *testing.T) {
 }
 
 func TestMcpToolHooksOnResultLogsHandlerError(t *testing.T) {
+	t.Parallel()
 	for _, optedIn := range []bool{false, true} {
 		line := hookLine(t, "echo", tool.CallResult{IsError: true, Err: errors.New("boom"), LogOutput: optedIn})
 		if !strings.Contains(line, `"is_error":true`) || !strings.Contains(line, `"error_class":"error"`) {
@@ -716,6 +727,7 @@ func TestMcpToolHooksOnResultLogsHandlerError(t *testing.T) {
 }
 
 func TestMcpToolHooksOnResultLogsSoftError(t *testing.T) {
+	t.Parallel()
 	for _, optedIn := range []bool{false, true} {
 		result := tool.CallResult{IsError: true, LogOutput: optedIn}
 		if optedIn {
@@ -732,6 +744,7 @@ func TestMcpToolHooksOnResultLogsSoftError(t *testing.T) {
 }
 
 func TestServerInstructionsNameTheTimelineTiersAndLayerOrder(t *testing.T) {
+	t.Parallel()
 	// Measured over 60 days: only 7.4% of agent sessions started at search or
 	// the timeline, 43% opened with schema_overview, 18% opened by guessing a
 	// relation that does not exist, the MCP search tool was called zero times,
@@ -768,6 +781,7 @@ func TestServerInstructionsNameTheTimelineTiersAndLayerOrder(t *testing.T) {
 }
 
 func TestSearchDescriptionTellsAgentsAboutPriorityScoping(t *testing.T) {
+	t.Parallel()
 	// The search tool is where an agent decides whether to scope, so the tiers
 	// have to be named here too -- not only in the input schema, which many
 	// clients never surface to the model.
@@ -780,6 +794,7 @@ func TestSearchDescriptionTellsAgentsAboutPriorityScoping(t *testing.T) {
 }
 
 func TestHighTrafficSQLDescriptionsPutPriorityGuidanceAtTheDecisionPoint(t *testing.T) {
+	t.Parallel()
 	for name, description := range map[string]string{
 		"sql":             sqlDescription,
 		"schema_overview": schemaOverviewDescription,
@@ -797,6 +812,7 @@ func TestHighTrafficSQLDescriptionsPutPriorityGuidanceAtTheDecisionPoint(t *test
 // need is an aggregate. The SQL tools are where an agent that skipped the guide
 // decides, so both spellings say it there.
 func TestSQLDescriptionsSendLookupsToSearchAndOnlyAggregatesToSQLFirst(t *testing.T) {
+	t.Parallel()
 	for name, description := range map[string]string{"sql": sqlDescription, "query": queryDescription} {
 		for _, want := range []string{"search", "aggregate", "GROUP BY"} {
 			if !strings.Contains(description, want) {

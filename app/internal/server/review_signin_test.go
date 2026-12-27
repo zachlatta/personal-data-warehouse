@@ -264,6 +264,7 @@ func (p *reviewPDW) onlyGrant() accesstokens.Token {
 
 // The whole sign-in, and every kind of decision on requests somebody else filed.
 func TestAReviewSignInShowsTheAppAndDecidesAnyRequest(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"), messageRequest("req-2", "slack"))
 	tokens := reviewSignIn(t, pdw)
 	if tokens.ExpiresIn != 15*60 {
@@ -311,6 +312,7 @@ func TestAReviewSignInShowsTheAppAndDecidesAnyRequest(t *testing.T) {
 }
 
 func TestTheReviewSignInPageSaysWhatItGrants(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t)
 	ask := reviewAuthorizeParams()
 	ask.Set("secret_token", "typed-into-an-address")
@@ -369,6 +371,7 @@ func registeredClient(t *testing.T, h http.Handler, redirect, scope string) stri
 }
 
 func TestReviewIsGivenToOneClientAtOneAddress(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t)
 	other := registeredClient(t, pdw, reviewRedirect, "")
 	for name, params := range map[string]url.Values{
@@ -415,6 +418,7 @@ func TestReviewIsGivenToOneClientAtOneAddress(t *testing.T) {
 }
 
 func TestAReviewCodeIsBoundAndSingleUse(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t)
 	other := registeredClient(t, pdw, reviewRedirect, "")
 	for name, change := range map[string][]string{
@@ -442,6 +446,7 @@ func TestAReviewCodeIsBoundAndSingleUse(t *testing.T) {
 }
 
 func TestAReviewTokenReachesTheReviewAppAndNothingElseOnMCP(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"))
 	tokens := reviewSignIn(t, pdw)
 	names := func(method, list, key string) []string {
@@ -518,6 +523,7 @@ func queryLogin(t *testing.T, h http.Handler) reviewTokens {
 
 // Every other route answers a review token as it answers a made-up one.
 func TestAReviewTokenReachesNoOtherRoute(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"))
 	tokens := reviewSignIn(t, pdw)
 	for _, route := range []string{
@@ -550,6 +556,7 @@ func TestAReviewTokenReachesNoOtherRoute(t *testing.T) {
 
 // Nothing any other login holds gets review rights over MCP.
 func TestNoOtherCredentialHasReviewRights(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"))
 	admin := map[string]string{"Authorization": "Bearer admin:" + muxAPITestSecret, "Content-Type": "application/json"}
 	credentials := map[string]string{"root": muxAPITestSecret, "approval token": pdwauth.ApprovalTokenPrefix + "example", "approval claim": pdwauth.ApprovalClaimPrefix + "example"}
@@ -609,6 +616,7 @@ func preflight(h http.Handler, path, origin, method, headers string) *httptest.R
 }
 
 func TestOnlyTheReviewPageMayReadAcrossOrigins(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"))
 	tokens := reviewSignIn(t, pdw)
 	for path, asked := range map[string]string{"/mcp": "authorization,content-type,mcp-protocol-version,mcp-session-id,last-event-id,mcp-method,mcp-name,accept", "/oauth/token": "content-type"} {
@@ -682,6 +690,7 @@ func TestOnlyTheReviewPageMayReadAcrossOrigins(t *testing.T) {
 }
 
 func TestAReviewRefreshReplacesTheTokenAndKeepsTheScope(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t)
 	tokens := reviewSignIn(t, pdw)
 	for name, change := range map[string][]string{
@@ -726,6 +735,7 @@ func TestAReviewRefreshReplacesTheTokenAndKeepsTheScope(t *testing.T) {
 
 // Windows that renew at the same moment never leave two live chains.
 func TestReviewRefreshesAtOnceLeaveAtMostOneChain(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t)
 	tokens := reviewSignIn(t, pdw)
 	processes := []http.Handler{pdw, pdw.process(reviewOrigin, reviewRedirect)}
@@ -757,6 +767,7 @@ func TestReviewRefreshesAtOnceLeaveAtMostOneChain(t *testing.T) {
 }
 
 func TestAReviewGrantEnds(t *testing.T) {
+	t.Parallel()
 	const day = 24 * time.Hour
 	refused := func(t *testing.T, pdw *reviewPDW, tokens reviewTokens) {
 		t.Helper()
@@ -829,6 +840,7 @@ func TestAReviewGrantEnds(t *testing.T) {
 
 // A store that cannot answer is "try later", and nothing is lost by it.
 func TestAReviewGrantOutageIsTemporary(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"))
 	tokens := reviewSignIn(t, pdw)
 	code := reviewCode(t, pdw)
@@ -862,6 +874,7 @@ func TestAReviewGrantOutageIsTemporary(t *testing.T) {
 // edit and the approval after it name the grant, and an edit of an older
 // version is refused as for anyone else.
 func TestEveryKindOfEditNamesTheReviewGrant(t *testing.T) {
+	t.Parallel()
 	kinds := map[string]mutations.Request{}
 	for _, kind := range []string{"slack", "text", "email"} {
 		kinds[kind] = messageRequest(kind, kind)
@@ -927,6 +940,7 @@ func TestEveryKindOfEditNamesTheReviewGrant(t *testing.T) {
 // A link carries the grant it was issued to: the holder cannot change it, and
 // it ends with the grant.
 func TestAReviewLinkBelongsToItsGrant(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"), messageRequest("req-2", "slack"))
 	tokens := reviewSignIn(t, pdw)
 	grant := pdw.onlyGrant().ID
@@ -989,6 +1003,7 @@ func TestAReviewLinkBelongsToItsGrant(t *testing.T) {
 // A live link decides its request. Closing an outcome nobody knows is not among
 // what it may do: that is for a web or phone session.
 func TestAReviewLinkCannotCloseAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
 	pdw := newReviewPDW(t, messageRequest("req-1", "slack"))
 	status, _ := reviewStatus(t, pdw, reviewSignIn(t, pdw).Access, "req-1")
 	path, signed := signedLink(t, status.InlineURL)
@@ -1005,6 +1020,7 @@ func TestAReviewLinkCannotCloseAnUnknownOutcome(t *testing.T) {
 
 // Without both settings, right and of one origin, there is no such sign-in.
 func TestTheReviewSignInIsOffUntilConfigured(t *testing.T) {
+	t.Parallel()
 	on := newReviewPDW(t, messageRequest("req-1", "slack"))
 	tokens := reviewSignIn(t, on)
 	code := reviewCode(t, on)
@@ -1065,6 +1081,7 @@ func TestTheReviewSignInIsOffUntilConfigured(t *testing.T) {
 
 // Listed and revoked like any other grant, with its scope.
 func TestAReviewGrantIsListedAndRevokedThroughTheTokenAPI(t *testing.T) {
+	t.Parallel()
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
 	mutationSvc := mutations.NewService(newCardStore(), mutations.Config{BaseURL: cardPDWOrigin})
 	pdw := NewMux(config.Config{Addr: ":0", BaseURL: cardPDWOrigin, SecretToken: muxAPITestSecret, MaxRows: 100, MaxFieldChars: 1000, ReviewPageOrigin: reviewOrigin, ReviewPageRedirectURI: reviewRedirect}, authSvc, fakeRunner{results: map[string]query.RawResult{}}, mutationSvc)

@@ -177,6 +177,7 @@ func sameJSON(t *testing.T, where string, got json.RawMessage, want string) {
 // card, on the HTTP tools API (which pdw call uses) and through
 // connection_call; the tool listed under its own name keeps it for the host.
 func TestOnlyDirectMCPCarriesWhatAnUpstreamMarksForItsCard(t *testing.T) {
+	t.Parallel()
 	_, session, srv := exampleSurfaces(t)
 	body := func(isError string) string {
 		return `{"_meta":{"ui":{"resourceUri":"ui://example/view"}},"content":[{"type":"text","text":"hello"},{"type":"resource","resource":{"uri":"https://example.com/note","mimeType":"text/plain","text":"note","_meta":{"ui":{"resourceUri":"ui://example/view"}}}}],"structuredContent":{"answer":42,"_meta":"the tool's own field"}` + isError + `}`
@@ -213,6 +214,7 @@ func TestOnlyDirectMCPCarriesWhatAnUpstreamMarksForItsCard(t *testing.T) {
 // A tool whose visibility leaves out the model is on direct MCP, where the
 // host hides it from the model and calls it for the card, and nowhere else.
 func TestACardOnlyToolIsListedAndCallableOnlyOnDirectMCP(t *testing.T) {
+	t.Parallel()
 	upstream, session, srv := exampleSurfaces(t)
 	connections := func(args map[string]any) (string, bool) {
 		t.Helper()

@@ -34,6 +34,7 @@ func mcpToolsListStatus(t *testing.T, srvURL string, client *http.Client, token 
 // End to end through the app: a connector's login is a row `pdw token list`
 // shows, and `pdw token revoke` (the same API) turns it off.
 func TestRevokingAConnectorGrantThroughTheTokenAPIStopsItsMCPAccess(t *testing.T) {
+	t.Parallel()
 	srv := newMCPTestServer(t)
 	token := oauthAccessToken(t, srv)
 	if code := mcpToolsListStatus(t, srv.URL, srv.Client(), token); code != http.StatusOK {
@@ -82,6 +83,7 @@ func TestRevokingAConnectorGrantThroughTheTokenAPIStopsItsMCPAccess(t *testing.T
 // A connector's grant must never read as unknown or revoked just because the
 // database is unusable: that answer logs it out for good.
 func TestAnUnusableTokenDatabaseNeverAnswersAGrantUnknown(t *testing.T) {
+	t.Parallel()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := newAccessTokenService(config.Config{PostgresDatabaseURL: "postgres://user@[::1/db"}, logger)
 	err := svc.CheckOAuthGrant(context.Background(), "anygrant00000000")

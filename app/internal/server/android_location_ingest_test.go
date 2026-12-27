@@ -13,6 +13,7 @@ import (
 )
 
 func TestLocationReceiptIsAuthenticatedServerTime(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	z := gzip.NewWriter(&b)
 	z.Write([]byte(`{"source":"android_location","record_type":"location","received_at":"forged","record":{"sample_id":"fake"}}`))
@@ -47,6 +48,7 @@ func TestLocationReceiptIsAuthenticatedServerTime(t *testing.T) {
 }
 
 func TestLocationReceiptRejectsMalformedAndExpandedOversize(t *testing.T) {
+	t.Parallel()
 	if _, err := stampLocationReceipt([]byte("not gzip"), objectsTestNow, 1024); err == nil {
 		t.Fatal("bad gzip accepted")
 	}

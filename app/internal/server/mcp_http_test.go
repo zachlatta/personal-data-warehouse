@@ -123,6 +123,7 @@ func oauthAccessToken(t *testing.T, srv *httptest.Server) string {
 // The /mcp endpoint must therefore serve requests statelessly: any session id,
 // no prior initialize handshake required.
 func TestMCPServesToolsListForUnknownSessionID(t *testing.T) {
+	t.Parallel()
 	srv := newMCPTestServer(t)
 	token := oauthAccessToken(t, srv)
 
@@ -172,6 +173,7 @@ func TestMCPServesToolsListForUnknownSessionID(t *testing.T) {
 // spelling of application/json must reach the handler, while a non-JSON or
 // unparseable Content-Type, a missing bearer and a foreign Origin still fail.
 func TestMCPInitializeAcceptsJSONMediaTypeParameters(t *testing.T) {
+	t.Parallel()
 	srv := newMCPTestServer(t)
 	token := oauthAccessToken(t, srv)
 	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
@@ -244,6 +246,7 @@ func TestMCPInitializeAcceptsJSONMediaTypeParameters(t *testing.T) {
 }
 
 func TestMCPConnectionsAdminAPIRejectsDownstreamOAuthTokens(t *testing.T) {
+	t.Parallel()
 	srv := newMCPTestServer(t)
 	token := oauthAccessToken(t, srv)
 	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/connections", nil)

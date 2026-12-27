@@ -19,6 +19,7 @@ import (
 // credential PDW gives out or takes is refused, on the shared route and on the
 // older ones, and changes nothing.
 func TestOnlyAReviewSessionEditsARequest(t *testing.T) {
+	t.Parallel()
 	const ingest = "an-ingest-secret-of-enough-characters-0123456789"
 	store := newCardStore(messageRequest("req-1", "slack"))
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)

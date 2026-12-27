@@ -45,6 +45,7 @@ func postSourceObservation(t *testing.T, svc *sourceObservationIngestService, ta
 }
 
 func TestSourceObservationIngestStoresASignedObservation(t *testing.T) {
+	t.Parallel()
 	store := &fakeSourceObservationStore{}
 	svc := sourceObservationTestService(store)
 	body, _ := json.Marshal(sourceObservation{
@@ -68,6 +69,7 @@ func TestSourceObservationIngestStoresASignedObservation(t *testing.T) {
 }
 
 func TestSourceObservationIngestRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	for name, body := range map[string]string{
 		"no scope":      `{"pipeline":"apple_messages","scope":""}`,
 		"no pipeline":   `{"pipeline":" ","scope":"a"}`,
@@ -84,6 +86,7 @@ func TestSourceObservationIngestRejectsBadInput(t *testing.T) {
 }
 
 func TestSourceObservationIngestRejectsAnUnsignedPost(t *testing.T) {
+	t.Parallel()
 	store := &fakeSourceObservationStore{}
 	svc := sourceObservationTestService(store)
 	body := []byte(`{"pipeline":"apple_messages","scope":"a"}`)
@@ -93,6 +96,7 @@ func TestSourceObservationIngestRejectsAnUnsignedPost(t *testing.T) {
 }
 
 func TestSourceObservationIngestStoresWhatCouldNotBeRead(t *testing.T) {
+	t.Parallel()
 	store := &fakeSourceObservationStore{}
 	svc := sourceObservationTestService(store)
 	long := strings.Repeat("x", 499) + "\u00e9 and more"
@@ -112,6 +116,7 @@ func TestSourceObservationIngestStoresWhatCouldNotBeRead(t *testing.T) {
 // to it by tests/test_source_sla.py; the app's DDL must be that, line for line,
 // because whichever side provisions first defines the table for both.
 func TestSourceObservationDDLMatchesThePythonTableSpec(t *testing.T) {
+	t.Parallel()
 	golden, err := os.ReadFile("testdata/source_upstream_observations.ddl")
 	if err != nil {
 		t.Fatal(err)

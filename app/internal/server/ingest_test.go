@@ -171,6 +171,7 @@ func (s *sliceReader) Read(p []byte) (int, error) {
 }
 
 func TestIngestAgentSessionsBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := conversationTestBatch(`{"text":"hello"}`)
 	exportedAt := "2026-06-19T12:34:56+00:00"
@@ -214,6 +215,7 @@ func TestIngestAgentSessionsBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestAppleContactsBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("gzipped-contact-batch")
 	exportedAt := "2026-07-23T12:34:56+00:00"
@@ -237,6 +239,7 @@ func TestIngestAppleContactsBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestBrowserHistoryBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("gzipped-visit-batch")
 	exportedAt := "2026-10-14T12:34:56+00:00"
@@ -260,6 +263,7 @@ func TestIngestBrowserHistoryBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestXBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("gzipped-x-batch")
 	exportedAt := "2026-11-27T12:34:56+00:00"
@@ -283,6 +287,7 @@ func TestIngestXBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestAndroidNotificationsBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("gzipped-notification-batch")
 	exportedAt := "2026-10-24T17:40:00+00:00"
@@ -306,6 +311,7 @@ func TestIngestAndroidNotificationsBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestAndroidMessagesBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("gzipped-message-batch")
 	exportedAt := "2026-10-24T20:40:00+00:00"
@@ -329,6 +335,7 @@ func TestIngestAndroidMessagesBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestAndroidScreenTimeBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("gzipped-screen-time-batch")
 	exportedAt := "2026-10-24T22:40:00+00:00"
@@ -352,6 +359,7 @@ func TestIngestAndroidScreenTimeBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestOpenWhoopBatchStoresExpectedObject(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("gzipped-openwhoop-batch")
 	exportedAt := "2026-11-29T23:10:00+00:00"
@@ -375,6 +383,7 @@ func TestIngestOpenWhoopBatchStoresExpectedObject(t *testing.T) {
 }
 
 func TestIngestRejectsBadSignature(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	body := []byte("x")
 	target := signedIngestTarget("/ingest/agent-sessions/batch", body, url.Values{"exported_at": {"2026-06-19T00:00:00+00:00"}})
@@ -386,6 +395,7 @@ func TestIngestRejectsBadSignature(t *testing.T) {
 }
 
 func TestIngestRejectsBodyShaMismatch(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	body := []byte("original")
 	target := signedIngestTarget("/ingest/agent-sessions/batch", body, url.Values{"exported_at": {"2026-06-19T00:00:00+00:00"}})
@@ -396,6 +406,7 @@ func TestIngestRejectsBodyShaMismatch(t *testing.T) {
 }
 
 func TestIngestRejectsNonPost(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	rec := httptest.NewRecorder()
 	svc.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ingest/agent-sessions/batch", nil))
@@ -405,6 +416,7 @@ func TestIngestRejectsNonPost(t *testing.T) {
 }
 
 func TestIngestUnknownEndpoint(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	body := []byte("x")
 	target := signedIngestTarget("/ingest/nope/batch", body, nil)
@@ -415,6 +427,7 @@ func TestIngestUnknownEndpoint(t *testing.T) {
 }
 
 func TestIngestRejectsOversizeBody(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	svc.maxBytes = 8
 	body := []byte("this body is definitely longer than eight bytes")
@@ -426,6 +439,7 @@ func TestIngestRejectsOversizeBody(t *testing.T) {
 }
 
 func TestIngestAppleMessagesAttachmentKey(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := []byte("attachment-bytes")
 	extra := url.Values{
@@ -503,6 +517,7 @@ func indexOf(s, sub string) int {
 // tag the Dagster agent_sessions reader queries by. If these drift, the reader
 // silently stops seeing app-written batches.
 func TestIngestAgentSessionsBatchEndToEndDriveTags(t *testing.T) {
+	t.Parallel()
 	fake := &fakeDriveDoer{}
 	store, err := objectstore.BuildObjectStore(objectstore.GoogleDriveSpec(
 		"root-folder", "agent_sessions", "agent_sessions_blob", "agent_sessions_export_batch", nil,
@@ -542,6 +557,7 @@ func TestIngestAgentSessionsBatchEndToEndDriveTags(t *testing.T) {
 }
 
 func TestIngestVoiceMemosAudioAndMetadataKeys(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	audio := []byte("audio-bytes")
 	audioSHA := sha256Hex(audio)
@@ -629,6 +645,7 @@ func TestIngestVoiceMemosAudioAndMetadataKeys(t *testing.T) {
 // read as UTC, 4-5 h early) must land, or the correction is silently dropped
 // as a duplicate of the wrong one.
 func TestVoiceMemoMetadataDedupsByAudioAndRecordedAt(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2025, 6, 11, 0, 30, 40, 500000000, time.UTC)
 	same := voiceMemoMetadataDedupSHA("abc", at)
 	if same != voiceMemoMetadataDedupSHA("abc", at.In(time.FixedZone("EDT", -4*3600))) {
@@ -645,6 +662,7 @@ func TestVoiceMemoMetadataDedupsByAudioAndRecordedAt(t *testing.T) {
 // A stored sidecar wakes the resident landing worker, so a memo is ingested
 // and transcribed in seconds instead of at the next 60 s sensor tick.
 func TestVoiceMemoMetadataNotifiesTheLandingWorker(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	var notified []string
 	svc.notify = func(_ context.Context, channel, payload string) error {
@@ -681,6 +699,7 @@ func TestVoiceMemoMetadataNotifiesTheLandingWorker(t *testing.T) {
 // sensor will find it, so a failed NOTIFY must not fail the upload (which the
 // client would retry, re-sending the audio).
 func TestAFailedLandingNotificationDoesNotFailTheUpload(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	svc.notify = func(context.Context, string, string) error { return errors.New("database down") }
 	meta := []byte(`{"schema_version":1}`)
@@ -698,6 +717,7 @@ func TestAFailedLandingNotificationDoesNotFailTheUpload(t *testing.T) {
 // google-recorder/inbox in the recorder source's store, and the sidecar wakes
 // the voice landing worker exactly as a Mac memo's does.
 func TestIngestGoogleRecorderAudioAndMetadataKeys(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	var notified []string
 	svc.notify = func(_ context.Context, channel, payload string) error {
@@ -766,6 +786,7 @@ func TestIngestGoogleRecorderAudioAndMetadataKeys(t *testing.T) {
 }
 
 func TestIngestPhotosResumableFileAndMetadataKeys(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	photo := []byte("heic-bytes")
 	photoSHA := sha256Hex(photo)
@@ -830,6 +851,7 @@ func TestIngestPhotosResumableFileAndMetadataKeys(t *testing.T) {
 // A screenshot joins the photo pipeline through the screen guard: its original
 // bytes are stored where a photo's are, or not at all.
 func TestIngestScreenshotIsStoredOnlyOnceTheGuardClearsIt(t *testing.T) {
+	t.Parallel()
 	const endpoint = "/ingest/photos/screenshot"
 	body := []byte("png-bytes")
 	params := url.Values{"captured_at": {"2026-05-20T18:41:43"}, "extension": {".png"}, "content_type": {"image/png"}}
@@ -891,6 +913,7 @@ func TestIngestScreenshotIsStoredOnlyOnceTheGuardClearsIt(t *testing.T) {
 }
 
 func TestIngestPhotosResumableReturnsExistingAndRemovesLegacyRoute(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	stores["photos"].resumableHit = &objectstore.StoredObject{
 		StorageBackend: "google_drive",
@@ -928,6 +951,7 @@ func TestIngestPhotosResumableReturnsExistingAndRemovesLegacyRoute(t *testing.T)
 }
 
 func TestIngestManualFinanceFileAndMetadataKeys(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	doc := []byte("%PDF-1.7 statement bytes")
 	docSHA := sha256Hex(doc)
@@ -976,6 +1000,7 @@ func TestIngestManualFinanceFileAndMetadataKeys(t *testing.T) {
 }
 
 func TestSanitizeAccountFolder(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"Acme-Checking-0001":  "acme-checking-0001",
 		"":                    "unsorted",
@@ -990,6 +1015,7 @@ func TestSanitizeAccountFolder(t *testing.T) {
 }
 
 func TestIngestAppleNotesBodyAttachmentRevisionKeys(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	common := url.Values{"note_id": {"note/123"}, "revision_id": {"rev-9"}, "modified_at": {"2026-01-02T03:04:05+00:00"}}
 	base := "apple-notes/inbox/2026/01/note-123/rev-9"
@@ -1044,6 +1070,7 @@ func TestIngestAppleNotesBodyAttachmentRevisionKeys(t *testing.T) {
 }
 
 func TestIngestMuseFileIsContentAddressedInTheAgentSessionsStore(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	blob := []byte("ID3 generated podcast bytes")
 	blobSHA := sha256Hex(blob)
@@ -1076,6 +1103,7 @@ func TestIngestMuseFileIsContentAddressedInTheAgentSessionsStore(t *testing.T) {
 // reaches the warehouse and the timeline seconds after the device posts it
 // instead of at the next 60 s sensor tick plus a Dagster run start.
 func TestAgentSessionsBatchNotifiesTheLandingWorker(t *testing.T) {
+	t.Parallel()
 	svc, _ := ingestTestService()
 	var notified []string
 	svc.notify = func(_ context.Context, channel, payload string) error {

@@ -16,6 +16,7 @@ import (
 // tools rather than the CLI commands, and answer an unknown topic with the
 // list instead of an empty page.
 func TestReadmeToolReturnsTheMCPGuideAsPlainText(t *testing.T) {
+	t.Parallel()
 	srv := NewMCPServer(fakeRunner{results: map[string]query.RawResult{}}, query.Options{MaxRows: 5, MaxFieldChars: 100})
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -89,6 +90,7 @@ func TestReadmeToolReturnsTheMCPGuideAsPlainText(t *testing.T) {
 }
 
 func TestServerInstructionsOpenWithTheReadmeTool(t *testing.T) {
+	t.Parallel()
 	if !strings.HasPrefix(serverInstructions, "Call the readme tool first") {
 		t.Fatalf("instructions should send an agent to readme before anything else: %q", serverInstructions[:80])
 	}

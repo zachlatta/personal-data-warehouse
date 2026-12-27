@@ -94,6 +94,7 @@ func searchOnce(t *testing.T, svc *query.Service) query.SearchResponse {
 }
 
 func TestAFailingTimingWriteNeverFailsTheSearchAndTheHeartbeatSaysWhy(t *testing.T) {
+	t.Parallel()
 	sink := &fakeTimingSink{insertErr: errors.New("permission denied for schema ops")}
 	writer := newSearchTimingWriter(sink, quietLogger())
 	writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
@@ -121,6 +122,7 @@ func TestAFailingTimingWriteNeverFailsTheSearchAndTheHeartbeatSaysWhy(t *testing
 }
 
 func TestABlockedTimingWriterNeverBlocksTheSearchAndCountsWhatItDropped(t *testing.T) {
+	t.Parallel()
 	sink := &fakeTimingSink{block: make(chan struct{})}
 	writer := newSearchTimingWriter(sink, quietLogger())
 	writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
@@ -146,6 +148,7 @@ func TestABlockedTimingWriterNeverBlocksTheSearchAndCountsWhatItDropped(t *testi
 }
 
 func TestTheTimingWriterStoresHostPressureAndAnIDWithEachSearch(t *testing.T) {
+	t.Parallel()
 	sink := &fakeTimingSink{}
 	writer := newSearchTimingWriter(sink, quietLogger())
 	writer.readHostFile = func(path string) ([]byte, error) {
@@ -173,6 +176,7 @@ func TestTheTimingWriterStoresHostPressureAndAnIDWithEachSearch(t *testing.T) {
 }
 
 func TestSearchSurfaceMiddlewareTagsTheRecordedSearch(t *testing.T) {
+	t.Parallel()
 	for _, surface := range []string{"mcp", "api"} {
 		sink := &fakeTimingSink{}
 		writer := newSearchTimingWriter(sink, quietLogger())

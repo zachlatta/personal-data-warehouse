@@ -54,6 +54,7 @@ func postHeartbeat(t *testing.T, svc *heartbeatIngestService, target string, bod
 }
 
 func TestHeartbeatIngestStoresASignedRun(t *testing.T) {
+	t.Parallel()
 	store := &fakeUploaderHeartbeatStore{}
 	svc := heartbeatTestService(store)
 	body, err := json.Marshal(uploaderHeartbeat{
@@ -89,6 +90,7 @@ func TestHeartbeatIngestStoresASignedRun(t *testing.T) {
 }
 
 func TestHeartbeatIngestRequiresPipelineAndDevice(t *testing.T) {
+	t.Parallel()
 	store := &fakeUploaderHeartbeatStore{}
 	svc := heartbeatTestService(store)
 	body := []byte(`{"pipeline":"","device":"porygon","exit_code":0}`)
@@ -105,6 +107,7 @@ func TestHeartbeatIngestRequiresPipelineAndDevice(t *testing.T) {
 }
 
 func TestHeartbeatIngestRejectsAnUnsignedPost(t *testing.T) {
+	t.Parallel()
 	store := &fakeUploaderHeartbeatStore{}
 	svc := heartbeatTestService(store)
 	body := []byte(`{"pipeline":"apple_notes","device":"porygon","exit_code":0}`)
@@ -120,6 +123,7 @@ func TestHeartbeatIngestRejectsAnUnsignedPost(t *testing.T) {
 }
 
 func TestHeartbeatIngestTruncatesLongErrors(t *testing.T) {
+	t.Parallel()
 	store := &fakeUploaderHeartbeatStore{}
 	svc := heartbeatTestService(store)
 	body, _ := json.Marshal(uploaderHeartbeat{Pipeline: "photos", Device: "crobat", Error: strings.Repeat("x", 900)})
@@ -139,6 +143,7 @@ func TestHeartbeatIngestTruncatesLongErrors(t *testing.T) {
 // long enough to not be a blip; a success resets it so the next streak alerts
 // again.
 func TestHeartbeatIngestAlertsOnceWhenAnUploaderKeepsFailing(t *testing.T) {
+	t.Parallel()
 	store := &fakeUploaderHeartbeatStore{}
 	svc := heartbeatTestService(store)
 	var sent []push.Notification

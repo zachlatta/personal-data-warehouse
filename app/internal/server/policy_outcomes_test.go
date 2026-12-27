@@ -12,6 +12,7 @@ import (
 // A policy outcome is an outbox row; the timeline renderer draws it as the
 // alert the phone acts on: a quiet Undo alert when a change ran.
 func TestAPolicyOutcomeRowRendersAsAQuietUndoAlert(t *testing.T) {
+	t.Parallel()
 	row := mutations.PolicyOutcomeAlert(mutations.PolicyOutcome{
 		Kind:     mutations.PolicyOutcomeApplied,
 		Request:  mutations.Request{ID: "req-1", Title: "Set the thermostat: heat to 55° (permanent hold)", Reason: "You left home at 8:12 AM."},
@@ -38,6 +39,7 @@ func TestAPolicyOutcomeRowRendersAsAQuietUndoAlert(t *testing.T) {
 }
 
 func TestOtherPolicyOutcomeRowsRenderAsOrdinaryAlerts(t *testing.T) {
+	t.Parallel()
 	request := mutations.Request{ID: "req-2", Title: "Heat", Error: "auto-approval was switched off before this ran"}
 	sentBack := renderTimelineNotification(mutations.PolicyOutcomeAlert(mutations.PolicyOutcome{Kind: mutations.PolicyOutcomeSentBack, Request: request}), "", timelineLinkEnv{})
 	if sentBack.Category != push.CategoryMutationReview || sentBack.Quiet || !strings.Contains(sentBack.Body, "switched off") {
@@ -52,6 +54,7 @@ func TestOtherPolicyOutcomeRowsRenderAsOrdinaryAlerts(t *testing.T) {
 // The outbox's exemption from the timeline switch keys on the adapter the
 // outcome loop writes; the two names are one name.
 func TestTheOutboxExemptsTheAdapterTheOutcomeLoopWrites(t *testing.T) {
+	t.Parallel()
 	if notifications.MutationAdapter != mutations.PolicyOutcomeAdapter {
 		t.Fatalf("%q != %q", notifications.MutationAdapter, mutations.PolicyOutcomeAdapter)
 	}

@@ -22,6 +22,7 @@ func (f *feedRunner) Query(context.Context, string, int) (query.RawResult, error
 }
 
 func TestExternalFeedMuxAuthorizationAndUsage(t *testing.T) {
+	t.Parallel()
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
 	mux := NewMux(config.Config{SecretToken: muxAPITestSecret}, authSvc, &feedRunner{})
 	call := func(method, path, key, body string) *httptest.ResponseRecorder {

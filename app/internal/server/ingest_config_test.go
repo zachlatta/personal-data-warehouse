@@ -13,6 +13,7 @@ import (
 // (android_call_recordings, 2026-11-16). Every source must resolve the shared
 // object-store folder when it has no override of its own.
 func TestEveryIngestSourceResolvesTheSharedFolder(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{
 		"POSTGRES_DATABASE_URL":                   "postgres://d:s@example.com/d",
 		"MCP_SECRET_TOKEN":                        "0123456789abcdef0123456789abcdef",

@@ -17,6 +17,7 @@ import (
 // token granted to decide mutations reaches no SQL, search, tool, review,
 // token administration or feed (mutations/approval_tokens.go).
 func TestAnApprovalTokenIsRefusedOnEveryOtherSurface(t *testing.T) {
+	t.Parallel()
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
 	mutationSvc := mutations.NewService(nil, mutations.Config{})
 	mux := NewMux(config.Config{SecretToken: muxAPITestSecret}, authSvc, &feedRunner{}, mutationSvc)

@@ -6,6 +6,7 @@ import (
 )
 
 func TestADeadMCPConnectionAlertNamesTheConnectionAndCause(t *testing.T) {
+	t.Parallel()
 	n := mcpAuthorizationFailedNotification("warehouse", "token endpoint answered 400 invalid_grant")
 	if !strings.Contains(n.Title, "warehouse") || !strings.Contains(n.Body, "invalid_grant") || !strings.Contains(n.Body, "Connections") {
 		t.Fatalf("notification = %+v", n)

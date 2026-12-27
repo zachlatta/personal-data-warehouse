@@ -445,6 +445,7 @@ func e2eCases() []e2eCase {
 }
 
 func TestIngestEndToEndPhotoResumableUpload(t *testing.T) {
+	t.Parallel()
 	drive := &fakeDrive{}
 	driveServer := httptest.NewServer(drive)
 	defer driveServer.Close()
@@ -496,6 +497,7 @@ func TestIngestEndToEndPhotoResumableUpload(t *testing.T) {
 // filename, mime type, body, and pdw_*/domain tags. This is the full write path:
 // signed HTTP -> handler -> store -> Drive multipart.
 func TestIngestEndToEndEveryEndpoint(t *testing.T) {
+	t.Parallel()
 	drive := &fakeDrive{}
 	driveSrv := httptest.NewServer(drive)
 	defer driveSrv.Close()

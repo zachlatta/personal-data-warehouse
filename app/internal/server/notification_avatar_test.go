@@ -12,6 +12,7 @@ import (
 )
 
 func TestNotificationAvatarSigningAndCaching(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
 	signer := objectsTestSigner()
 	var upstreamHits atomic.Int32
@@ -82,6 +83,7 @@ func TestNotificationAvatarSigningAndCaching(t *testing.T) {
 }
 
 func TestNotificationAvatarsAreServedAsFiles(t *testing.T) {
+	t.Parallel()
 	for contentType, disposition := range map[string]string{"image/png": "inline", "Image/JPEG": "inline", "image/svg+xml": "attachment"} {
 		w := httptest.NewRecorder()
 		writeAvatarResponse(w, httptest.NewRequest(http.MethodGet, notificationAvatarPath, nil), contentType, []byte("picture"))
@@ -92,6 +94,7 @@ func TestNotificationAvatarsAreServedAsFiles(t *testing.T) {
 }
 
 func TestIsAllowedAvatarURL(t *testing.T) {
+	t.Parallel()
 	allowed := []string{
 		"https://ca.slack-edge.com/T123-U123-abc-192",
 		"https://avatars.slack-edge.com/2026-01-01/123_192.jpg",

@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -39,23 +40,25 @@ const RequireEnv = "PDW_REQUIRE_BROWSER"
 // a passing wait returns as soon as its condition holds.
 const waitLimit = 30 * time.Second
 
-// Page is one browser tab.
+// Page is one isolated browser tab (in its own BrowserContext on a checked-out
+// warm Chromium process).
 type Page struct {
 	t         *testing.T
-	out       io.Writer
+	browser   *browser
+	contextID string
 	session   string
 	hosts     map[string]http.Handler
 	downloads string // the directory files are saved in
+	ctx       context.Context
+	cancel    context.CancelFunc
 
 	mu       sync.Mutex
-	nextID   int
-	replies  map[int]pending
 	contexts []jsContext
 	problems []string
 	asking   map[string]context.CancelFunc // ends each request being answered, by the browser's id for it
 	saving   map[string]string             // the name of each download, by the browser's id for it
 	saved    map[string]string             // the id of each whole download not yet taken, by name
-	readErr  error
+	closed   bool
 }
 
 type reply struct {
@@ -71,6 +74,265 @@ type pending struct {
 
 // jsContext is one frame's page script world.
 type jsContext struct{ session, id string }
+
+// browser is one warm Chromium process checked out by at most one Page at a
+// time. Exclusive checkout keeps browser-level Fetch interception (which covers
+// opaque/sandboxed srcdoc frames too) and eliminates multi-tab browser-thread
+// contention, while Target.createBrowserContext / disposeBrowserContext gives
+// each Page fresh storage and cookies without cold browser startup.
+type browser struct {
+	out     io.WriteCloser
+	in      io.ReadCloser
+	cmd     *exec.Cmd
+	profile string
+	exited  chan struct{}
+
+	writeMu sync.Mutex
+
+	mu      sync.Mutex
+	nextID  int
+	replies map[int]pending
+	owner   *Page
+	closed  bool
+	readErr error
+}
+
+type browserPool struct {
+	mu    sync.Mutex
+	cond  *sync.Cond
+	all   []*browser
+	idle  []*browser
+	total int
+	max   int
+}
+
+func newBrowserPool(maxBrowsers int) *browserPool {
+	p := &browserPool{max: max(1, maxBrowsers)}
+	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+var (
+	defaultPool           = newBrowserPool(min(20, runtime.GOMAXPROCS(0)))
+	thirdPartyBlockedPool = newBrowserPool(1)
+)
+
+// Shutdown closes all warm browser processes started by this package and
+// removes their temporary profile directories. Test packages may call it from
+// TestMain; even without it, child processes exit when the test binary exits.
+func Shutdown() {
+	defaultPool.shutdown()
+	thirdPartyBlockedPool.shutdown()
+}
+
+func (pool *browserPool) shutdown() {
+	pool.mu.Lock()
+	browsers := slices.Clone(pool.all)
+	pool.all = nil
+	pool.idle = nil
+	pool.total = 0
+	pool.cond.Broadcast()
+	pool.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, b := range browsers {
+		wg.Add(1)
+		go func(b *browser) {
+			defer wg.Done()
+			b.close()
+		}(b)
+	}
+	wg.Wait()
+}
+
+func (pool *browserPool) acquire(binary string, blockThirdPartyCookies bool) (*browser, error) {
+	pool.mu.Lock()
+	for {
+		for len(pool.idle) > 0 {
+			n := len(pool.idle) - 1
+			b := pool.idle[n]
+			pool.idle = pool.idle[:n]
+			if !b.isClosed() {
+				pool.mu.Unlock()
+				return b, nil
+			}
+			pool.removeLocked(b)
+		}
+		if pool.total < pool.max {
+			pool.total++
+			pool.mu.Unlock()
+			b, err := startBrowser(binary, blockThirdPartyCookies)
+			pool.mu.Lock()
+			if err != nil {
+				pool.total--
+				pool.cond.Broadcast()
+				pool.mu.Unlock()
+				return nil, err
+			}
+			pool.all = append(pool.all, b)
+			pool.mu.Unlock()
+			return b, nil
+		}
+		pool.cond.Wait()
+	}
+}
+
+func (pool *browserPool) release(b *browser) {
+	pool.mu.Lock()
+	if b.isClosed() {
+		pool.removeLocked(b)
+	} else {
+		pool.idle = append(pool.idle, b)
+	}
+	pool.cond.Signal()
+	pool.mu.Unlock()
+}
+
+func (pool *browserPool) removeLocked(b *browser) {
+	if idx := slices.Index(pool.all, b); idx >= 0 {
+		pool.all = slices.Delete(pool.all, idx, idx+1)
+		pool.total--
+	}
+}
+
+func startBrowser(binary string, blockThirdPartyCookies bool) (*browser, error) {
+	profile, err := os.MkdirTemp("", "pdw-browsertest-")
+	if err != nil {
+		return nil, err
+	}
+	if blockThirdPartyCookies {
+		settings := filepath.Join(profile, "Default")
+		if err := os.Mkdir(settings, 0o700); err != nil {
+			_ = os.RemoveAll(profile)
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(settings, "Preferences"), []byte(`{"profile":{"cookie_controls_mode":1,"block_third_party_cookies":true}}`), 0o600); err != nil {
+			_ = os.RemoveAll(profile)
+			return nil, err
+		}
+	}
+	childIn, in, err := os.Pipe()
+	if err != nil {
+		_ = os.RemoveAll(profile)
+		return nil, err
+	}
+	out, childOut, err := os.Pipe()
+	if err != nil {
+		_ = childIn.Close()
+		_ = in.Close()
+		_ = os.RemoveAll(profile)
+		return nil, err
+	}
+	args := []string{
+		"--headless", "--remote-debugging-pipe", "--user-data-dir=" + profile,
+		"--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+		// Whatever the handlers were not asked for fails instead of leaving the machine.
+		"--host-resolver-rules=MAP * ~NOTFOUND",
+		// The host may not let an unprivileged user start Chromium's sandbox,
+		// and only the test's own pages are ever loaded.
+		"--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+	}
+	if blockThirdPartyCookies {
+		args = append(args, "--disable-features=ThirdPartyStoragePartitioning")
+	}
+	cmd := exec.Command(binary, append(args, "about:blank")...)
+	setChildProcessAttrs(cmd)
+	// Headless Chromium takes its proxy from the environment whatever its flags say,
+	// and a proxy would resolve hostnames itself.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.HasSuffix(strings.ToLower(name), "_proxy")
+	})
+	cmd.ExtraFiles = []*os.File{childIn, childOut} // fds 3 and 4
+
+	started := make(chan error, 1)
+	exited := make(chan struct{})
+	go func() {
+		// Pin this goroutine to its OS thread for Chromium's lifetime so Linux
+		// Pdeathsig only fires when the test process itself exits, never when
+		// the Go scheduler retires a worker thread.
+		runtime.LockOSThread()
+		defer close(exited)
+		if err := cmd.Start(); err != nil {
+			started <- err
+			return
+		}
+		started <- nil
+		_ = cmd.Wait()
+	}()
+	if err := <-started; err != nil {
+		_ = childIn.Close()
+		_ = childOut.Close()
+		_ = in.Close()
+		_ = out.Close()
+		_ = os.RemoveAll(profile)
+		return nil, err
+	}
+	_ = childIn.Close()
+	_ = childOut.Close()
+
+	b := &browser{
+		out:     in,
+		in:      out,
+		cmd:     cmd,
+		profile: profile,
+		exited:  exited,
+		replies: map[int]pending{},
+	}
+	go b.read(out)
+	if err := b.try("", "Fetch.enable", nil, nil); err != nil {
+		b.close()
+		return nil, fmt.Errorf("Fetch.enable: %w", err)
+	}
+	return b, nil
+}
+
+func (b *browser) isClosed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closed
+}
+
+func (b *browser) setOwner(p *Page) {
+	b.mu.Lock()
+	b.owner = p
+	b.mu.Unlock()
+}
+
+func (b *browser) clearOwner(p *Page) {
+	b.mu.Lock()
+	if b.owner == p {
+		b.owner = nil
+	}
+	for id, sent := range b.replies {
+		if sent.session != "" {
+			delete(b.replies, id)
+			sent.reply <- reply{Error: &struct{ Message string }{"the frame is gone"}}
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *browser) close() {
+	b.mu.Lock()
+	alreadyClosed := b.closed
+	b.closed = true
+	b.mu.Unlock()
+
+	if !alreadyClosed {
+		b.sendRaw("", "Browser.close", nil)
+	}
+	select {
+	case <-b.exited:
+	case <-time.After(5 * time.Second):
+		if b.cmd.Process != nil {
+			_ = b.cmd.Process.Kill()
+		}
+		<-b.exited
+	}
+	_ = b.out.Close()
+	_ = b.in.Close()
+	_ = os.RemoveAll(b.profile)
+}
 
 // Open starts a browser in which https://<host>/ is served by hosts[host]. Any
 // other host answers 404.
@@ -99,74 +361,59 @@ func open(t *testing.T, hosts map[string]http.Handler, blockThirdPartyCookies bo
 		}
 		t.Skip(missing)
 	}
-	profile, err := os.MkdirTemp("", "pdw-browsertest-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(profile) })
+	pool := defaultPool
 	if blockThirdPartyCookies {
-		settings := filepath.Join(profile, "Default")
-		if err := os.Mkdir(settings, 0o700); err != nil {
+		pool = thirdPartyBlockedPool
+	}
+	var b *browser
+	var bc struct{ BrowserContextID string }
+	var err error
+	for range 2 {
+		b, err = pool.acquire(binary, blockThirdPartyCookies)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(settings, "Preferences"), []byte(`{"profile":{"cookie_controls_mode":1,"block_third_party_cookies":true}}`), 0o600); err != nil {
-			t.Fatal(err)
+		err = b.try("", "Target.createBrowserContext", nil, &bc)
+		if err == nil {
+			break
+		}
+		pool.release(b)
+		if !b.isClosed() {
+			t.Fatalf("Target.createBrowserContext: %v", err)
 		}
 	}
-	childIn, in, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || b == nil {
+		t.Fatalf("Target.createBrowserContext: %v", err)
+		return nil
 	}
-	out, childOut, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := []string{
-		"--headless", "--remote-debugging-pipe", "--user-data-dir=" + profile,
-		"--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-		// Whatever the handlers were not asked for fails instead of leaving the machine.
-		"--host-resolver-rules=MAP * ~NOTFOUND",
-		// The host may not let an unprivileged user start Chromium's sandbox,
-		// and only the test's own pages are ever loaded.
-		"--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-	}
-	if blockThirdPartyCookies {
-		args = append(args, "--disable-features=ThirdPartyStoragePartitioning")
-	}
-	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), binary, append(args, "about:blank")...)
-	// Headless Chromium takes its proxy from the environment whatever its flags say,
-	// and a proxy would resolve hostnames itself.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		return strings.HasSuffix(strings.ToLower(name), "_proxy")
-	})
-	cmd.ExtraFiles = []*os.File{childIn, childOut} // fds 3 and 4
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	_ = childIn.Close()
-	_ = childOut.Close()
 
-	p := &Page{t: t, out: in, hosts: hosts, downloads: t.TempDir(), replies: map[int]pending{}, asking: map[string]context.CancelFunc{}, saving: map[string]string{}, saved: map[string]string{}}
-	go p.read(out)
-	t.Cleanup(func() {
-		exited := make(chan struct{})
-		go func() { _ = cmd.Wait(); close(exited) }()
-		p.send("", "Browser.close", nil)
-		select {
-		case <-exited:
-		case <-time.After(5 * time.Second):
-			_ = cmd.Process.Kill()
-			<-exited
-		}
-		_ = in.Close()
-		_ = out.Close()
-	})
+	ctx, cancel := context.WithCancel(t.Context())
+	p := &Page{
+		t:         t,
+		browser:   b,
+		contextID: bc.BrowserContextID,
+		hosts:     hosts,
+		downloads: t.TempDir(),
+		ctx:       ctx,
+		cancel:    cancel,
+		asking:    map[string]context.CancelFunc{},
+		saving:    map[string]string{},
+		saved:     map[string]string{},
+	}
+	b.setOwner(p)
+	t.Cleanup(func() { p.close(pool) })
 
-	p.call("", "Fetch.enable", nil, nil)
-	p.call("", "Browser.setDownloadBehavior", map[string]any{"behavior": "allowAndName", "downloadPath": p.downloads, "eventsEnabled": true}, nil)
+	p.call("", "Browser.setDownloadBehavior", map[string]any{
+		"behavior":         "allowAndName",
+		"downloadPath":     p.downloads,
+		"browserContextId": p.contextID,
+		"eventsEnabled":    true,
+	}, nil)
 	var target struct{ TargetID string }
-	p.call("", "Target.createTarget", map[string]any{"url": "about:blank"}, &target)
+	p.call("", "Target.createTarget", map[string]any{
+		"url":              "about:blank",
+		"browserContextId": p.contextID,
+	}, &target)
 	var attached struct{ SessionID string }
 	p.call("", "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &attached)
 	p.session = attached.SessionID
@@ -175,6 +422,23 @@ func open(t *testing.T, hosts map[string]http.Handler, blockThirdPartyCookies bo
 	}
 	p.call(p.session, "Page.enable", nil, nil)
 	return p
+}
+
+func (p *Page) close(pool *browserPool) {
+	p.mu.Lock()
+	p.closed = true
+	for id, cancel := range p.asking {
+		cancel()
+		delete(p.asking, id)
+	}
+	p.mu.Unlock()
+	p.cancel()
+
+	_ = p.browser.try("", "Target.disposeBrowserContext", map[string]any{
+		"browserContextId": p.contextID,
+	}, nil)
+	p.browser.clearOwner(p)
+	pool.release(p.browser)
 }
 
 // watchFrames starts reporting a target's console and script worlds, and does
@@ -192,16 +456,18 @@ var watchFrames = []struct {
 }
 
 func findBrowser(full bool) string {
+	home, _ := os.UserHomeDir()
+	if !full {
+		if found, _ := filepath.Glob(filepath.Join(home, ".cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")); len(found) > 0 {
+			return slices.Max(found)
+		}
+	}
 	for _, name := range []string{"google-chrome", "chromium", "chromium-browser"} {
 		if found, err := exec.LookPath(name); err == nil {
 			return found
 		}
 	}
-	home, _ := os.UserHomeDir()
-	found, _ := filepath.Glob(filepath.Join(home, ".cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell"))
-	if full || len(found) == 0 {
-		found, _ = filepath.Glob(filepath.Join(home, ".cache/ms-playwright/chromium-*/*/chrome"))
-	}
+	found, _ := filepath.Glob(filepath.Join(home, ".cache/ms-playwright/chromium-*/*/chrome"))
 	if len(found) == 0 {
 		return ""
 	}
@@ -209,32 +475,66 @@ func findBrowser(full bool) string {
 }
 
 // send writes one command and returns where its reply will arrive.
-func (p *Page) send(session, method string, params map[string]any) <-chan reply {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.nextID++
-	message := map[string]any{"id": p.nextID, "method": method}
+func (b *browser) send(session, method string, params map[string]any) <-chan reply {
+	b.mu.Lock()
+	if b.closed {
+		errMsg := "browser is closed"
+		if b.readErr != nil {
+			errMsg = b.readErr.Error()
+		}
+		b.mu.Unlock()
+		ch := make(chan reply, 1)
+		ch <- reply{Error: &struct{ Message string }{errMsg}}
+		return ch
+	}
+	b.nextID++
+	id := b.nextID
+	ch := make(chan reply, 1)
+	b.replies[id] = pending{session, ch}
+	b.mu.Unlock()
+
+	if err := b.writeCommand(id, session, method, params); err != nil {
+		b.mu.Lock()
+		_, stillPending := b.replies[id]
+		delete(b.replies, id)
+		b.mu.Unlock()
+		if stillPending {
+			ch <- reply{Error: &struct{ Message string }{err.Error()}}
+		}
+	}
+	return ch
+}
+
+// sendRaw writes a best-effort command even while shutting down.
+func (b *browser) sendRaw(session, method string, params map[string]any) {
+	b.mu.Lock()
+	b.nextID++
+	id := b.nextID
+	b.mu.Unlock()
+	_ = b.writeCommand(id, session, method, params)
+}
+
+func (b *browser) writeCommand(id int, session, method string, params map[string]any) error {
+	message := map[string]any{"id": id, "method": method}
 	if params != nil {
 		message["params"] = params
 	}
 	if session != "" {
 		message["sessionId"] = session
 	}
-	ch := make(chan reply, 1)
-	p.replies[p.nextID] = pending{session, ch}
 	raw, err := json.Marshal(message)
-	if err == nil {
-		_, err = p.out.Write(append(raw, 0))
-	}
 	if err != nil {
-		ch <- reply{Error: &struct{ Message string }{err.Error()}}
+		return err
 	}
-	return ch
+	b.writeMu.Lock()
+	_, err = b.out.Write(append(raw, 0))
+	b.writeMu.Unlock()
+	return err
 }
 
-func (p *Page) try(session, method string, params map[string]any, into any) error {
+func (b *browser) try(session, method string, params map[string]any, into any) error {
 	select {
-	case r := <-p.send(session, method, params):
+	case r := <-b.send(session, method, params):
 		if r.Error != nil {
 			return errors.New(r.Error.Message)
 		}
@@ -243,10 +543,18 @@ func (p *Page) try(session, method string, params map[string]any, into any) erro
 		}
 		return json.Unmarshal(r.Result, into)
 	case <-time.After(waitLimit):
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return fmt.Errorf("no answer from the browser (%v)", p.readErr)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return fmt.Errorf("no answer from the browser (%v)", b.readErr)
 	}
+}
+
+func (p *Page) send(session, method string, params map[string]any) <-chan reply {
+	return p.browser.send(session, method, params)
+}
+
+func (p *Page) try(session, method string, params map[string]any, into any) error {
+	return p.browser.try(session, method, params, into)
 }
 
 func (p *Page) call(session, method string, params map[string]any, into any) {
@@ -286,39 +594,100 @@ type event struct {
 	}
 }
 
-func (p *Page) read(from io.Reader) {
+func (b *browser) read(from io.Reader) {
 	reader := bufio.NewReader(from)
 	for {
 		raw, err := reader.ReadBytes(0)
 		if err != nil {
-			p.mu.Lock()
-			p.readErr = err
-			p.mu.Unlock()
+			b.mu.Lock()
+			b.readErr = err
+			b.closed = true
+			for id, sent := range b.replies {
+				delete(b.replies, id)
+				sent.reply <- reply{Error: &struct{ Message string }{err.Error()}}
+			}
+			b.mu.Unlock()
 			return
 		}
 		var ev event
 		if json.Unmarshal(raw[:len(raw)-1], &ev) != nil {
 			continue
 		}
-		if ev.Method == "Target.attachedToTarget" && ev.SessionID != "" {
-			for _, step := range watchFrames {
-				p.send(ev.Params.SessionID, step.method, step.params)
+		switch ev.Method {
+		case "":
+			b.mu.Lock()
+			if sent, ok := b.replies[ev.ID]; ok {
+				delete(b.replies, ev.ID)
+				sent.reply <- reply{Result: ev.Result, Error: ev.Error}
 			}
-			continue
+			b.mu.Unlock()
+		case "Target.attachedToTarget":
+			if ev.SessionID == "" {
+				continue
+			}
+			for _, step := range watchFrames {
+				b.send(ev.Params.SessionID, step.method, step.params)
+			}
+		case "Target.detachedFromTarget":
+			detached := ev.Params.SessionID
+			b.mu.Lock()
+			owner := b.owner
+			// A frame that is gone never answers what it was asked.
+			for id, sent := range b.replies {
+				if sent.session == detached {
+					delete(b.replies, id)
+					sent.reply <- reply{Error: &struct{ Message string }{"the frame is gone"}}
+				}
+			}
+			b.mu.Unlock()
+			if owner != nil {
+				owner.dropSession(detached)
+			}
+		case "Fetch.requestPaused":
+			b.mu.Lock()
+			owner := b.owner
+			b.mu.Unlock()
+			if owner == nil {
+				go b.send(ev.SessionID, "Fetch.failRequest", map[string]any{
+					"requestId":   ev.Params.RequestID,
+					"errorReason": "Aborted",
+				})
+				continue
+			}
+			owner.handleFetch(ev)
+		default:
+			b.mu.Lock()
+			owner := b.owner
+			b.mu.Unlock()
+			if owner != nil {
+				owner.note(ev)
+			}
 		}
-		if ev.Method == "Fetch.requestPaused" {
-			ctx, cancel := context.WithCancel(p.t.Context())
-			p.mu.Lock()
-			p.asking[ev.Params.NetworkID] = cancel
-			p.mu.Unlock()
-			go func() {
-				defer cancel()
-				p.answer(ctx, ev)
-			}()
-			continue
-		}
-		p.note(ev)
 	}
+}
+
+func (p *Page) handleFetch(ev event) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		go p.browser.send(ev.SessionID, "Fetch.failRequest", map[string]any{
+			"requestId":   ev.Params.RequestID,
+			"errorReason": "Aborted",
+		})
+		return
+	}
+	ctx, cancel := context.WithCancel(p.ctx)
+	p.asking[ev.Params.NetworkID] = cancel
+	p.mu.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			p.mu.Lock()
+			delete(p.asking, ev.Params.NetworkID)
+			p.mu.Unlock()
+		}()
+		p.answer(ctx, ev)
+	}()
 }
 
 // answer serves one request of the browser's from the handler of its host. ctx
@@ -354,16 +723,17 @@ func (p *Page) answer(ctx context.Context, ev event) {
 	})
 }
 
+func (p *Page) dropSession(session string) {
+	p.mu.Lock()
+	p.contexts = slices.DeleteFunc(p.contexts, func(c jsContext) bool { return c.session == session })
+	p.mu.Unlock()
+}
+
 func (p *Page) note(ev event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	drop := func(gone func(jsContext) bool) { p.contexts = slices.DeleteFunc(p.contexts, gone) }
 	switch ev.Method {
-	case "":
-		if sent, ok := p.replies[ev.ID]; ok {
-			delete(p.replies, ev.ID)
-			sent.reply <- reply{Result: ev.Result, Error: ev.Error}
-		}
 	case "Runtime.executionContextCreated":
 		if ev.Params.Context.AuxData.IsDefault {
 			p.contexts = append(p.contexts, jsContext{ev.SessionID, ev.Params.Context.UniqueID})
@@ -372,15 +742,6 @@ func (p *Page) note(ev event) {
 		drop(func(c jsContext) bool { return c.id == ev.Params.ExecutionContextUniqueID })
 	case "Runtime.executionContextsCleared":
 		drop(func(c jsContext) bool { return c.session == ev.SessionID })
-	case "Target.detachedFromTarget":
-		drop(func(c jsContext) bool { return c.session == ev.Params.SessionID })
-		// A frame that is gone never answers what it was asked.
-		for id, sent := range p.replies {
-			if sent.session == ev.Params.SessionID {
-				delete(p.replies, id)
-				sent.reply <- reply{Error: &struct{ Message string }{"the frame is gone"}}
-			}
-		}
 	case "Network.loadingFailed":
 		if cancel, ok := p.asking[ev.Params.RequestID]; ok {
 			cancel()
@@ -506,11 +867,15 @@ func (p *Page) Click(x, y float64) {
 func (p *Page) wait(what string, done func() bool) {
 	p.t.Helper()
 	deadline := time.Now().Add(waitLimit)
+	delay := 5 * time.Millisecond
 	for !done() {
 		if time.Now().After(deadline) {
 			p.t.Fatalf("timed out waiting for %s; page text %q; browser problems %q", what, p.Eval("document.body ? document.body.innerText.slice(0, 600) : ''"), p.Problems())
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(delay)
+		if delay < 20*time.Millisecond {
+			delay = min(delay*2, 20*time.Millisecond)
+		}
 	}
 }
 

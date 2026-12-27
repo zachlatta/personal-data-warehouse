@@ -121,6 +121,7 @@ func invokeGetObjectWithDrive(t *testing.T, store objectstore.ObjectStore, drive
 }
 
 func TestGetObjectToolReturnsSignedDownloadURL(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
 			Backend: "google_drive", StorageFileID: "fid", ContentType: "audio/mp4",
@@ -160,6 +161,7 @@ func TestGetObjectToolReturnsSignedDownloadURL(t *testing.T) {
 // reading a 403 concludes the link is broken, so every download_url travels
 // with the hint that names the client, and the hint says the link is valid.
 func TestGetObjectToolAttachesUserAgentHintToDownloadURL(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta:    objectstore.ObjectMetadata{Backend: "google_drive", StorageFileID: "fid", ContentType: "application/pdf"},
 		content: []byte("%PDF"),
@@ -183,6 +185,7 @@ func TestGetObjectToolAttachesUserAgentHintToDownloadURL(t *testing.T) {
 }
 
 func TestGetObjectToolReportsGoogleNativeDocAsDocx(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
 			Backend: "google_drive", StorageFileID: "doc", ContentType: "application/vnd.google-apps.document",
@@ -199,6 +202,7 @@ func TestGetObjectToolReportsGoogleNativeDocAsDocx(t *testing.T) {
 }
 
 func TestGetObjectToolRoutesDriveSourceByAccount(t *testing.T) {
+	t.Parallel()
 	primary := &fakeObjectStore{meta: objectstore.ObjectMetadata{Backend: "google_drive"}}
 	driveStore := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
@@ -236,6 +240,7 @@ func TestGetObjectToolRoutesDriveSourceByAccount(t *testing.T) {
 }
 
 func TestGetObjectToolDriveSourceDoesNotLeakStoreToNextInvocation(t *testing.T) {
+	t.Parallel()
 	primary := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
 			Backend: "google_drive", StorageFileID: "fid", ContentType: "text/plain",
@@ -293,6 +298,7 @@ func TestGetObjectToolDriveSourceDoesNotLeakStoreToNextInvocation(t *testing.T) 
 }
 
 func TestGetObjectToolUnknownDriveAccount(t *testing.T) {
+	t.Parallel()
 	primary := &fakeObjectStore{meta: objectstore.ObjectMetadata{Backend: "google_drive"}}
 	out := invokeGetObjectWithDrive(t, primary, map[string]objectstore.ObjectStore{}, getObjectInput{
 		StorageFileID: "DRIVEID", StorageBackend: "google_drive_source", Account: "nobody@nowhere.com",
@@ -303,6 +309,7 @@ func TestGetObjectToolUnknownDriveAccount(t *testing.T) {
 }
 
 func TestGetObjectToolReportsBackendFromMetadata(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
 			Backend: "slack", StorageFileID: "F0123ABCDEF", ContentType: "image/png",
@@ -319,6 +326,7 @@ func TestGetObjectToolReportsBackendFromMetadata(t *testing.T) {
 }
 
 func TestGetObjectToolMissingObject(t *testing.T) {
+	t.Parallel()
 	out := invokeGetObject(t, &fakeObjectStore{notFound: true}, getObjectInput{StorageFileID: "gone"})
 	if out.Exists {
 		t.Fatalf("expected exists=false: %+v", out)
@@ -329,6 +337,7 @@ func TestGetObjectToolMissingObject(t *testing.T) {
 }
 
 func TestGetObjectToolRequiresFileID(t *testing.T) {
+	t.Parallel()
 	out := invokeGetObject(t, &fakeObjectStore{}, getObjectInput{})
 	if out.Error == "" {
 		t.Fatalf("expected error for missing storage_file_id")
@@ -336,6 +345,7 @@ func TestGetObjectToolRequiresFileID(t *testing.T) {
 }
 
 func TestGetObjectAnswersAMutationRequestIDWithItsStatusQuery(t *testing.T) {
+	t.Parallel()
 	tl := getObjectTool(nil, nil, objectsTestSigner(), objectsTestBaseURL, time.Hour, func() time.Time { return objectsTestNow })
 	_, _, err := tl.Invoke(context.Background(), json.RawMessage(`{"storage_file_id":"req_example"}`))
 	if err == nil || !strings.Contains(err.Error(), "WHERE id = 'req_example'") {
@@ -344,6 +354,7 @@ func TestGetObjectAnswersAMutationRequestIDWithItsStatusQuery(t *testing.T) {
 }
 
 func TestGetObjectToolBlocksExternalSlackFileAndDoesNotMintDownloadURL(t *testing.T) {
+	t.Parallel()
 	const fileID = "F0123ABCDEF"
 	fake := &slackAPIFake{
 		fileID:     fileID,
@@ -409,6 +420,7 @@ func makeTestPNG(t *testing.T, w, h int) []byte {
 }
 
 func TestGetObjectToolInlineReturnsMCPImageContentForPNG(t *testing.T) {
+	t.Parallel()
 	pngBytes := makeTestPNG(t, 64, 48)
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
@@ -435,6 +447,7 @@ func TestGetObjectToolInlineReturnsMCPImageContentForPNG(t *testing.T) {
 }
 
 func TestGetObjectToolInlineDownscalesLargePNGToJPEG(t *testing.T) {
+	t.Parallel()
 	pngBytes := makeTestPNG(t, 2400, 1200)
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
@@ -468,6 +481,7 @@ func TestGetObjectToolInlineDownscalesLargePNGToJPEG(t *testing.T) {
 }
 
 func TestGetObjectToolInlineIgnoredOverHTTPCLI(t *testing.T) {
+	t.Parallel()
 	pngBytes := makeTestPNG(t, 32, 32)
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
@@ -486,6 +500,7 @@ func TestGetObjectToolInlineIgnoredOverHTTPCLI(t *testing.T) {
 }
 
 func TestGetObjectToolInlineHEICReturnsPreviewHintNotImageContent(t *testing.T) {
+	t.Parallel()
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{
 			Backend: "google_drive", StorageFileID: "fid-heic", ContentType: "image/heic",
@@ -531,6 +546,7 @@ func makePNGHeaderOnly(w, h uint32) []byte {
 }
 
 func TestGetObjectToolInlineRefusesImageAbovePixelBudget(t *testing.T) {
+	t.Parallel()
 	bombPNG := makePNGHeaderOnly(10_000, 6_000) // 60 MP > 50 MP cap, only 33 bytes
 	store := &fakeObjectStore{
 		meta: objectstore.ObjectMetadata{

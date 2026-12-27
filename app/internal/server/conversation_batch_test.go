@@ -19,6 +19,7 @@ func conversationTestBatch(s string) []byte {
 }
 
 func TestSignedConversationBatchIsScrubbedBeforeStorage(t *testing.T) {
+	t.Parallel()
 	svc, stores := ingestTestService()
 	body := conversationTestBatch(`{"line":{"text":"4111-1111-1111-1111 CVV: 987"}}`)
 	target := signedIngestTarget("/ingest/agent-sessions/batch", body, url.Values{"exported_at": {"2026-06-19T12:34:56+00:00"}})

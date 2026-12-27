@@ -48,6 +48,7 @@ func newPolicyAdminMutationService() (*mutations.Service, chan struct{}) {
 // NewMux and NewMuxWithNotifications return no cleanup function, so they must
 // not start a loop that nothing could stop: they build a request-only mux.
 func TestRequestOnlyMuxStartsNoPolicyOutcomeLoop(t *testing.T) {
+	t.Parallel()
 	mutationSvc, claims := newPolicyAdminMutationService()
 	if NewMuxWithNotifications(config.Config{SecretToken: muxAPITestSecret}, newPolicyLoopAuth(), fakeRunner{}, nil, mutationSvc) == nil {
 		t.Fatal("no handler")
@@ -61,6 +62,7 @@ func TestRequestOnlyMuxStartsNoPolicyOutcomeLoop(t *testing.T) {
 
 // With an app lifecycle context the loop runs, and cancelling it stops it.
 func TestBackgroundMuxRunsThePolicyOutcomeLoopUntilCancelled(t *testing.T) {
+	t.Parallel()
 	mutationSvc, claims := newPolicyAdminMutationService()
 	ctx, cancel := context.WithCancel(context.Background())
 	_, cleanup := NewMuxWithBackground(ctx, config.Config{SecretToken: muxAPITestSecret}, newPolicyLoopAuth(), fakeRunner{}, nil, mutationSvc)

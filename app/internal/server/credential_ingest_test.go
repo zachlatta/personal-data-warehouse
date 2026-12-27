@@ -43,6 +43,7 @@ func postCredential(t *testing.T, svc *credentialIngestService, target string, b
 }
 
 func TestCredentialIngestStoresSignedCredential(t *testing.T) {
+	t.Parallel()
 	store := &fakeClaudeDesktopCredentialStore{}
 	svc := credentialTestService(store)
 	body, err := json.Marshal(claudeDesktopCredential{
@@ -76,6 +77,7 @@ func TestCredentialIngestStoresSignedCredential(t *testing.T) {
 }
 
 func TestCredentialIngestRejectsBodyShaMismatch(t *testing.T) {
+	t.Parallel()
 	store := &fakeClaudeDesktopCredentialStore{}
 	svc := credentialTestService(store)
 	signedBody := []byte(`{"account":"account@example.com","session_key":"sk-ant-sid02-secret","org_id":"org-1"}`)

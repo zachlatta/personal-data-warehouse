@@ -40,6 +40,7 @@ var mcpSnapshotTools = []string{
 }
 
 func TestMCPToolInputSchemasMatchGolden(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]query.RawResult{}}
 	mutationSvc := mutations.NewService(fakeMutationStore{request: mutations.Request{ID: "snapshot"}}, mutations.Config{BaseURL: "https://snapshot.example.test"})
 	srv := NewMCPServerWithMutations(runner, query.Options{MaxRows: 5, MaxFieldChars: 100}, mutationSvc)
@@ -126,6 +127,7 @@ func TestMCPToolInputSchemasMatchGolden(t *testing.T) {
 }
 
 func TestMCPDoesNotListCLIOnlyTools(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]query.RawResult{}}
 	srv := NewMCPServer(runner, query.Options{MaxRows: 5, MaxFieldChars: 100})
 

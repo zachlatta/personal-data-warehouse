@@ -18,6 +18,7 @@ import (
 // mutation routes are not mounted without a database; the scope check that
 // refuses them is the same one (auth.TestIssuerScopeReachesOnlyTheChildrenAPI).
 func TestTheIssuerReachesOnlyItsChildrenOnTheRealMux(t *testing.T) {
+	t.Parallel()
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
 	mux := NewMux(config.Config{SecretToken: muxAPITestSecret}, authSvc, &feedRunner{})
 	call := func(method, path, key, body string) *httptest.ResponseRecorder {

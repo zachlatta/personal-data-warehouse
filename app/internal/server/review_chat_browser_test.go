@@ -495,95 +495,101 @@ func TestEditApproveAndRejectWorkInAChatsCardInABrowser(t *testing.T) {
 // link that has not ended.
 func TestEditsOutliveTheirReviewLinkInABrowser(t *testing.T) {
 	t.Parallel()
-	requests := []mutations.Request{}
 	for _, kind := range cardKinds {
-		for _, scenario := range []string{"renewed", "ended", "late"} {
-			requests = append(requests, messageRequest(scenario+"-"+kind, kind))
-		}
-	}
-	c := openChat(t, append(requests, messageRequest("idle", "slack"), messageRequest("reloading", "slack"))...)
-
-	for _, kind := range cardKinds {
-		// The renewal comes while an edit is open.
-		id := "renewed-" + kind
-		c.showOneMinuteLink(id)
-		c.write("Typed before the renewal")
-		c.inFrame("a mark", "(self.sameDocument = true)")
-		c.renew()
-		c.inFrame("the renewed link", "linkEnds() > Date.now() / 1000 + 300")
-		c.stillThere("Typed before the renewal")
-		c.press(saveLabel(kind))
-		c.saves(id, "Typed before the renewal")
-
-		// The link ends under an open edit; saving renews it first.
-		id = "ended-" + kind
-		c.show(id)
-		c.write("Typed past the end")
-		c.inFrame("a mark", "(self.sameDocument = true)")
-		c.ahead.Store(int64(11 * time.Minute))
-		c.press(saveLabel(kind))
-		c.saves(id, "Typed past the end")
-		c.ahead.Store(0)
-
-		// The link ends and PDW cannot be asked for another: nothing is saved,
-		// the text stays, the page says what to do, and doing it works.
-		id = "late-" + kind
-		c.shortLinkWait.Store(true)
-		c.show(id)
-		c.shortLinkWait.Store(false)
-		c.write("Typed while offline")
-		c.inFrame("a mark", "(self.sameDocument = true)")
-		c.offline.Store(true)
-		c.ahead.Store(int64(11 * time.Minute))
-		c.press(saveLabel(kind))
-		c.inFrame("what to do", "says('What you typed is still here') && says('try again')")
-		c.stillThere("Typed while offline")
-		if got := savedText(c.store.get(id)); got != "First draft" {
-			t.Fatalf("an ended link saved %q", got)
-		}
-		c.offline.Store(false)
-		c.inFrame("another link", "linkEnds() > Date.now() / 1000 + 900")
-		c.press(saveLabel(kind))
-		c.saves(id, "Typed while offline")
-		c.ahead.Store(0)
-	}
-
-	// With nothing typed, the renewal shows the request as it is now.
-	c.showOneMinuteLink("idle")
-	if _, err := c.store.edit("idle", "mut-1", func(p map[string]any) { p["text"] = "Changed elsewhere" }); err != nil {
-		t.Fatal(err)
-	}
-	c.renew()
-	c.inFrame("the latest text", "typed() === 'Changed elsewhere'")
-
-	// Typing that starts while that reload is still on its way wins over it. The
-	// page types by itself: a full Chromium runs nothing for a test meanwhile.
-	c.showOneMinuteLink("reloading")
-	c.inFrame("a mark", "(self.sameDocument = true)")
-	c.inFrame("typing to come", "(addEventListener('beforeunload', () => setTimeout(() => write('Typed during the reload'), 500), { once: true }), true)")
-	loads := make(chan string, 8)
-	hears := func(want string) {
-		t.Helper()
-		select {
-		case got := <-loads:
-			if got != want {
-				t.Fatalf("the reload %s, want %s", got, want)
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			requests := []mutations.Request{}
+			for _, scenario := range []string{"renewed", "ended", "late"} {
+				requests = append(requests, messageRequest(scenario+"-"+kind, kind))
 			}
-		case <-time.After(20 * time.Second):
-			t.Fatalf("the reload was never %s", want)
+			c := openChat(t, requests...)
+
+			// The renewal comes while an edit is open.
+			id := "renewed-" + kind
+			c.showOneMinuteLink(id)
+			c.write("Typed before the renewal")
+			c.inFrame("a mark", "(self.sameDocument = true)")
+			c.renew()
+			c.inFrame("the renewed link", "linkEnds() > Date.now() / 1000 + 300")
+			c.stillThere("Typed before the renewal")
+			c.press(saveLabel(kind))
+			c.saves(id, "Typed before the renewal")
+
+			// The link ends under an open edit; saving renews it first.
+			id = "ended-" + kind
+			c.show(id)
+			c.write("Typed past the end")
+			c.inFrame("a mark", "(self.sameDocument = true)")
+			c.ahead.Store(int64(11 * time.Minute))
+			c.press(saveLabel(kind))
+			c.saves(id, "Typed past the end")
+			c.ahead.Store(0)
+
+			// The link ends and PDW cannot be asked for another: nothing is saved,
+			// the text stays, the page says what to do, and doing it works.
+			id = "late-" + kind
+			c.shortLinkWait.Store(true)
+			c.show(id)
+			c.shortLinkWait.Store(false)
+			c.write("Typed while offline")
+			c.inFrame("a mark", "(self.sameDocument = true)")
+			c.offline.Store(true)
+			c.ahead.Store(int64(11 * time.Minute))
+			c.press(saveLabel(kind))
+			c.inFrame("what to do", "says('What you typed is still here') && says('try again')")
+			c.stillThere("Typed while offline")
+			if got := savedText(c.store.get(id)); got != "First draft" {
+				t.Fatalf("an ended link saved %q", got)
+			}
+			c.offline.Store(false)
+			c.inFrame("another link", "linkEnds() > Date.now() / 1000 + 900")
+			c.press(saveLabel(kind))
+			c.saves(id, "Typed while offline")
+			c.ahead.Store(0)
+		})
+	}
+
+	t.Run("idle_and_reloading", func(t *testing.T) {
+		t.Parallel()
+		c := openChat(t, messageRequest("idle", "slack"), messageRequest("reloading", "slack"))
+
+		// With nothing typed, the renewal shows the request as it is now.
+		c.showOneMinuteLink("idle")
+		if _, err := c.store.edit("idle", "mut-1", func(p map[string]any) { p["text"] = "Changed elsewhere" }); err != nil {
+			t.Fatal(err)
 		}
-	}
-	c.slow.Store(&loads)
-	c.renew()
-	hears("started")
-	hears("called off")
-	c.slow.Store(nil)
-	c.press(saveLabel("slack"))
-	c.saves("reloading", "Typed during the reload")
-	c.inFrame("the same page", "self.sameDocument === true && says('Saved changes.')")
-	if got := c.store.decided(); len(got) != 0 {
-		t.Fatalf("decisions = %v", got)
-	}
+		c.renew()
+		c.inFrame("the latest text", "typed() === 'Changed elsewhere'")
+
+		// Typing that starts while that reload is still on its way wins over it. The
+		// page types by itself: a full Chromium runs nothing for a test meanwhile.
+		c.showOneMinuteLink("reloading")
+		c.inFrame("a mark", "(self.sameDocument = true)")
+		c.inFrame("typing to come", "(addEventListener('beforeunload', () => setTimeout(() => write('Typed during the reload'), 500), { once: true }), true)")
+		loads := make(chan string, 8)
+		hears := func(want string) {
+			t.Helper()
+			select {
+			case got := <-loads:
+				if got != want {
+					t.Fatalf("the reload %s, want %s", got, want)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatalf("the reload was never %s", want)
+			}
+		}
+		c.slow.Store(&loads)
+		c.renew()
+		hears("started")
+		hears("called off")
+		c.slow.Store(nil)
+		c.press(saveLabel("slack"))
+		c.saves("reloading", "Typed during the reload")
+		c.inFrame("the same page", "self.sameDocument === true && says('Saved changes.')")
+		if got := c.store.decided(); len(got) != 0 {
+			t.Fatalf("decisions = %v", got)
+		}
+	})
 }
 
 // A request changed or decided elsewhere while an edit is open: the edit is not
@@ -708,6 +714,7 @@ func TestSavingOneEmailVersionKeepsWhatIsTypedInAnotherInABrowser(t *testing.T) 
 // shows the card. No framing rule can name that, so any framing rule at all
 // breaks every card: see the comment above inlineReview.page.
 func TestTheInlineReviewPageMayBeFramed(t *testing.T) {
+	t.Parallel()
 	store := &appsMutationStore{requests: map[string]mutations.Request{"req-1": messageRequest("req-1", "slack")}}
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), time.Now)
 	mutationSvc := mutations.NewService(store, mutations.Config{BaseURL: cardPDWOrigin})

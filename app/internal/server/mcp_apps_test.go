@@ -53,6 +53,7 @@ func (t *fakeAppTool) RegisterMCP(server *mcp.Server, hooks tool.Hooks) {
 // view only for a tool in tools/list, and forwards a view's calls by name);
 // everything else stays behind connections/connection_call.
 func TestMCPListsConnectedToolsWithAViewUnderTheirOwnName(t *testing.T) {
+	t.Parallel()
 	object := map[string]any{"type": "object"}
 	view := "ui://connections/air/board/view"
 	shown := &fakeAppTool{fakeProxiedTool{name: "air__show_board", description: "[air] Show.", schema: object}, mcpapps.ToolUI{ResourceURI: view}}
@@ -241,6 +242,7 @@ func toolResultText(t *testing.T, raw json.RawMessage) (string, bool) {
 // Nothing an agent's token reaches over MCP or the review API decides on a
 // request.
 func TestMutationReviewAppEndToEndKeepsDecisionsWithTheReviewer(t *testing.T) {
+	t.Parallel()
 	store := &appsMutationStore{requests: map[string]mutations.Request{}}
 	srv := newMCPAppsTestServer(t, store)
 	agent := oauthAccessToken(t, srv)
@@ -374,6 +376,7 @@ var (
 // requests and legacy session routes are refused, and approving updates the
 // request status visible to the view.
 func TestInlineApprovalUsesPresignedSignatureEndToEnd(t *testing.T) {
+	t.Parallel()
 	store := &appsMutationStore{requests: map[string]mutations.Request{}}
 	srv := newMCPAppsTestServer(t, store)
 	agentOAuth := oauthAccessToken(t, srv)
@@ -463,6 +466,7 @@ func TestInlineApprovalUsesPresignedSignatureEndToEnd(t *testing.T) {
 }
 
 func TestInlineReviewPrintDocumentSignedURLEndToEnd(t *testing.T) {
+	t.Parallel()
 	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
 	encoded := base64.StdEncoding.EncodeToString(pdfBytes)
 	sum := sha256.Sum256(pdfBytes)

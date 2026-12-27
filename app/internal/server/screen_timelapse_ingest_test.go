@@ -101,6 +101,7 @@ func screenParams(device, filename, capturedAt string) url.Values {
 }
 
 func TestScreenTimelapseIngestStoresAScreenshotAndWritesItsRow(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	body := []byte("heic-bytes")
@@ -136,6 +137,7 @@ func TestScreenTimelapseIngestStoresAScreenshotAndWritesItsRow(t *testing.T) {
 }
 
 func TestScreenTimelapseIngestStoresATreeAsItsOwnRow(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	rec := postScreenTimelapse(t, svc, []byte(`[{"caption":"x"}]`), screenParams("joltik", "phone-ax-2026-10-18_22-39-13.json", "2026-10-19T02:39:13Z"))
@@ -164,6 +166,7 @@ func gzippedTree(text string) []byte {
 }
 
 func TestScreenTimelapseIngestStoresAGzippedTreeAsText(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	gz := gzippedTree("{\"frontmost_app\":{\"name\":\"Mail\"},\"odd\":\"a\x00b\xffc\"}")
@@ -202,6 +205,7 @@ func withheldAnswer(t *testing.T, svc *screenTimelapseIngestService, store *capt
 }
 
 func TestScreenTimelapseIngestStoresNothingOfAScreenshotThatShowsASecret(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ device, filename, at string }{
 		{"phone", "phone-screenshot-2026-10-23_21-09-00-0400.webp", "2026-10-24T01:09:00Z"},
 		{"laptop", "periodic-screenshot-2026-10-22_14-00-54-display-2.heic", "2026-10-22T18:00:54Z"},
@@ -216,6 +220,7 @@ func TestScreenTimelapseIngestStoresNothingOfAScreenshotThatShowsASecret(t *test
 }
 
 func TestScreenTimelapseIngestStoresNothingOfATreeThatShowsASecret(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	params := screenParams("tablet", "phone-ax-2026-10-18_22-39-13.json", "2026-10-19T02:39:13Z")
@@ -237,6 +242,7 @@ func TestScreenTimelapseIngestStoresNothingOfATreeThatShowsASecret(t *testing.T)
 // stored and unlink the local file under --delete-after-upload. The server
 // must answer non-retryable 422, store nothing, and leak no secret text.
 func TestScreenTimelapseIngestProtectsOldClientsWith422OnRefusedScreen(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		headers map[string]string
@@ -315,6 +321,7 @@ func TestScreenTimelapseIngestProtectsOldClientsWith422OnRefusedScreen(t *testin
 }
 
 func TestScreenTimelapseIngestWithNewClientGets200Withheld(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	svc.guard = &fakeScreenGuard{kinds: []screenguard.Kind{screenguard.Password}}
@@ -350,6 +357,7 @@ func TestScreenTimelapseIngestWithNewClientGets200Withheld(t *testing.T) {
 // An unchecked file is neither stored nor answered as withheld: the client
 // keeps it and sends it again.
 func TestScreenTimelapseIngestRefusesAScreenshotItCannotCheck(t *testing.T) {
+	t.Parallel()
 	for name, guard := range map[string]screenImageGuard{
 		"the check failed":     &fakeScreenGuard{err: errors.New("exec failed")},
 		"no guard is wired in": nil,
@@ -365,6 +373,7 @@ func TestScreenTimelapseIngestRefusesAScreenshotItCannotCheck(t *testing.T) {
 }
 
 func TestScreenTimelapseIngestAnswersFast503WithRetryAfterWhenGuardIsBusy(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	svc.guard = &fakeScreenGuard{err: screenguard.ErrBusy}
@@ -388,6 +397,7 @@ func TestScreenTimelapseIngestAnswersFast503WithRetryAfterWhenGuardIsBusy(t *tes
 }
 
 func TestScreenTimelapseIngestStoresAPixelFrameAndTree(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	at := time.Date(2026, 10, 24, 1, 9, 0, 0, time.UTC)
@@ -411,6 +421,7 @@ func TestScreenTimelapseIngestStoresAPixelFrameAndTree(t *testing.T) {
 }
 
 func TestScreenTimelapseIngestAnswersAResendFromTheRowWithoutTouchingStorage(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	body := []byte("heic-bytes")
@@ -436,6 +447,7 @@ func TestScreenTimelapseIngestAnswersAResendFromTheRowWithoutTouchingStorage(t *
 }
 
 func TestScreenTimelapseIngestReplacesAMomentWhoseBytesChanged(t *testing.T) {
+	t.Parallel()
 	rows := &fakeScreenTimelapseRows{}
 	svc, store := screenTimelapseTestService(rows)
 	params := screenParams("crobat", "periodic-screenshot-2026-10-22_14-00-54-display-1.heic", "2026-10-22T18:00:54Z")
@@ -450,6 +462,7 @@ func TestScreenTimelapseIngestReplacesAMomentWhoseBytesChanged(t *testing.T) {
 }
 
 func TestScreenTimelapseIngestRefusesWhatItCannotPlace(t *testing.T) {
+	t.Parallel()
 	cases := map[string]url.Values{
 		"unrecognised filename": screenParams("crobat", "Screenshot 2026-10-22 at 14.00.54.png", "2026-10-22T18:00:54Z"),
 		"missing device":        screenParams("", "phone-screenshot-2026-10-18_22-39-13.png", "2026-10-19T02:39:13Z"),
@@ -475,6 +488,7 @@ func TestScreenTimelapseIngestRefusesWhatItCannotPlace(t *testing.T) {
 }
 
 func TestScreenTimelapseIngestRejectsAnUnsignedPost(t *testing.T) {
+	t.Parallel()
 	svc, store := screenTimelapseTestService(&fakeScreenTimelapseRows{})
 	rec := httptest.NewRecorder()
 	target := screenTimelapseFileEndpoint + "?" + screenParams("crobat", "phone-screenshot-2026-10-18_22-39-13.png", "2026-10-19T02:39:13Z").Encode()
@@ -485,6 +499,7 @@ func TestScreenTimelapseIngestRejectsAnUnsignedPost(t *testing.T) {
 }
 
 func TestScreenTimelapseIngestFailsWhenTheRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	// The client keeps the file unacknowledged and sends it again next run.
 	svc, _ := screenTimelapseTestService(&fakeScreenTimelapseRows{upsertErr: errors.New("relation does not exist")})
 	rec := postScreenTimelapse(t, svc, []byte("x"), screenParams("crobat", "periodic-screenshot-2026-10-22_14-00-54-display-1.heic", "2026-10-22T18:00:54Z"))

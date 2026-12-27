@@ -10,6 +10,7 @@ import (
 )
 
 func TestTimelineNotificationSourcePresentationAndLinks(t *testing.T) {
+	t.Parallel()
 	row := map[string]any{"source": "slack", "source_table": "slack_messages", "adapter": "slack_message", "event_id": "a/b", "actor": "<b>Sender</b>", "title": "Sender in #channel", "snippet": "Hello &amp; welcome\n<https://example.test|Read this>", "source_pk": map[string]any{"team_id": "T123", "conversation_id": "C123", "message_ts": "100.123"}, "metadata": map[string]any{"thread_ts": "99.100"}}
 	a := renderTimelineNotification(row, "https://pdw.example", timelineLinkEnv{slackDomains: map[string]string{"T123": "example"}})
 	if a.Title != "Sender" || !strings.Contains(a.Subtitle, "Slack") || a.Body != "Hello & welcome Read this" {
@@ -31,6 +32,7 @@ func TestTimelineNotificationSourcePresentationAndLinks(t *testing.T) {
 // The notification sweep hands rows over with jsonb already decoded into
 // maps, and the adapter emits "group" as a JSON boolean.
 func TestAndroidMessagesNotificationLinkFromDecodedMetadata(t *testing.T) {
+	t.Parallel()
 	row := func(meta map[string]any) map[string]any {
 		return map[string]any{"source": "android_messages", "source_table": "android_messages", "adapter": "android_message", "event_id": "me|pichu|content://mms/1",
 			"source_pk": map[string]any{"account": "me", "device": "pichu", "message_key": "content://mms/1"}, "metadata": meta}
@@ -50,6 +52,7 @@ func TestAndroidMessagesNotificationLinkFromDecodedMetadata(t *testing.T) {
 }
 
 func TestUnknownSourceHasHonestFallback(t *testing.T) {
+	t.Parallel()
 	a := renderTimelineNotification(map[string]any{"source": "unknown", "adapter": "new", "event_id": "1", "title": "Event"}, "https://pdw.example", timelineLinkEnv{})
 	if a.Open != nil || a.Route != "/timeline/new/1" || a.Title != "Event" {
 		t.Fatalf("invented link: %+v", a)
@@ -57,6 +60,7 @@ func TestUnknownSourceHasHonestFallback(t *testing.T) {
 }
 
 func TestNotificationSampleRegressions(t *testing.T) {
+	t.Parallel()
 	calendar := renderTimelineNotification(map[string]any{"source": "calendar", "title": "Intro <Team A - Team B>", "actor": "Organizer"}, "https://pdw.example", timelineLinkEnv{})
 	if calendar.Subtitle != "Google Calendar · Intro <Team A - Team B>" || !strings.HasSuffix(calendar.Icon, "/calendar.png") {
 		t.Fatalf("calendar: %+v", calendar)
@@ -75,6 +79,7 @@ func TestNotificationSampleRegressions(t *testing.T) {
 // message, from every channel and DM, in one pile; the pile is now the
 // conversation, the person, or the thing — never the source.
 func TestNotificationsGroupByConversationNotBySource(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		row  map[string]any
@@ -112,6 +117,7 @@ func TestNotificationsGroupByConversationNotBySource(t *testing.T) {
 // nothing on the phone says which conversation to open. The alert names the
 // people in it instead; a named group or a 1:1 chat keeps its own context.
 func TestUnnamedIMessageGroupAlertNamesItsPeople(t *testing.T) {
+	t.Parallel()
 	members := map[string][]string{"me|any;+;0f6d": {"Sam Example", "+15555550100"}, "me|any;+;big": {"A", "B", "C", "D", "E"}}
 	lookup := func(account, chatID string) []string { return members[account+"|"+chatID] }
 	row := func(chatID, context string) map[string]any {
@@ -143,6 +149,7 @@ func TestUnnamedIMessageGroupAlertNamesItsPeople(t *testing.T) {
 // Chat sources carry what Android's conversation notification needs: who
 // said it, which conversation, and for a group the group's own name.
 func TestChatAlertsCarryTheConversationForAndroid(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, title string
 		row         map[string]any
@@ -183,6 +190,7 @@ func TestChatAlertsCarryTheConversationForAndroid(t *testing.T) {
 // empty, non-https or hung lookup leaves the initial avatar and text-only body
 // and never holds the alert past its timeout.
 func TestAvatarLookupNeverDelaysOrDropsAnAlert(t *testing.T) {
+	t.Parallel()
 	row := map[string]any{"source": "apple_messages", "actor": "Sam", "snippet": "Hi"}
 	alert := renderTimelineNotification(row, "", timelineLinkEnv{})
 	found := func(media notificationMedia, err error) mediaLookup {
@@ -230,6 +238,7 @@ func TestAvatarLookupNeverDelaysOrDropsAnAlert(t *testing.T) {
 }
 
 func TestNotificationEmailExtraction(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"Sam Example <Sam@Example.COM>": "sam@example.com",
 		"alex@example.org":              "alex@example.org",
@@ -244,6 +253,7 @@ func TestNotificationEmailExtraction(t *testing.T) {
 }
 
 func TestPerSourceAndroidChannelsColorsAndGrouping(t *testing.T) {
+	t.Parallel()
 	slack := renderTimelineNotification(map[string]any{"source": "slack", "actor": "Sam", "source_pk": map[string]any{"team_id": "T1", "conversation_id": "D1"}}, "https://pdw.example", timelineLinkEnv{})
 	if slack.Android.ChannelID != "slack" || slack.Android.Color != "#4A154B" || slack.Android.GroupKey != "pdw:slack" {
 		t.Fatalf("slack style: %+v", slack.Android)
@@ -259,6 +269,7 @@ func TestPerSourceAndroidChannelsColorsAndGrouping(t *testing.T) {
 }
 
 func TestNotificationPhoneDigitsMatchContactPoints(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{"+1 (555) 555-0100": "15555550100", "5555550100": "15555550100", "+447700900123": "447700900123",
 		"+4930123456": "4930123456", "(555) 555-0100;123": "15555550100", "Sam": "", "12345": ""} {
 		if got := notificationPhoneDigits(in); got != want {
@@ -268,6 +279,7 @@ func TestNotificationPhoneDigitsMatchContactPoints(t *testing.T) {
 }
 
 func TestNotificationWhatsAppPhoneDigitsKeepTheJIDsCountryCode(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{"15555550100@s.whatsapp.net": "15555550100", "4930123456@s.whatsapp.net": "4930123456",
 		"123456789@lid": "", "123@g.us": ""} {
 		if got := notificationWhatsAppPhoneDigits(in); got != want {
@@ -277,6 +289,7 @@ func TestNotificationWhatsAppPhoneDigitsKeepTheJIDsCountryCode(t *testing.T) {
 }
 
 func TestAScanAlertSaysWhatWasScannedAndOpensItsEvent(t *testing.T) {
+	t.Parallel()
 	row := map[string]any{"source": "scans", "source_table": "scan_documents", "adapter": "scan_document", "event_id": "me@example.com|scan-1",
 		"actor": "me", "title": "Duplex color scan, 6 pages", "context": "Test MFC Scanner", "snippet": ""}
 	a := renderTimelineNotification(row, "https://pdw.example", timelineLinkEnv{})

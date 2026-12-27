@@ -25,6 +25,7 @@ func linkFor(t *testing.T, adapter, sourceTable, pk, metadata string) *timelineD
 }
 
 func TestTimelineDeepLinkAndroidMessages(t *testing.T) {
+	t.Parallel()
 	// A 1:1 text opens its conversation in Google Messages through sms:. A
 	// group has no sms: URL a browser or iPhone could follow, so only the
 	// Android target is set: an MMS group names its members, which Google
@@ -86,6 +87,7 @@ func androidOf(link *timelineDeepLink) *deeplink.AndroidChat {
 }
 
 func TestTimelineDeepLinkSlackMessagePermalink(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "slack_message", "slack_messages",
 		`{"account":"zrl","team_id":"T0266FRGM","conversation_id":"D0EXAMPLE02","message_ts":"1700000000.000200"}`,
 		`{"thread_ts":"1700000000.000200"}`)
@@ -105,6 +107,7 @@ func TestTimelineDeepLinkSlackMessagePermalink(t *testing.T) {
 }
 
 func TestTimelineDeepLinkSlackThreadReplyCarriesTheThread(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "slack_message", "slack_messages",
 		`{"account":"zrl","team_id":"T0266FRGM","conversation_id":"C123","message_ts":"1700000001.000200"}`,
 		`{"thread_ts":"1700000000.000100"}`)
@@ -114,6 +117,7 @@ func TestTimelineDeepLinkSlackThreadReplyCarriesTheThread(t *testing.T) {
 }
 
 func TestTimelineDeepLinkSlackUnknownTeamFallsBackToAppRedirect(t *testing.T) {
+	t.Parallel()
 	row := map[string]any{
 		"adapter": "slack_message", "source_table": "slack_messages",
 		"source_pk": `{"account":"zrl","team_id":"TUNKNOWN","conversation_id":"C1","message_ts":"1.2"}`,
@@ -126,6 +130,7 @@ func TestTimelineDeepLinkSlackUnknownTeamFallsBackToAppRedirect(t *testing.T) {
 }
 
 func TestTimelineDeepLinkGmailOpensTheThreadInSuperhumanForThatAccount(t *testing.T) {
+	t.Parallel()
 	// Superhuman addresses a conversation by Gmail's thread id, not the
 	// message id, so a reply deep in a thread still opens that thread.
 	link := linkFor(t, "gmail_email", "gmail_messages",
@@ -142,6 +147,7 @@ func TestTimelineDeepLinkGmailOpensTheThreadInSuperhumanForThatAccount(t *testin
 }
 
 func TestTimelineDeepLinkGmailWithoutAnAccountUsesSuperhumansDefaultMailbox(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "gmail_email", "gmail_messages", `{"message_id":"18f1abc"}`, `{"thread_id":"18f0fff"}`)
 	if link == nil || link.URL != "https://mail.superhuman.com/thread/18f0fff" {
 		t.Fatalf("link = %#v", link)
@@ -149,6 +155,7 @@ func TestTimelineDeepLinkGmailWithoutAnAccountUsesSuperhumansDefaultMailbox(t *t
 }
 
 func TestTimelineDeepLinkGmailWithoutAThreadIDHasNoLink(t *testing.T) {
+	t.Parallel()
 	// A message id is not a thread id except on a thread's first message, so
 	// guessing would open the wrong conversation.
 	if link := linkFor(t, "gmail_email", "gmail_messages", `{"account":"z@x.test","message_id":"18f1abc"}`, `{}`); link != nil {
@@ -157,6 +164,7 @@ func TestTimelineDeepLinkGmailWithoutAThreadIDHasNoLink(t *testing.T) {
 }
 
 func TestTimelineDeepLinkCalendarEncodesTheEventID(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "calendar_event", "calendar_events",
 		`{"account":"z@x.test","calendar_id":"primary","event_id":"abc123"}`, `{}`)
 	// Google's eid is base64("<event_id> <calendar email>") without padding.
@@ -166,6 +174,7 @@ func TestTimelineDeepLinkCalendarEncodesTheEventID(t *testing.T) {
 }
 
 func TestTimelineDeepLinkCalendarUsesTheCalendarIDWhenNotPrimary(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "calendar_event", "calendar_events",
 		`{"account":"z@x.test","calendar_id":"team@x.test","event_id":"abc123"}`, `{}`)
 	if link == nil || link.URL != "https://calendar.google.com/calendar/event?eid=YWJjMTIzIHRlYW1AeC50ZXN0" {
@@ -174,6 +183,7 @@ func TestTimelineDeepLinkCalendarUsesTheCalendarIDWhenNotPrimary(t *testing.T) {
 }
 
 func TestTimelineDeepLinkDriveContactsAndSessions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		adapter, table, pk, want, label string
 	}{
@@ -197,6 +207,7 @@ func TestTimelineDeepLinkDriveContactsAndSessions(t *testing.T) {
 }
 
 func TestTimelineDeepLinkMutationOpensItsRequest(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "mutation", "upstream_mutations", `{"id":"mut-1"}`, `{"request_id":"req-9"}`)
 	if link == nil || link.URL != "https://pdw.example.test/mutation-review/requests/req-9" {
 		t.Fatalf("link = %#v", link)
@@ -208,6 +219,7 @@ func TestTimelineDeepLinkMutationOpensItsRequest(t *testing.T) {
 }
 
 func TestTimelineDeepLinkAppleNotesUsesTheNotesScheme(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "apple_note_revision", "apple_note_revisions",
 		`{"account":"z","note_id":"ACEA0000-0000-4000-8000-000000000001","revision_id":"r"}`, `{}`)
 	if link == nil {
@@ -222,6 +234,7 @@ func TestTimelineDeepLinkAppleNotesUsesTheNotesScheme(t *testing.T) {
 }
 
 func TestTimelineDeepLinkAppleMessagesOpensTheChatForOneToOne(t *testing.T) {
+	t.Parallel()
 	// On the Pixel an iMessage chat lives in BlueBubbles, which opens a chat
 	// by its chat.db guid (the chat_id PDW stores) and resolves imessage://.
 	// sms: would land in Google Messages, which has no iMessage chats.
@@ -240,6 +253,7 @@ func TestTimelineDeepLinkAppleMessagesOpensTheChatForOneToOne(t *testing.T) {
 }
 
 func TestTimelineDeepLinkAppleMessagesGroupOpensOnlyInBlueBubbles(t *testing.T) {
+	t.Parallel()
 	// A group's identifier is an opaque chatNNN token no URL can open, but
 	// BlueBubbles opens the chat from its guid.
 	group := linkFor(t, "apple_message", "apple_messages",
@@ -261,6 +275,7 @@ func TestTimelineDeepLinkAppleMessagesGroupOpensOnlyInBlueBubbles(t *testing.T) 
 }
 
 func TestTimelineDeepLinkGroupWhatsAppAndUnknownAdaptersHaveNone(t *testing.T) {
+	t.Parallel()
 	if link := linkFor(t, "whatsapp_message", "whatsapp_messages",
 		`{"account":"z","chat_id":"123-456@g.us","message_id":"M"}`, `{}`); link != nil {
 		t.Fatalf("group WhatsApp chat should have no link, got %#v", link)
@@ -274,6 +289,7 @@ func TestTimelineDeepLinkGroupWhatsAppAndUnknownAdaptersHaveNone(t *testing.T) {
 }
 
 func TestTimelineListAndItemCarryDeepLinks(t *testing.T) {
+	t.Parallel()
 	item := timelineEventRow("z@x.test|m1", 20, "2026-06-01T12:00:00Z")
 	runner := &fakeTimelineRunner{argResults: map[string]query.RawResult{
 		"FROM " + warehouse.SQLRelation("timeline_events") + "\nWHERE ($1":     {Rows: []map[string]any{item}},
@@ -313,6 +329,7 @@ func TestTimelineListAndItemCarryDeepLinks(t *testing.T) {
 }
 
 func TestTimelineItemContextReturnsTheSurroundingStream(t *testing.T) {
+	t.Parallel()
 	anchor := timelineEventRow("z@x.test|m2", 20, "2026-06-01T12:00:00Z")
 	before := timelineEventRow("z@x.test|m1", 19, "2026-06-01T11:00:00Z")
 	after := timelineEventRow("z@x.test|m3", 21, "2026-06-01T13:00:00Z")
@@ -358,6 +375,7 @@ func TestTimelineItemContextReturnsTheSurroundingStream(t *testing.T) {
 }
 
 func TestTimelineItemContextClampsAndValidates(t *testing.T) {
+	t.Parallel()
 	anchor := timelineEventRow("e", 20, "2026-06-01T12:00:00Z")
 	runner := &fakeTimelineRunner{argResults: map[string]query.RawResult{
 		"FROM " + warehouse.SQLRelation("timeline_context"): {Rows: []map[string]any{anchor}},
@@ -385,6 +403,7 @@ func TestTimelineItemContextClampsAndValidates(t *testing.T) {
 }
 
 func TestTimelineItemDetailIncludesConversationContext(t *testing.T) {
+	t.Parallel()
 	anchor := timelineEventRow("z@x.test|m2", 20, "2026-06-01T12:00:00Z")
 	before := timelineEventRow("z@x.test|m1", 19, "2026-06-01T11:00:00Z")
 	runner := &fakeTimelineRunner{argResults: map[string]query.RawResult{
@@ -410,6 +429,7 @@ func TestTimelineItemDetailIncludesConversationContext(t *testing.T) {
 }
 
 func TestTimelineDeepLinkXPostOpensThePostOnX(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "x_post", "x_posts", `{"account":"zachlatta","post_id":"1900000000000000001"}`, `{}`)
 	if link == nil || link.URL != "https://x.com/i/status/1900000000000000001" || link.Label != "Open on X" {
 		t.Fatalf("link = %#v", link)
@@ -422,6 +442,7 @@ func TestTimelineDeepLinkXPostOpensThePostOnX(t *testing.T) {
 }
 
 func TestTimelineDeepLinkXNotificationAndFollowerEvent(t *testing.T) {
+	t.Parallel()
 	likeLink := linkFor(t, "x_notification", "x_notifications",
 		`{"account":"zachlatta","notification_id":"n1"}`,
 		`{"target_post_id":"1900000000000000001","primary_actor_user_id":"701"}`)
@@ -449,6 +470,7 @@ func TestTimelineDeepLinkXNotificationAndFollowerEvent(t *testing.T) {
 }
 
 func TestTimelineDeepLinkBrowserVisitOpensOnlyWebPages(t *testing.T) {
+	t.Parallel()
 	link := linkFor(t, "browser_visit", "browser_history_visits", `{}`, `{"url":"https://example.com/page?a=1"}`)
 	if link == nil || link.URL != "https://example.com/page?a=1" || link.Label != "Open page" {
 		t.Fatalf("link = %#v", link)

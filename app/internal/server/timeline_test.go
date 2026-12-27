@@ -118,6 +118,7 @@ func timelineGET(t *testing.T, srv *httptest.Server, path string, authed bool) (
 }
 
 func TestTimelineAPIRequiresBearer(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, &fakeTimelineRunner{})
 	for _, path := range []string{
 		"/api/timeline",
@@ -135,6 +136,7 @@ func TestTimelineAPIRequiresBearer(t *testing.T) {
 // The browser UI is the SPA shell: served without auth (it is inert until a
 // token is pasted), and it reads the same /api/timeline endpoints the phone does.
 func TestTimelinePageIsServedWithoutAuth(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, &fakeTimelineRunner{})
 	resp, body := timelineGET(t, srv, "/timeline", false)
 	if resp.StatusCode != http.StatusOK {
@@ -161,6 +163,7 @@ func TestTimelinePageIsServedWithoutAuth(t *testing.T) {
 }
 
 func TestTimelineEndpointsAbsentWithoutArgsRunner(t *testing.T) {
+	t.Parallel()
 	authSvc := pdwauth.NewService([]byte(muxAPITestSecret), func() time.Time { return time.Unix(0, 0) })
 	cfg := config.Config{Addr: ":0", BaseURL: "http://example.test", SecretToken: muxAPITestSecret}
 	mux := NewMux(cfg, authSvc, fakeRunner{})
@@ -173,6 +176,7 @@ func TestTimelineEndpointsAbsentWithoutArgsRunner(t *testing.T) {
 }
 
 func TestTimelineListReturnsItemsAndCursor(t *testing.T) {
+	t.Parallel()
 	rows := make([]map[string]any, 0, 2)
 	rows = append(rows, timelineEventRow("e1", 20, "2026-06-01T12:00:00Z"))
 	rows = append(rows, timelineEventRow("e2", 10, "2026-06-01T11:00:00Z"))
@@ -214,6 +218,7 @@ func TestTimelineListReturnsItemsAndCursor(t *testing.T) {
 }
 
 func TestTimelineListPassesPriorityFilter(t *testing.T) {
+	t.Parallel()
 	runner := &fakeTimelineRunner{}
 	srv := newTimelineTestServer(t, runner)
 	resp, _ := timelineGET(t, srv, "/api/timeline?priorities=self,direct", true)
@@ -235,6 +240,7 @@ func TestTimelineListPassesPriorityFilter(t *testing.T) {
 }
 
 func TestTimelineListSecondPageUsesCursor(t *testing.T) {
+	t.Parallel()
 	runner := &fakeTimelineRunner{}
 	srv := newTimelineTestServer(t, runner)
 	resp, _ := timelineGET(t, srv, "/api/timeline?before="+
@@ -249,6 +255,7 @@ func TestTimelineListSecondPageUsesCursor(t *testing.T) {
 }
 
 func TestTimelineListRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, &fakeTimelineRunner{})
 	for _, path := range []string{
 		"/api/timeline?before=garbage",
@@ -265,6 +272,7 @@ func TestTimelineListRejectsBadInput(t *testing.T) {
 }
 
 func TestTimelineItemReturnsDetailWithChildrenAndSourceRow(t *testing.T) {
+	t.Parallel()
 	runner := &fakeTimelineRunner{argResults: map[string]query.RawResult{
 		"FROM " + warehouse.SQLRelation("timeline_events"): {Rows: []map[string]any{timelineEventRow("e1", 20, "2026-06-01T12:00:00Z")}},
 		"FROM " + warehouse.SQLRelation("gmail_attachments") + " WHERE": {Rows: []map[string]any{
@@ -321,6 +329,7 @@ func TestTimelineItemReturnsDetailWithChildrenAndSourceRow(t *testing.T) {
 }
 
 func TestTimelineWhoopItemReturnsAuthoritativeSourceRow(t *testing.T) {
+	t.Parallel()
 	item := timelineEventRow("whoop-event", 21, "2026-01-02T03:04:05Z")
 	item["adapter"] = "whoop_recovery"
 	item["source"] = "whoop"
@@ -373,6 +382,7 @@ func TestTimelineWhoopItemReturnsAuthoritativeSourceRow(t *testing.T) {
 }
 
 func TestTimelineItemNotFound(t *testing.T) {
+	t.Parallel()
 	srv := newTimelineTestServer(t, &fakeTimelineRunner{})
 	resp, _ := timelineGET(t, srv, "/api/timeline/item?adapter=gmail_email&event_id=missing", true)
 	if resp.StatusCode != http.StatusNotFound {
@@ -399,6 +409,7 @@ func (r oldRefTimelineRunner) QueryArgs(_ context.Context, sql string, args []an
 }
 
 func TestTimelineItemOpensAnEventByTheIDItHadBefore(t *testing.T) {
+	t.Parallel()
 	runner := oldRefTimelineRunner{present: "a|1|2026", old: "a|1"}
 	svc := newTimelineService(runner, runner, nil, slog.Default())
 	for id, want := range map[string]int{"a%7C1%7C2026": http.StatusOK, "a%7C1": http.StatusOK, "a%7C2": http.StatusNotFound} {
@@ -489,6 +500,7 @@ type timelineCountsPayload struct {
 }
 
 func TestTimelineSourcesCountWithoutScanningTheTimeline(t *testing.T) {
+	t.Parallel()
 	// The sidebar's GROUP BY source, kind read the whole 38 GB timeline heap
 	// (37 GB per call, 332 GB in 3.5 days on 2026-11-11, the largest reader
 	// in the database), flushing the search indexes out of the page cache.
@@ -598,6 +610,7 @@ func TestTimelineSourcesCountWithoutScanningTheTimeline(t *testing.T) {
 }
 
 func TestTimelineChildQueriesCoverEveryEventTable(t *testing.T) {
+	t.Parallel()
 	// Keep the Go-side detail map aligned with the Python adapter registry:
 	// every adapter source_table must have an entry (possibly empty).
 	expected := []string{
@@ -620,6 +633,7 @@ func TestTimelineChildQueriesCoverEveryEventTable(t *testing.T) {
 }
 
 func TestTimelineDetailQueriesExposeEveryKnownRelationship(t *testing.T) {
+	t.Parallel()
 	apple := timelineChildQueries["apple_messages"]
 	whatsapp := timelineChildQueries["whatsapp_messages"]
 	joined := func(queries []timelineChildQuery) string {
@@ -651,6 +665,7 @@ func TestTimelineDetailQueriesExposeEveryKnownRelationship(t *testing.T) {
 }
 
 func TestTimelineItemChildrenArePageable(t *testing.T) {
+	t.Parallel()
 	item := timelineEventRow("e1", 20, "2026-06-01T12:00:00Z")
 	rows := make([]map[string]any, 0, 51)
 	for i := 0; i < 51; i++ {
@@ -703,6 +718,7 @@ func TestTimelineItemChildrenArePageable(t *testing.T) {
 }
 
 func TestParseTimelineCursor(t *testing.T) {
+	t.Parallel()
 	ts, seq, err := parseTimelineCursor("")
 	if err != nil || ts != "infinity" || seq <= 0 {
 		t.Fatalf("empty cursor: %v %v %v", ts, seq, err)
@@ -719,6 +735,7 @@ func TestParseTimelineCursor(t *testing.T) {
 }
 
 func TestTimelineChildRowsGetSignedMediaURLs(t *testing.T) {
+	t.Parallel()
 	item := timelineEventRow("e1", 20, "2026-06-01T12:00:00Z")
 	item["adapter"] = "whatsapp_message"
 	item["source_table"] = "whatsapp_messages"
@@ -764,6 +781,7 @@ func TestTimelineChildRowsGetSignedMediaURLs(t *testing.T) {
 }
 
 func TestTimelineVoiceMemoGetsItemMedia(t *testing.T) {
+	t.Parallel()
 	item := timelineEventRow("e1", 20, "2026-06-01T12:00:00Z")
 	item["adapter"] = "voice_memo"
 	// One adapter over the conforming mart covers every voice source, so the
@@ -800,6 +818,7 @@ func TestTimelineVoiceMemoGetsItemMedia(t *testing.T) {
 }
 
 func TestTimelinePhotoGetsItemMedia(t *testing.T) {
+	t.Parallel()
 	item := timelineEventRow("e1", 20, "2026-06-01T12:00:00Z")
 	item["adapter"] = "photo"
 	item["source_table"] = "photo_assets"
@@ -834,6 +853,7 @@ func TestTimelinePhotoGetsItemMedia(t *testing.T) {
 }
 
 func TestTimelineMediaKindClassification(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"image/jpeg": "image", "image/heic": "image", "audio/mp4": "audio",
 		"video/quicktime": "video", "application/pdf": "pdf", "text/plain": "file", "": "file",
@@ -846,6 +866,7 @@ func TestTimelineMediaKindClassification(t *testing.T) {
 }
 
 func TestCapJSONStringsTruncates(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("a", 100)
 	raw, err := truncateJSONStrings([]byte(`{"short":"ok","long":"`+long+`","nested":{"v":"`+long+`"}}`), 10)
 	if err != nil {
@@ -869,6 +890,7 @@ func TestCapJSONStringsTruncates(t *testing.T) {
 // their parent table's timeline events" — and its 4.4M rows of real signal
 // about what Zach reacted to were reachable only as raw Slack user ids.
 func TestSlackReactionDetailResolvesReactorsAndRollsUpEmoji(t *testing.T) {
+	t.Parallel()
 	reactions, ok := timelineChildByName(timelineChildQueries["slack_messages"], "reactions")
 	if !ok {
 		t.Fatal("slack_messages must expose a reactions detail collection")
@@ -913,6 +935,7 @@ func TestSlackReactionDetailResolvesReactorsAndRollsUpEmoji(t *testing.T) {
 // TestSlackReactionDetailIsBounded guards the one property that makes this
 // cheap enough to run on every Slack detail view.
 func TestSlackReactionDetailIsBounded(t *testing.T) {
+	t.Parallel()
 	item := timelineEventRow("slack-1", 30, "2026-06-01T12:00:00Z")
 	item["adapter"] = "slack_message"
 	item["source"] = "slack"
@@ -971,6 +994,7 @@ func TestSlackReactionDetailIsBounded(t *testing.T) {
 // but handleItemChildren did not, so "load more" 404'd on a detail view whose
 // first page had just rendered fine.
 func TestTimelineChildPagingNormalizesRenamedSourceTables(t *testing.T) {
+	t.Parallel()
 	legacy, current := "", ""
 	for from, to := range warehouse.RenamedTimelineSourceTables {
 		legacy, current = from, to
@@ -1000,6 +1024,7 @@ func TestTimelineChildPagingNormalizesRenamedSourceTables(t *testing.T) {
 }
 
 func TestTimelineSourcesServeTheLastGoodCountsWhenARefreshFails(t *testing.T) {
+	t.Parallel()
 	runner := &statsTimelineRunner{
 		stats:  []map[string]any{{"dimension": "total", "name": "", "count": int64(42)}},
 		exact:  map[string]int64{},
@@ -1037,6 +1062,7 @@ func TestTimelineSourcesServeTheLastGoodCountsWhenARefreshFails(t *testing.T) {
 }
 
 func TestTimelineSourcesConcurrentRefreshesShareOneRebuild(t *testing.T) {
+	t.Parallel()
 	runner := &statsTimelineRunner{
 		stats:  []map[string]any{{"dimension": "total", "name": "", "count": int64(42)}},
 		exact:  map[string]int64{},

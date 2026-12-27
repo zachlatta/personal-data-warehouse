@@ -68,6 +68,7 @@ func newMuxAPITestServer(t *testing.T) *httptest.Server {
 }
 
 func TestAPIRequiresBearer(t *testing.T) {
+	t.Parallel()
 	srv := newMuxAPITestServer(t)
 	resp, err := http.Get(srv.URL + "/api/tools")
 	if err != nil {
@@ -122,6 +123,7 @@ func TestHealthzReturnsNoContent(t *testing.T) {
 }
 
 func TestAPIListsTools(t *testing.T) {
+	t.Parallel()
 	srv := newMuxAPITestServer(t)
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/api/tools", nil)
 	req.Header.Set("Authorization", "Bearer test-client:"+muxAPITestSecret)
@@ -159,6 +161,7 @@ func TestAPIListsTools(t *testing.T) {
 }
 
 func TestAPIRunsSQL(t *testing.T) {
+	t.Parallel()
 	// Pins the CLI-only sql tool: a single read-only SQL
 	// statement goes in, the full result comes back without a query_id
 	// (no caching) and without field truncation.
@@ -224,6 +227,7 @@ func (r *searchCapableRunner) QueryArgs(_ context.Context, statement string, arg
 }
 
 func TestAPIRunsSearchAndReportsKeywordFallback(t *testing.T) {
+	t.Parallel()
 	// Without SEARCH_EMBEDDINGS_* config the default hybrid mode must still
 	// answer: keyword retrieval runs and the response says why.
 	runner := &searchCapableRunner{}
@@ -284,6 +288,7 @@ func TestAPIRunsSearchAndReportsKeywordFallback(t *testing.T) {
 }
 
 func TestAPISearchRequiresQuery(t *testing.T) {
+	t.Parallel()
 	srv := newMuxAPITestServer(t)
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/tools/search", strings.NewReader(`{}`))
 	req.Header.Set("Authorization", "Bearer test-client:"+muxAPITestSecret)
@@ -307,6 +312,7 @@ func TestAPISearchRequiresQuery(t *testing.T) {
 }
 
 func TestAPIRejectsMCPOnlyTools(t *testing.T) {
+	t.Parallel()
 	srv := newMuxAPITestServer(t)
 	for _, name := range mcpOnlyToolNames {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/tools/"+name, strings.NewReader(`{}`))
@@ -323,6 +329,7 @@ func TestAPIRejectsMCPOnlyTools(t *testing.T) {
 }
 
 func TestAPIInputSchemasMatchGolden(t *testing.T) {
+	t.Parallel()
 	// API tool listings must return the pinned JSON Schema for every API
 	// tool whose input schema we snapshot.
 	srv := newMuxAPITestServer(t)
@@ -377,6 +384,7 @@ func TestAPIInputSchemasMatchGolden(t *testing.T) {
 }
 
 func TestAPIUnknownToolReturns404(t *testing.T) {
+	t.Parallel()
 	srv := newMuxAPITestServer(t)
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/tools/no_such_tool", strings.NewReader(`{}`))
 	req.Header.Set("Authorization", "Bearer test-client:"+muxAPITestSecret)
@@ -391,6 +399,7 @@ func TestAPIUnknownToolReturns404(t *testing.T) {
 }
 
 func TestAPIProposeMutationValidationReturnsActionable400(t *testing.T) {
+	t.Parallel()
 	// Mutation validation is a caller error, not an upstream failure. Returning
 	// 502 here is especially destructive in production: Cloudflare replaces an
 	// origin 502's JSON body with its own plain "error code: 502" response, so
@@ -452,6 +461,7 @@ func postAPITool(t *testing.T, runner query.Runner, name, body string) (int, str
 }
 
 func TestAPIRejectsUnknownToolFields(t *testing.T) {
+	t.Parallel()
 	// The worst failure mode in the system: the HTTP path used to json.Unmarshal
 	// and drop anything it did not recognize, so {"query":"x","priority":"self"}
 	// returned 200 with UNFILTERED results. An agent that guessed the singular
@@ -478,6 +488,7 @@ func TestAPIRejectsUnknownToolFields(t *testing.T) {
 }
 
 func TestAPIAcceptsKnownToolFields(t *testing.T) {
+	t.Parallel()
 	// The guard must not become a wall: the documented fields still work, and
 	// omitted optional fields are still omitted rather than rejected.
 	runner := &searchCapableRunner{}
@@ -496,6 +507,7 @@ func TestAPIAcceptsKnownToolFields(t *testing.T) {
 }
 
 func TestAPIRejectsUnknownPriorityTier(t *testing.T) {
+	t.Parallel()
 	// Mirrors the `sources` contract: an unknown token errors and names the
 	// valid set, rather than being dropped into a search of everything.
 	runner := &searchCapableRunner{}
@@ -520,6 +532,7 @@ func TestAPIRejectsUnknownPriorityTier(t *testing.T) {
 }
 
 func TestPushAndMutationAPIRoutesRequireBearer(t *testing.T) {
+	t.Parallel()
 	srv := newMuxAPITestServer(t)
 	for _, path := range []string{"/api/push/register", "/api/push/test", "/api/mutations/requests"} {
 		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(`{}`))
@@ -564,6 +577,7 @@ func TestPushAndMutationAPIRoutesRequireBearer(t *testing.T) {
 }
 
 func TestMutationNotificationShape(t *testing.T) {
+	t.Parallel()
 	n := mutationNotification(mutations.Request{ID: "r1", Title: "Send reply", Reason: "asked for it", MutationCount: 2}, nil)
 	if n.Title != "2 mutations to review: Send reply" || n.Body != "asked for it" {
 		t.Fatalf("unexpected notification %+v", n)
@@ -578,6 +592,7 @@ func TestMutationNotificationShape(t *testing.T) {
 }
 
 func TestMutationNotificationIsActionableFromTheLockScreen(t *testing.T) {
+	t.Parallel()
 	n := mutationNotification(mutations.Request{ID: "r1", Title: "Send reply", Reason: "asked for it", MutationCount: 2}, nil)
 	if n.Category != push.CategoryMutationReview {
 		t.Fatalf("a review alert must carry the mutation_review category so Approve/Deny buttons appear: %+v", n)
@@ -594,6 +609,7 @@ func TestMutationNotificationIsActionableFromTheLockScreen(t *testing.T) {
 // notification alone; a request too big for APNs' 4 KB payload ships its
 // header marked partial, and one too big even for that ships none of it.
 func TestMutationNotificationCarriesTheRequestWithinTheAPNsBudget(t *testing.T) {
+	t.Parallel()
 	svc := mutations.NewService(nil, mutations.Config{BaseURL: "https://pdw.example"})
 	small := mutations.Request{ID: "r1", Status: "pending_review", Title: "Send reply", Reason: "asked", MutationCount: 1,
 		Mutations: []mutations.Mutation{{ID: "m1", RequestID: "r1", Provider: "gmail", Operation: mutations.GmailArchiveOperation, Status: "pending_review", Payload: map[string]any{"thread_ids": []any{"t1"}}}}}
@@ -639,6 +655,7 @@ func TestMutationNotificationCarriesTheRequestWithinTheAPNsBudget(t *testing.T) 
 }
 
 func TestNotifyToolIsExposedAndValidates(t *testing.T) {
+	t.Parallel()
 	srv := newMuxAPITestServer(t)
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/tools/notify", strings.NewReader(`{"title":"Hi","category":"nope"}`))
 	req.Header.Set("Authorization", "Bearer cli:"+muxAPITestSecret)
@@ -683,6 +700,7 @@ func TestNotifyToolIsExposedAndValidates(t *testing.T) {
 }
 
 func TestNotifyToolSignsAStorageImageLink(t *testing.T) {
+	t.Parallel()
 	store := push.NewMemoryStore()
 	notifier := push.NewNotifier(store, fakePushSender{}, nil, nil)
 	signer := pdwauth.NewService([]byte("secret"), func() time.Time { return time.Unix(0, 0) })
