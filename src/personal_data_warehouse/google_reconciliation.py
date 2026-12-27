@@ -97,6 +97,9 @@ CONFIRM_LIMIT = 1000
 #: How old PDW's last look at spam or trash must be before a 404 for it reads as
 #: a purge. Google may keep such mail longer, so the age alone proves nothing.
 SPAM_TRASH_AGE = timedelta(days=30)
+#: What an old copy of a cancelled series is counted as: Google says in this
+#: comparison that the series is cancelled, or said so before it forgot it.
+CANCELLED_COPY, FORGOTTEN_COPY = "cancelled_series_copies", "forgotten_series_copies"
 
 #: Stored with the class of limit, ``quota:user_rate_limit``.
 QUOTA = "quota"
@@ -967,11 +970,14 @@ class GoogleReconciliationRunner:
             listed_as_gone=cancelled,
         )
         verdicts = self._cancelled_series_copies(service, pdw, gone, live, cancelled)
-        copies = {event_id for event_id, why_not in verdicts.items() if not why_not}
-        for event_id, why_not in verdicts.items():
-            result.reasons[event_id] += f":{why_not}"
-        result.explain(copies, "cancelled_series_copies")
-        result.pdw_cancelled_series_copies = len(copies)
+        copies: set[str] = set()
+        for name in (CANCELLED_COPY, FORGOTTEN_COPY):
+            proven = {event_id for event_id, verdict in verdicts.items() if verdict == name}
+            result.explain(proven, name)
+            copies |= proven
+        for event_id, verdict in verdicts.items():
+            result.reasons[event_id] += f":{verdict}"
+        result.pdw_cancelled_series_copies = result.explained[CANCELLED_COPY]
         for event_id in compared:
             if event_id not in expanded and event_id not in copies:
                 result.pdw_oldest_at = _earlier(result.pdw_oldest_at, after[event_id].at)
@@ -988,7 +994,7 @@ class GoogleReconciliationRunner:
         live: Mapping[str, Any],
         cancelled: Mapping[str, datetime],
     ) -> dict[str, str]:
-        """Which of ``gone`` are old instances the sync could not have cancelled: "" or why not.
+        """Which of ``gone`` are old instances the sync could not have cancelled, or why not.
 
         Google cancels a series as one event. The sync marks its expanded
         instances itself, but only inside its lookback window, so those that
@@ -997,15 +1003,17 @@ class GoogleReconciliationRunner:
         and does not say it was cancelled before its series; the sync expanded
         it before the cancellation and nobody edited or moved it; both sides
         say its series is cancelled, and when; and it ended before the window
-        at that moment. Anything else, a series Google no longer knows or a
-        missing date included, stays a gap.
+        at that moment. When Google knows neither the series nor the instance
+        any more, the cancellation it sent before stands in for its answer.
+        Anything else, a missing date included, stays a gap.
         """
         if not gone:
             return {}
         lookback_days = self._settings.calendar_expanded_sync_lookback_days
         cancelled_at: dict[str, datetime | str] = {}
         verdicts = dict.fromkeys(gone, "not_an_old_series_copy")
-        for event_id, series_id, ended_at, updated_at, pdw_cancelled_at in self._unedited_copies(pdw, gone):
+        for event_id, series_id, ended_at, updated_at, pdw_cancelled_at, sent in self._unedited_copies(pdw, gone):
+            verdict = CANCELLED_COPY
             if series_id not in cancelled_at:
                 cancelled_at[series_id] = (
                     "series_live"
@@ -1013,6 +1021,8 @@ class GoogleReconciliationRunner:
                     else _series_cancelled_at(service, pdw.calendar_id, series_id, cancelled)
                 )
             google_cancelled_at = cancelled_at[series_id]
+            if google_cancelled_at in ("series_404", "series_410") and gone[event_id] is None and sent:
+                google_cancelled_at, verdict = pdw_cancelled_at, FORGOTTEN_COPY
             if isinstance(google_cancelled_at, str):
                 verdicts[event_id] = google_cancelled_at
                 continue
@@ -1022,13 +1032,17 @@ class GoogleReconciliationRunner:
                 continue
             at = min(google_cancelled_at, pdw_cancelled_at)
             proven = EPOCH < updated_at < at and ended_at > EPOCH and (at - ended_at).days >= lookback_days
-            verdicts[event_id] = "" if proven else "not_before_the_sync_window"
+            verdicts[event_id] = verdict if proven else "not_before_the_sync_window"
         return verdicts
 
     def _unedited_copies(
         self, pdw: _PdwItems, event_ids: Iterable[str]
-    ) -> list[tuple[str, str, datetime, datetime, datetime]]:
-        """Id, series, end, ``updated`` and the series' cancellation, for unedited instances of cancelled series.
+    ) -> list[tuple[str, str, datetime, datetime, datetime, bool | None]]:
+        """Id, series, end, ``updated``, the series' cancellation and whether Google sent it, for unedited
+        instances of cancelled series.
+
+        The sync marks a row and leaves the event Google sent as it was, so
+        only ``raw_json`` tells whose word a cancellation is.
 
         An instance takes the ``updated`` its series had when it was expanded;
         an edit mostly gives it one of its own. So a copy has the series' time
@@ -1040,6 +1054,8 @@ class GoogleReconciliationRunner:
             WITH of_series AS MATERIALIZED (
                 SELECT e.event_id, e.recurring_event_id, e.is_deleted, e.updated_at, e.end_at,
                        series.updated_at AS series_cancelled_at,
+                       series.raw_json::jsonb ->> 'status' = 'cancelled'
+                           AND NULLIF(series.raw_json::jsonb ->> 'updated', '')::timestamptz = series.updated_at AS sent,
                        {_content_sql("e")} AS content, {_UNEDITED_SQL} AS unedited
                 FROM @calendar_events e
                 JOIN @calendar_events series
@@ -1048,7 +1064,7 @@ class GoogleReconciliationRunner:
                 WHERE e.account = %s AND e.calendar_id = %s AND e.recurring_event_id <> ''
                   AND series.is_deleted = 1 AND series.status = 'cancelled'
             )
-            SELECT event_id, recurring_event_id, end_at, updated_at, series_cancelled_at
+            SELECT event_id, recurring_event_id, end_at, updated_at, series_cancelled_at, sent
             FROM of_series one
             WHERE event_id = ANY(%s) AND is_deleted = 0 AND unedited
               AND EXISTS (
