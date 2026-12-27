@@ -20,6 +20,11 @@ lost in that time is *in flight*, counted apart. What is left is checked once
 more against PDW after every listing is done, because a sync that was a few
 minutes behind has caught up by then.
 
+A gap whose harmlessness is proven, item by item, from what PDW stored and what
+Google answered in this comparison is *explained*: old copies of a cancelled
+series, and purged spam or trash. It leaves both totals, and every gap that
+stays keeps the reason why (``gap_reasons_json``, ``explained_json``).
+
 An incomplete listing (quota, run-time cap, ``incompleteSearch``, an error) has
 NULL counts, gaps and dates and says why, so a partial count cannot be read as
 a total. ``pages_read`` and ``google_items_read`` say how far it got.
@@ -31,8 +36,9 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+import json
 import logging
 import re
 import threading
@@ -88,6 +94,9 @@ PDW_PAGE_ROWS = 20_000
 #: counted as missing without the second look, and
 #: ``missing_at_google_unchecked`` says how many.
 CONFIRM_LIMIT = 1000
+#: How old PDW's last look at spam or trash must be before a 404 for it reads as
+#: a purge. Google may keep such mail longer, so the age alone proves nothing.
+SPAM_TRASH_AGE = timedelta(days=30)
 
 #: Stored with the class of limit, ``quota:user_rate_limit``.
 QUOTA = "quota"
@@ -400,11 +409,13 @@ class ReconciliationRow:
     pdw_cancelled_series_copies: int | None = None
     google_oldest_at: datetime | None = None
     pdw_oldest_at: datetime | None = None
+    gap_reasons_json: str = ""
+    explained_json: str = ""
 
 
 @dataclass
 class Comparison:
-    """A finished comparison. The two id sets are memory only, for the last look."""
+    """A finished comparison. The ids are memory only, for the last look."""
 
     google_count: int
     pdw_count: int
@@ -420,10 +431,26 @@ class Comparison:
     pdw_cancelled_series_copies: int | None = None
     #: Those of ``missing_at_google`` past CONFIRM_LIMIT, not looked up.
     unchecked: set[str] = field(default_factory=set)
+    #: Why each id of ``missing_at_google`` is a gap, in words from this module.
+    reasons: dict[str, str] = field(default_factory=dict)
+    explained: Counter[str] = field(default_factory=Counter)
+
+    def explain(self, item_ids: set[str], name: str) -> None:
+        """Take gaps proven harmless out of the comparison and count them apart."""
+        self.missing_at_google -= item_ids
+        self.pdw_count -= len(item_ids)
+        if item_ids:
+            self.explained[name] += len(item_ids)
+
+    def gap_reasons_json(self) -> str:
+        return json.dumps(Counter(self.reasons[item_id] for item_id in self.missing_at_google), sort_keys=True)
 
     def counts(self) -> dict[str, Any]:
+        in_memory = ("unchecked", "reasons", "explained")
         return {
-            **{name: getattr(self, name) for name in self.__dataclass_fields__ if name != "unchecked"},
+            **{name: getattr(self, name) for name in self.__dataclass_fields__ if name not in in_memory},
+            "gap_reasons_json": self.gap_reasons_json(),
+            "explained_json": json.dumps(self.explained, sort_keys=True),
             "missing_in_pdw": len(self.missing_in_pdw),
             "missing_at_google": len(self.missing_at_google),
             "missing_at_google_unchecked": len(self.unchecked),
@@ -464,7 +491,7 @@ def compare(
     seen: Mapping[str, int],
     *,
     changed_at_google: Callable[[set[str], set[str]], tuple[set[str], set[str]]],
-    look_up: Callable[[str], _AtGoogle | None],
+    look_up: Callable[[str], _AtGoogle | str],
     google_oldest_at: datetime | None,
     listed_as_gone: Iterable[str] = (),
 ) -> Comparison:
@@ -472,7 +499,7 @@ def compare(
 
     ``changed_at_google`` gets the ids only Google and only PDW holds and
     returns which of them Google gained and lost since the comparison began.
-    ``look_up`` reads one id at Google, None when it is not there: a listing
+    ``look_up`` reads one id at Google, or says why it is not there: a listing
     can skip an item that changed under it, and that is not a gap. The ids in
     ``listed_as_gone`` need no such look and take none of CONFIRM_LIMIT.
     """
@@ -504,9 +531,12 @@ def compare(
 
     to_confirm = sorted(result.missing_at_google.difference(listed_as_gone))
     result.unchecked = set(to_confirm[CONFIRM_LIMIT:])
+    result.reasons = dict.fromkeys(result.missing_at_google, "google_lists_it_cancelled")
+    result.reasons.update(dict.fromkeys(result.unchecked, "not_looked_up"))
     for item_id in to_confirm[:CONFIRM_LIMIT]:
         found = look_up(item_id)
-        if found is None:
+        if isinstance(found, str):
+            result.reasons[item_id] = found
             continue
         result.missing_at_google.discard(item_id)
         if found.expanded:
@@ -616,6 +646,7 @@ class GoogleReconciliationRunner:
         row.missing_in_pdw = len(comparison.missing_in_pdw)
         row.missing_at_google = len(comparison.missing_at_google)
         row.missing_at_google_unchecked = len(comparison.unchecked)
+        row.gap_reasons_json = comparison.gap_reasons_json()
         row.added_in_flight = (row.added_in_flight or 0) + len(landed)
         row.removed_in_flight = (row.removed_in_flight or 0) + len(dropped)
         row.finished_at = self._now()
@@ -655,9 +686,9 @@ class GoogleReconciliationRunner:
         listing.end()
         pdw_oldest = pdw.mark(seen, _AFTER)
 
-        def look_up(message_id: str) -> _AtGoogle | None:
+        def look_up(message_id: str) -> _AtGoogle | str:
             at = gmail_internal_date(service, message_id)
-            return None if at is None else _AtGoogle(expanded=False, at=at)
+            return "google_404" if at is None else _AtGoogle(expanded=False, at=at)
 
         result = compare(
             seen,
@@ -665,8 +696,35 @@ class GoogleReconciliationRunner:
             look_up=look_up,
             google_oldest_at=google_oldest_at,
         )
+        purged = self._purged_spam_trash(pdw, result.reasons)
+        result.explain(purged, "purged_spam_trash")
         result.pdw_oldest_at = pdw_oldest[1] if pdw_oldest else None
+        if pdw_oldest and pdw_oldest[0] in purged:
+            result.pdw_oldest_at = pdw.oldest_without(purged)
         return result
+
+    def _purged_spam_trash(self, pdw: _PdwItems, reasons: dict[str, str]) -> set[str]:
+        """Which of the 404s were spam or trash that Google has thrown away since.
+
+        The 404 is the proof; the age only leaves out what was in spam or trash
+        too recently to be purged by itself. It counts from when PDW last stored
+        the message, labels included, and not from when it was received: old
+        mail can be put in the trash today. The others get their reason.
+        """
+        purged: set[str] = set()
+        answered = sorted(message_id for message_id, reason in reasons.items() if reason == "google_404")
+        for message_id, labelled, stored_at in self._warehouse._query(
+            "SELECT message_id, label_ids && ARRAY['SPAM', 'TRASH'], synced_at"
+            " FROM @gmail_messages WHERE account = %s AND message_id = ANY(%s)",
+            (pdw.account, answered),
+        ):
+            if not labelled:
+                reasons[message_id] += ":not_spam_or_trash"
+            elif self._now() - stored_at <= SPAM_TRASH_AGE:
+                reasons[message_id] += ":in_spam_or_trash_under_30_days"
+            else:
+                purged.add(message_id)
+        return purged
 
     def _pause_for_quota(self, stop: QuotaStop) -> None:
         """Leave mail alone for a while so the refused call can be made again, or raise.
@@ -758,7 +816,7 @@ class GoogleReconciliationRunner:
                 and (parse_rfc3339(str(change.get("time", ""))) or EPOCH) >= started_at
             }
 
-        def look_up(file_id: str) -> _AtGoogle | None:
+        def look_up(file_id: str) -> _AtGoogle | str:
             try:
                 file = (
                     service.files()
@@ -767,11 +825,13 @@ class GoogleReconciliationRunner:
                 )
             except HttpError as exc:
                 if _http_status(exc) == 404:
-                    return None
+                    return "google_404"
                 raise
             shared_too = config.include_shared_with_me or config.include_shared_drives
-            if file.get("trashed") or not (shared_too or file.get("ownedByMe")):
-                return None
+            if file.get("trashed"):
+                return "google_trashed"
+            if not (shared_too or file.get("ownedByMe")):
+                return "google_says_not_owned"
             return _AtGoogle(expanded=False, at=parse_rfc3339(str(file.get("createdTime", ""))))
 
         result = compare(seen, changed_at_google=changed, look_up=look_up, google_oldest_at=oldest_at)
@@ -873,7 +933,7 @@ class GoogleReconciliationRunner:
                 {event_id for event_id, updated_at in cancelled.items() if updated_at >= started_at},
             )
 
-        def look_up(event_id: str) -> _AtGoogle | None:
+        def look_up(event_id: str) -> _AtGoogle | str:
             try:
                 event = execute_calendar_request(
                     lambda: service.events()
@@ -884,10 +944,10 @@ class GoogleReconciliationRunner:
                 if _http_status(exc) not in (404, 410):
                     raise
                 gone[event_id] = None
-                return None
+                return f"google_{_http_status(exc)}"
             if event.get("status") == "cancelled":
                 gone[event_id] = event_updated_at(event)
-                return None
+                return "google_cancelled"
             # Google has it and did not list it: for an event of a series that
             # is an instance PDW expanded from an older version of the series,
             # unless it was moved, which only an exception is.
@@ -906,9 +966,11 @@ class GoogleReconciliationRunner:
             google_oldest_at=google_oldest_at,
             listed_as_gone=cancelled,
         )
-        copies = self._cancelled_series_copies(service, pdw, gone, live, cancelled)
-        result.missing_at_google -= copies
-        result.pdw_count -= len(copies)
+        verdicts = self._cancelled_series_copies(service, pdw, gone, live, cancelled)
+        copies = {event_id for event_id, why_not in verdicts.items() if not why_not}
+        for event_id, why_not in verdicts.items():
+            result.reasons[event_id] += f":{why_not}"
+        result.explain(copies, "cancelled_series_copies")
         result.pdw_cancelled_series_copies = len(copies)
         for event_id in compared:
             if event_id not in expanded and event_id not in copies:
@@ -925,8 +987,8 @@ class GoogleReconciliationRunner:
         gone: Mapping[str, datetime | None],
         live: Mapping[str, Any],
         cancelled: Mapping[str, datetime],
-    ) -> set[str]:
-        """Which of ``gone`` are old instances the sync could not have cancelled.
+    ) -> dict[str, str]:
+        """Which of ``gone`` are old instances the sync could not have cancelled: "" or why not.
 
         Google cancels a series as one event. The sync marks its expanded
         instances itself, but only inside its lookback window, so those that
@@ -939,25 +1001,29 @@ class GoogleReconciliationRunner:
         missing date included, stays a gap.
         """
         if not gone:
-            return set()
+            return {}
         lookback_days = self._settings.calendar_expanded_sync_lookback_days
-        cancelled_at: dict[str, datetime | None] = {}
-        copies: set[str] = set()
+        cancelled_at: dict[str, datetime | str] = {}
+        verdicts = dict.fromkeys(gone, "not_an_old_series_copy")
         for event_id, series_id, ended_at, updated_at, pdw_cancelled_at in self._unedited_copies(pdw, gone):
             if series_id not in cancelled_at:
                 cancelled_at[series_id] = (
-                    None if series_id in live else _series_cancelled_at(service, pdw.calendar_id, series_id, cancelled)
+                    "series_live"
+                    if series_id in live
+                    else _series_cancelled_at(service, pdw.calendar_id, series_id, cancelled)
                 )
             google_cancelled_at = cancelled_at[series_id]
-            if google_cancelled_at is None:
+            if isinstance(google_cancelled_at, str):
+                verdicts[event_id] = google_cancelled_at
                 continue
             itself_cancelled_at = gone[event_id]
             if itself_cancelled_at is not None and itself_cancelled_at < google_cancelled_at:
+                verdicts[event_id] = "before_its_series"
                 continue
             at = min(google_cancelled_at, pdw_cancelled_at)
-            if EPOCH < updated_at < at and ended_at > EPOCH and (at - ended_at).days >= lookback_days:
-                copies.add(event_id)
-        return copies
+            proven = EPOCH < updated_at < at and ended_at > EPOCH and (at - ended_at).days >= lookback_days
+            verdicts[event_id] = "" if proven else "not_before_the_sync_window"
+        return verdicts
 
     def _unedited_copies(
         self, pdw: _PdwItems, event_ids: Iterable[str]
@@ -1088,6 +1154,13 @@ class _PdwItems:
                 return oldest
             after = rows[-1][0]
 
+    def oldest_without(self, item_ids: set[str]) -> datetime | None:
+        return self.warehouse._query(
+            f"SELECT min({self.date_column}) FROM {self.relation} WHERE {self._scope_sql} AND {self.where}"
+            f" AND {self.date_column} <> %s AND NOT {self.id_column} = ANY(%s)",
+            (*self._scope, EPOCH, sorted(item_ids)),
+        )[0][0]
+
     def live(self, item_ids: set[str]) -> set[str]:
         ordered = sorted(item_ids)
         found: set[str] = set()
@@ -1137,8 +1210,8 @@ def _was_moved(event: Mapping[str, Any]) -> bool:
 
 def _series_cancelled_at(
     service: Any, calendar_id: str, series_id: str, cancelled: Mapping[str, datetime]
-) -> datetime | None:
-    """When Google says the series was cancelled; None unless it says both that and when.
+) -> datetime | str:
+    """When Google says the series was cancelled, or why it does not say both that and when.
 
     Google drops old cancellations from its listing, so a series that is not
     in it is looked up. Not found is not a cancellation.
@@ -1155,11 +1228,11 @@ def _series_cancelled_at(
         except HttpError as exc:
             if _http_status(exc) not in (404, 410):
                 raise
-            return None
+            return f"series_{_http_status(exc)}"
         if series.get("status") != "cancelled":
-            return None
+            return "series_live"
         at = event_updated_at(series)
-    return None if at == EPOCH else at
+    return "series_undated" if at == EPOCH else at
 
 
 def gmail_internal_date(service: Any, message_id: str) -> datetime | None:

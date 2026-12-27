@@ -65,6 +65,15 @@ GMAIL_ATTACHMENT_STORAGE_MAX_EXTENSION_LEN = 16
 #: original email. Both are final, so the backfill does not ask again.
 GMAIL_CONTAINER_PART_STATUS = "container_part"
 GMAIL_EMPTY_PART_STATUS = "empty_part"
+#: A full load's unfinished pass, in ``last_sync_type`` with ``last_history_id``
+#: 0: the history id its first pass began at. Code that does not know the prefix
+#: sees a mailbox that was never loaded, and loads it.
+FULL_SYNC_FROM = "full_from:"
+#: Marking a message deleted blanks its text. More held mail than this missing
+#: from a full listing is reported and left alone. A history cursor lasts about a
+#: week, so this leaves room for the deletions of that time.
+FULL_SYNC_DELETION_LIMIT = 2000
+HELD_ID_PAGE_ROWS = 20_000
 T = TypeVar("T")
 
 
@@ -82,6 +91,7 @@ class MailboxSyncSummary:
     attachment_backfill_rows_written: int = 0
     attachments_stored: int = 0
     reconciled_messages: int = 0
+    deletions_not_checked: int = 0
 
 
 @dataclass(frozen=True)
@@ -227,6 +237,7 @@ class GmailPollSummary:
     attachment_backfill_candidates: int = 0
     attachment_backfill_rows_written: int = 0
     full_syncs: int = 0
+    deletions_not_checked: int = 0
     last_errors: dict[str, str] | None = None
 
 
@@ -354,6 +365,8 @@ class GmailSyncRunner:
                     int(backoff),
                     exc,
                 )
+                # Read again: a full load that began in this tick left its cursor there.
+                state = self._warehouse.load_sync_state().get(account.email_address)
                 self._warehouse.insert_sync_state(
                     account=account.email_address,
                     last_history_id=state.last_history_id if state else 0,
@@ -399,7 +412,7 @@ class GmailSyncRunner:
     ) -> MailboxSyncSummary:
         object_store = self._attachment_object_store(account)
         if self._settings.gmail_force_full_sync or not state or state.last_history_id == 0:
-            summary = self._full_sync(account=account, service=service, object_store=object_store)
+            summary = self._full_sync(account=account, service=service, state=state, object_store=object_store)
         else:
             try:
                 summary = self._partial_sync(
@@ -416,7 +429,7 @@ class GmailSyncRunner:
                     account.email_address,
                     state.last_history_id,
                 )
-                summary = self._full_sync(account=account, service=service, object_store=object_store)
+                summary = self._full_sync(account=account, service=service, state=state, object_store=object_store)
         if reconcile_query is not None:
             summary = self._reconcile(
                 account=account, service=service, summary=summary, query=reconcile_query, object_store=object_store
@@ -533,10 +546,29 @@ class GmailSyncRunner:
             return None
 
     def _full_sync(
-        self, *, account: GmailAccount, service, object_store: ObjectStore | None = None
+        self, *, account: GmailAccount, service, state: SyncState | None, object_store: ObjectStore | None = None
     ) -> MailboxSyncSummary:
+        """Load everything the mailbox lists, over as many passes as that takes.
+
+        A pass that fails or is killed is started again. Each skips what the
+        ones before it stored, so history is read from where the first began,
+        and what Gmail dropped in between is looked for once a pass is whole.
+        """
         sync_started_at = datetime.now(tz=UTC)
-        next_history_id = current_history_id(service)
+        if state and state.last_sync_type.startswith(FULL_SYNC_FROM):
+            next_history_id = int(state.last_sync_type.removeprefix(FULL_SYNC_FROM))
+        else:
+            next_history_id = current_history_id(service)
+            # The old time and status: a pass that has not finished is no heartbeat.
+            self._warehouse.insert_sync_state(
+                account=account.email_address,
+                last_history_id=0,
+                last_sync_type=f"{FULL_SYNC_FROM}{next_history_id}",
+                status=state.status if state else "running",
+                error=state.error if state else "",
+                updated_at=state.updated_at if state else EPOCH_UTC,
+            )
+        listed: set[str] = set()
         messages_written = 0
         attachments_written = 0
         attachment_text_chars = 0
@@ -553,6 +585,7 @@ class GmailSyncRunner:
             include_spam_trash=self._settings.gmail_include_spam_trash,
             query=self._settings.gmail_full_sync_query,
         ):
+            listed.update(message_ids)
             existing_message_ids = self._warehouse.existing_message_ids(
                 account=account.email_address,
                 message_ids=message_ids,
@@ -601,17 +634,78 @@ class GmailSyncRunner:
                 len(existing_message_ids),
             )
 
+        deleted_messages = deletions_not_checked = 0
+        # Only a listing of the whole mailbox can say what is no longer in it.
+        if self._settings.gmail_include_spam_trash and not self._settings.gmail_full_sync_query:
+            deleted_messages, deletions_not_checked = self._mark_unlisted_deletions(
+                account=account, service=service, listed=listed, history_id=next_history_id, synced_at=sync_started_at
+            )
+
         return MailboxSyncSummary(
             account=account.email_address,
             sync_type="full",
             next_history_id=next_history_id,
             messages_written=messages_written,
-            deleted_messages=0,
+            deleted_messages=deleted_messages,
             attachments_written=attachments_written,
             attachment_text_chars=attachment_text_chars,
             query=self._settings.gmail_full_sync_query,
             attachments_stored=attachments_stored,
+            deletions_not_checked=deletions_not_checked,
         )
+
+    def _mark_unlisted_deletions(
+        self, *, account: GmailAccount, service, listed: set[str], history_id: int, synced_at: datetime
+    ) -> tuple[int, int]:
+        """Mark held mail that a complete listing lacks and Gmail answers 404 for.
+
+        Returns how many were marked and how many were not looked up. Every
+        answer is in before the first mark, so any other error marks nothing
+        and the pass is made again.
+        """
+        unlisted = [
+            message_id
+            for message_id in held_message_ids(self._warehouse, account=account.email_address)
+            if message_id not in listed
+        ]
+        if not unlisted:
+            return 0, 0
+        reason = ""
+        if len(unlisted) > FULL_SYNC_DELETION_LIMIT:
+            reason = f"that is over the limit of {FULL_SYNC_DELETION_LIMIT}"
+        else:
+            # Another mailbox's login would answer 404 for all of this one's mail.
+            profile = execute_gmail_request(lambda: service.users().getProfile(userId="me").execute())
+            if str(profile.get("emailAddress", "")).lower() != account.email_address.lower():
+                reason = "the login does not name this mailbox as its own"
+        if reason:
+            self._logger.warning(
+                "Full Gmail sync for %s did not list %s messages PDW holds; none was looked up or marked deleted: %s",
+                account.email_address,
+                len(unlisted),
+                reason,
+            )
+            return 0, len(unlisted)
+
+        gone = [
+            message_id
+            for message_id in unlisted
+            if fetch_message_or_none(service, message_id, message_format="minimal") is None
+        ]
+        existing_keys = self._warehouse.existing_attachment_keys(account=account.email_address, message_ids=gone)
+        mark = {"account": account.email_address, "synced_at": synced_at, "history_id": history_id}
+        self._warehouse.insert_messages([deleted_message_row(message_id=message_id, **mark) for message_id in gone])
+        self._warehouse.insert_attachments(
+            [
+                row
+                for message_id in gone
+                for row in deleted_attachment_rows(message_id=message_id, existing_keys=existing_keys, **mark)
+            ]
+        )
+        self._logger.info(
+            "Full Gmail sync for %s marked %s messages Gmail no longer has as deleted", account.email_address, len(gone)
+        )
+        return len(gone), 0
 
     def _partial_sync(
         self, *, account: GmailAccount, service, start_history_id: int, object_store: ObjectStore | None = None
@@ -1009,6 +1103,7 @@ def _accumulate(summary: GmailPollSummary, mailbox: MailboxSyncSummary) -> None:
     summary.attachment_text_chars += mailbox.attachment_text_chars
     summary.attachment_backfill_candidates += mailbox.attachment_backfill_candidates
     summary.attachment_backfill_rows_written += mailbox.attachment_backfill_rows_written
+    summary.deletions_not_checked += mailbox.deletions_not_checked
     if mailbox.sync_type == "full":
         summary.full_syncs += 1
 
@@ -1171,6 +1266,21 @@ def iter_full_message_id_batches(
         page_token = response.get("nextPageToken")
         if not page_token:
             return
+
+
+def held_message_ids(warehouse, *, account: str) -> Iterator[str]:
+    """Every live message id PDW holds of a mailbox, a page of the primary key at a time."""
+    after = ""
+    while True:
+        rows = warehouse._query(
+            "SELECT message_id FROM @gmail_messages WHERE account = %s AND message_id > %s AND is_deleted = 0"
+            f" ORDER BY message_id LIMIT {HELD_ID_PAGE_ROWS}",
+            (account, after),
+        )
+        yield from (row[0] for row in rows)
+        if len(rows) < HELD_ID_PAGE_ROWS:
+            return
+        after = rows[-1][0]
 
 
 def load_incremental_message_ids(*, service, start_history_id: int, page_size: int) -> tuple[set[str], int]:
