@@ -638,7 +638,7 @@ class GmailSyncRunner:
         # Only a listing of the whole mailbox can say what is no longer in it.
         if self._settings.gmail_include_spam_trash and not self._settings.gmail_full_sync_query:
             deleted_messages, deletions_not_checked = self._mark_unlisted_deletions(
-                account=account, service=service, listed=listed, history_id=next_history_id, synced_at=sync_started_at
+                account=account, service=service, listed=listed, history_id=next_history_id
             )
 
         return MailboxSyncSummary(
@@ -655,7 +655,7 @@ class GmailSyncRunner:
         )
 
     def _mark_unlisted_deletions(
-        self, *, account: GmailAccount, service, listed: set[str], history_id: int, synced_at: datetime
+        self, *, account: GmailAccount, service, listed: set[str], history_id: int
     ) -> tuple[int, int]:
         """Mark held mail that a complete listing lacks and Gmail answers 404 for.
 
@@ -693,8 +693,9 @@ class GmailSyncRunner:
             if fetch_message_or_none(service, message_id, message_format="minimal") is None
         ]
         existing_keys = self._warehouse.existing_attachment_keys(account=account.email_address, message_ids=gone)
-        mark = {"account": account.email_address, "synced_at": synced_at, "history_id": history_id}
-        self._warehouse.insert_messages([deleted_message_row(message_id=message_id, **mark) for message_id in gone])
+        # The time of the marks: the timeline would not look back to the start of a long pass.
+        mark = {"account": account.email_address, "synced_at": datetime.now(tz=UTC), "history_id": history_id}
+        # The messages last: a pass that is cut short finds its unfinished work by them.
         self._warehouse.insert_attachments(
             [
                 row
@@ -702,6 +703,7 @@ class GmailSyncRunner:
                 for row in deleted_attachment_rows(message_id=message_id, existing_keys=existing_keys, **mark)
             ]
         )
+        self._warehouse.insert_messages([deleted_message_row(message_id=message_id, **mark) for message_id in gone])
         self._logger.info(
             "Full Gmail sync for %s marked %s messages Gmail no longer has as deleted", account.email_address, len(gone)
         )
