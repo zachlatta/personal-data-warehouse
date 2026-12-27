@@ -483,6 +483,7 @@ func (s *PostgresStore) GetRequest(ctx context.Context, id string, page Mutation
 	mutations = s.hydrateGmailSettingsPreviews(ctx, mutations)
 	mutations = hydratePrintDocuments(mutations)
 	s.hydrateThermostatPreviews(ctx, mutations)
+	s.hydrateCalendarDeletions(ctx, mutations)
 	request.Mutations = mutations
 	return request, nil
 }

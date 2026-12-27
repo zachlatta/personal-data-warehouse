@@ -190,8 +190,11 @@ function autolinked(text) {
 }
 
 function renderCalendar(mutation) {
-  const preview = V.asMap(V.asMap(mutation.preview).event);
   const operation = V.calendarOperation(mutation);
+  const stored = V.asMap(V.asMap(mutation.preview).calendar_copy);
+  const deletion = operation === "delete";
+  const preview = V.asMap(V.asMap(mutation.preview).event);
+  const event = deletion ? stored : preview;
   const verb = V.calendarVerbForOperation(operation);
   const calendarID = V.str(preview.calendar_id) || "primary";
   const sendUpdates = V.str(preview.send_updates) || "all";
@@ -207,11 +210,22 @@ function renderCalendar(mutation) {
   article.appendChild(banner);
 
   const body = h("div", "cal-body");
-  body.appendChild(h("h3", "cal-title", V.calendarTitle(mutation, preview, operation, verb)));
+  body.appendChild(h("h3", "cal-title", V.calendarTitle(mutation, event, operation, verb)));
   if (V.trimStr(mutation.reason)) body.appendChild(h("p", "mreason", mutation.reason.trim()));
   if (mutation.error) body.appendChild(h("p", "bad", mutation.error));
 
-  const when = V.calendarWhen(preview);
+  if (deletion) {
+    const age = stored.synced_at ? "synced " + formatWhen(stored.synced_at) : "sync time unknown";
+    const source = "PDW’s stored copy · " + age;
+    const scope = stored.occurrence ? " · One occurrence" : V.stringSlice(stored.recurrence).length ? " · Entire series" : "";
+    const note = stored.state === "found" ? source + scope
+      : stored.state === "cancelled" ? source + " · Already cancelled."
+      : stored.state === "missing" ? "Event not found in PDW’s stored calendar."
+      : "Could not load PDW’s stored copy of this event.";
+    body.appendChild(h("p", stored.state === "found" ? "note" : "warn", note));
+  }
+  const when = V.calendarWhen(event);
+  if (deletion && stored.state === "found" && !when) body.appendChild(h("p", "warn", "Time unavailable."));
   if (when) {
     const block = h("div", "cal-when");
     block.appendChild(h("span", "cal-icon", "🗓"));
@@ -227,7 +241,7 @@ function renderCalendar(mutation) {
   const notify = h("li", "notify-" + V.notifyClass(sendUpdates));
   notify.appendChild(h("span", "", V.notifyIcon(sendUpdates) + " ")); notify.appendChild(h("span", "lab", "Notifications ")); notify.appendChild(h("span", "", V.sendUpdatesLabel(sendUpdates)));
   meta.appendChild(notify);
-  const rrules = V.stringSliceForList(preview.recurrence);
+  const rrules = V.stringSliceForList(event.recurrence);
   if (rrules.length) { const r = h("li"); r.appendChild(h("span", "", "🔁 ")); r.appendChild(h("span", "lab", "Repeats ")); r.appendChild(h("span", "", V.humanRecurrence(rrules))); meta.appendChild(r); }
   body.appendChild(meta);
 
@@ -241,7 +255,11 @@ function renderCalendar(mutation) {
     d.appendChild(p); body.appendChild(d);
   }
 
-  const attendees = V.calendarAttendees(preview.attendees);
+  const attendees = V.calendarAttendees(event.attendees);
+  if (deletion && stored.state === "found") {
+    if (stored.attendeesOmitted) body.appendChild(h("p", "warn", "The stored guest list is incomplete."));
+    else if (!attendees.length) body.appendChild(h("p", "note", "No guests listed."));
+  }
   if (attendees.length) {
     const sect = h("div", "cal-sect"); sect.appendChild(h("h4", "", "Guests (" + attendees.length + ")"));
     const ul = h("ul", "cal-attendees");
@@ -278,7 +296,7 @@ function renderCalendar(mutation) {
       table.appendChild(tbody); sect.appendChild(table); body.appendChild(sect);
     }
   }
-  if (operation === "delete") {
+  if (deletion && stored.state !== "cancelled") {
     const warn = h("div", "cal-sect cal-delete");
     warn.appendChild(h("strong", "", "This event will be cancelled. "));
     warn.appendChild(document.createTextNode(V.deleteNotificationSentence(sendUpdates)));

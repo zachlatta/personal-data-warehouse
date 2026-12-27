@@ -1,7 +1,10 @@
 package mutations
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
+	"time"
 )
 
 func calendarEventPreview(event map[string]any, operation string, calendarID string, sendUpdates string, eventID string, expectedEtag string) map[string]any {
@@ -90,4 +93,76 @@ func calendarAttendeeEntry(item map[string]any) map[string]any {
 		entry["additionalGuests"] = additionalGuests
 	}
 	return entry
+}
+
+// Expanded occurrences have their own event_id. Never substitute the series
+// master, even when an occurrence has not been synced yet. All changes on
+// the page share one timeout, including time spent waiting for a connection.
+func (s *PostgresStore) hydrateCalendarDeletions(ctx context.Context, mutations []Mutation) {
+	var targets []map[string]any
+	for i, m := range mutations {
+		if m.Operation != CalendarDeleteEventOperation {
+			continue
+		}
+		mutations[i].Preview = emptyMap(m.Preview)
+		mutations[i].Preview["calendar_copy"] = map[string]any{"state": "unavailable"}
+		targets = append(targets, map[string]any{
+			"idx": i, "account": m.Account, "calendar_id": normalizeCalendarID(stringFromAny(m.Payload["calendar_id"])),
+			"event_id": m.Payload["event_id"],
+		})
+	}
+	if len(targets) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	raw, err := json.Marshal(targets)
+	if err != nil {
+		return
+	}
+	rows, err := queryContext(ctx, s.db, `
+		SELECT t.idx, e.event_id IS NOT NULL, COALESCE(e.status = 'cancelled' OR e.is_deleted = 1, false),
+		       COALESCE(e.summary, ''), COALESCE(e.recurring_event_id <> '', false),
+		       COALESCE(e.synced_at, 'epoch'), COALESCE(e.raw_json, '{}')
+		FROM jsonb_to_recordset($1::jsonb) AS t(idx int, account text, calendar_id text, event_id text)
+		LEFT JOIN LATERAL (
+			SELECT event_id, status, is_deleted, summary, recurring_event_id, synced_at, raw_json FROM @calendar_events c
+			WHERE c.account = t.account AND c.event_id = t.event_id AND
+			  (c.calendar_id = t.calendar_id OR
+			   ((t.calendar_id = 'primary' OR lower(t.calendar_id) = lower(t.account)) AND
+			    (c.calendar_id = 'primary' OR lower(c.calendar_id) = lower(t.account))))
+			ORDER BY c.sync_version DESC, (c.calendar_id = t.calendar_id) DESC LIMIT 1
+		) e ON true`, string(raw))
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	copies := make(map[int]map[string]any)
+	for rows.Next() {
+		var index int
+		var found, cancelled, occurrence bool
+		var title, event string
+		var synced time.Time
+		if err := rows.Scan(&index, &found, &cancelled, &title, &occurrence, &synced, &event); err != nil {
+			return
+		}
+		stored := map[string]any{"state": "missing"}
+		if found {
+			stored = map[string]any{"state": "found", "summary": title, "occurrence": occurrence, "synced_at": nullableTime(synced)}
+			if cancelled {
+				stored["state"] = "cancelled"
+			}
+			invite := decodeJSONMap([]byte(event))
+			for _, key := range []string{"start", "end", "recurrence", "attendeesOmitted"} {
+				stored[key] = invite[key]
+			}
+			stored["attendees"] = calendarAttendeesPreview(invite["attendees"])
+		}
+		copies[index] = stored
+	}
+	if rows.Err() == nil {
+		for index, stored := range copies {
+			mutations[index].Preview["calendar_copy"] = stored
+		}
+	}
 }

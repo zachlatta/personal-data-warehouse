@@ -204,12 +204,9 @@ func TestCreateRequestFillsContactPreviewFromTheSyncedCard(t *testing.T) {
 	}
 }
 
-// Calendar availability is hydrated on every read rather than frozen at
-// proposal time. That makes an already-pending request reflect a meeting that
-// landed later, and it upgrades old requests that predate the day view.
-func TestGetRequestHydratesCalendarCreateWithTheOwnersWholeDay(t *testing.T) {
-	store := testStore(t)
-	ctx := context.Background()
+func ensureCalendarEventsForReview(t *testing.T, store *PostgresStore) {
+	t.Helper()
+	ctx := t.Context()
 	if _, err := store.db.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+warehouse.QuoteIdent(warehouse.SchemaOf("calendar_events"))); err != nil {
 		t.Skipf("cannot create the calendar schema in this database: %v", err)
 	}
@@ -225,6 +222,125 @@ func TestGetRequestHydratesCalendarCreateWithTheOwnersWholeDay(t *testing.T) {
 	`); err != nil {
 		t.Skipf("cannot create calendar_events in this database: %v", err)
 	}
+}
+
+func TestCalendarDeletionPrimaryAliases(t *testing.T) {
+	store := testStore(t)
+	ensureCalendarEventsForReview(t, store)
+	ctx := t.Context()
+	account := fmt.Sprintf("owner-%d@example.com", time.Now().UnixNano())
+	other := "other-" + account
+	if _, err := execContext(ctx, store.db, `
+		INSERT INTO @calendar_events (account, calendar_id, event_id, summary, sync_version)
+		VALUES ($1, $1, 'by-address', 'Stored by address', 1),
+		       ($1, 'primary', 'by-key', 'Stored by key', 1),
+		       ($1, upper($1), 'mixed', 'Mixed case', 1),
+		       ($1, $2, 'by-key', 'Secondary calendar', 2),
+		       ($2, 'primary', 'by-key', 'Other account', 3),
+		       ($2, 'primary', 'absent', 'Other account only', 1),
+		       ($1, $2, 'absent', 'Secondary only', 1)
+	`, account, other); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ calendar, event, want string }{
+		{"primary", "by-address", "Stored by address"},
+		{account, "by-key", "Stored by key"},
+		{strings.ToUpper(account), "by-key", "Stored by key"},
+		{"primary", "mixed", "Mixed case"},
+		{other, "by-key", "Secondary calendar"},
+		{other, "by-address", ""},
+		{account, "absent", ""},
+		{"primary", "absent", ""},
+	} {
+		ms := []Mutation{{Operation: CalendarDeleteEventOperation, Account: account,
+			Payload: map[string]any{"calendar_id": tc.calendar, "event_id": tc.event}}}
+		store.hydrateCalendarDeletions(ctx, ms)
+		got := mapFromAny(ms[0].Preview["calendar_copy"])
+		wantState := "found"
+		if tc.want == "" {
+			wantState = "missing"
+		}
+		if got["state"] != wantState || stringFromAny(got["summary"]) != tc.want {
+			t.Errorf("calendar %q event %q: got %v %q, want %s %q", tc.calendar, tc.event, got["state"], stringFromAny(got["summary"]), wantState, tc.want)
+		}
+	}
+}
+
+func TestCalendarDeletionPreviewOnRead(t *testing.T) {
+	store := testStore(t)
+	ctx := t.Context()
+	ensureCalendarEventsForReview(t, store)
+	account := fmt.Sprintf("calendar-%d@example.com", time.Now().UnixNano())
+	const occurrence = "workshop_20320209T200000Z"
+	changes := []MutationInput{}
+	for _, id := range []string{occurrence, "missing", "past", "series"} {
+		changes = append(changes, MutationInput{Type: CalendarDeleteEventOperation, Account: account, CalendarID: "primary", EventID: id})
+	}
+	r, err := store.CreateRequest(ctx, CreateRequestInput{Title: "Example changes", Reason: "test", RequestedBy: "test", Mutations: changes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := execContext(ctx, store.db, `
+		INSERT INTO @calendar_events (account, calendar_id, event_id, recurring_event_id, status, is_deleted,
+			summary, raw_json, synced_at, sync_version)
+		VALUES ($1, $1, $2, 'workshop', 'confirmed', 0, 'Example meeting',
+			'{"start":{"dateTime":"2032-02-09T12:00:00","timeZone":"America/Los_Angeles"},"end":{"dateTime":"2032-02-09T13:00:00","timeZone":"America/Los_Angeles"},"attendees":[{"email":"guest@example.com"}],"description":"unrelated"}', now() - interval '8 minutes', 2),
+			($1, 'primary', 'workshop', '', 'confirmed', 0, 'Master', '{}', now(), 1),
+			($1, 'other', 'missing', '', 'confirmed', 0, 'Other calendar', '{}', now(), 1),
+			($1, 'primary', 'past', '', 'cancelled', 1, '', '{}', now(), 1),
+			($1, 'primary', 'series', '', 'confirmed', 0, 'Example series', '{"recurrence":["RRULE:FREQ=DAILY"],"start":{"date":"2032-04-05"}}', now(), 1)
+	`, account, occurrence); err != nil {
+		t.Fatal(err)
+	}
+	get := func() []Mutation {
+		t.Helper()
+		read, err := store.GetRequest(ctx, r.ID, AllMutations)
+		if err != nil || len(read.Mutations) != len(changes) {
+			t.Fatalf("read %d changes: %v", len(read.Mutations), err)
+		}
+		return read.Mutations
+	}
+	ms := get()
+	for i, state := range []string{"found", "missing", "cancelled", "found"} {
+		m := ms[i]
+		copy := mapFromAny(m.Preview["calendar_copy"])
+		if copy["state"] != state || !reflect.DeepEqual(m.Payload, r.Mutations[i].Payload) {
+			t.Errorf("change %d: copy=%v payload=%v", i, copy, m.Payload)
+		}
+	}
+	copy := mapFromAny(ms[0].Preview["calendar_copy"])
+	if copy["summary"] != "Example meeting" || copy["occurrence"] != true || stringFromAny(copy["synced_at"]) == "" || copy["description"] != nil ||
+		mapFromAny(copy["start"])["timeZone"] != "America/Los_Angeles" || mapFromAny(copy["end"])["dateTime"] != "2032-02-09T13:00:00" ||
+		len(mapSliceFromAny(copy["attendees"])) != 1 {
+		t.Errorf("occurrence details = %v", copy)
+	}
+	if mapFromAny(ms[3].Preview["calendar_copy"])["recurrence"] == nil {
+		t.Error("series scope missing")
+	}
+
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := execContext(ctx, tx, "LOCK TABLE @calendar_events IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	blocked := get()
+	if elapsed := time.Since(started); elapsed > 2*time.Second || mapFromAny(blocked[0].Preview["calendar_copy"])["state"] != "unavailable" {
+		t.Errorf("locked source: %v after %v", blocked[0].Preview, elapsed)
+	}
+}
+
+// Calendar availability is hydrated on every read rather than frozen at
+// proposal time. That makes an already-pending request reflect a meeting that
+// landed later, and it upgrades old requests that predate the day view.
+func TestGetRequestHydratesCalendarCreateWithTheOwnersWholeDay(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	ensureCalendarEventsForReview(t, store)
 	account := fmt.Sprintf("calendar-preview-%d@example.test", time.Now().UnixNano())
 	if _, err := execContext(ctx, store.db, `
 		INSERT INTO @calendar_events (

@@ -425,3 +425,29 @@ test("a decided reply shows its whole body at once", async () => {
   assert.match(frames(container)[0], /Attached\./);
   assert.equal(buttons().some((label) => /Approve/.test(label)), false);
 });
+
+test("calendar deletion explains the stored copy or its absence and keeps both decisions", async () => {
+  for (const [state, message] of [["found", /PDW.*stored copy.*8m ago/i], ["cancelled", /already cancelled/i],
+    ["missing", /not found/i], ["unavailable", /could not load/i]]) {
+    const request = structuredClone(pendingEvent);
+    const m = request.mutations[0];
+    const title = "<img src=x onerror=alert(1)>";
+    m.operation = "calendar.delete_event";
+    m.payload = { calendar_id: "primary", event_id: "sample" };
+    m.preview = { event: m.payload, calendar_copy: { state, ...(state === "found" ? {
+      summary: title, occurrence: true, synced_at: new Date(Date.now() - 480000).toISOString(),
+      start: { dateTime: "2032-02-09T12:00", timeZone: "America/Los_Angeles" },
+      attendees: [{ email: "guest@example.com", displayName: title }],
+    } : {}) } };
+    const { container, view, buttons } = open({ ahead: Promise.resolve(request) });
+    await view.ready;
+    assert.match(container.textContent, message);
+    assert.deepEqual(buttons(), ["Approve 1", "Deny"]);
+    if (state !== "found") continue;
+    assert.ok(container.textContent.includes(title));
+    assert.equal(container.all((n) => n.tagName === "IMG").length, 0);
+    assert.match(container.textContent, /one occurrence/i);
+    assert.match(container.textContent, /12:00 PM PST/);
+    assert.match(container.textContent, /guest@example\.com/);
+  }
+});
