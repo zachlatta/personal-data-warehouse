@@ -1,14 +1,10 @@
-"""Agent-container vision enrichment for stored file attachments.
+"""Vision enrichment for stored attachments and photo thumbnails.
 
-A single source-agnostic pipeline scans a source's attachment table for image
-(and scanned-PDF) blobs that have no useful searchable text yet, runs each
-through the sandboxed agent container (codex/claude CLI), and upserts the
-structured result into the shared ``file_attachment_enrichments`` table under
-its own ``ai_provider``/``ai_model``/``ai_prompt_version`` audit row. Candidate
-completion is keyed by provider + prompt version, so changing the runtime model
-does not silently reprocess the entire historical corpus. Timeline adapters fold
-those enrichment rows into the parent event's search document, which is what
-feeds ``search_text()``.
+The runner scans the attachment and photo marts, reuses a finished reading
+of the same original when possible and otherwise runs the sandboxed agent.
+By default a completed reading for the same bytes and provider satisfies any
+prompt version. Timeline adapters fold the text in ``file_attachment_enrichments``
+into the parent event's search document.
 
 Each source (Gmail attachments, WhatsApp media, …) is described by a
 :class:`FileEnrichmentSource` that names its candidate table and the columns the
@@ -857,7 +853,7 @@ class FileAttachmentEnrichmentRunner:
         return status
 
     def _sync_claimed_original(self, candidate: Mapping[str, Any], *, original: str) -> str | None:
-        # A forced pass is a deliberate reread, so it does not settle for a copy.
+        # A forced pass skips cross-task reuse but still checks its own claim.
         if not self._force_prompt_version:
             content_sha256 = str(candidate.get("content_sha256", ""))
             forms = sorted({content_sha256, original, *self._photo_forms(original)})
@@ -895,7 +891,7 @@ class FileAttachmentEnrichmentRunner:
         rows = self._warehouse._query_dicts(
             f"""
             SELECT content_sha256, ai_provider, text, text_extraction_status, ai_processed_at
-            FROM {ENRICHMENT_TABLE}
+            FROM @{ENRICHMENT_TABLE}
             WHERE content_sha256 = ANY(%s)
               AND starts_with(ai_provider, 'agent_')
               AND ai_prompt_version <> ''
@@ -1223,8 +1219,7 @@ def load_file_enrichment_candidates(
     retry_terminal: bool = False,
     force_prompt_version: bool = False,
 ) -> list[dict[str, Any]]:
-    """Image (or scanned-PDF) attachments stored in the object store that have
-    no completed agent enrichment yet."""
+    """Stored images and PDFs still due for a reading or a copy for this provider."""
     error_window_sql, error_window_params = _error_window_clause(error_window_days)
     terminal_exclusion_sql, terminal_params = _terminal_exclusion_clause(
         source.sha_column,
@@ -1301,7 +1296,7 @@ def has_file_enrichment_candidate(
     retry_terminal: bool = False,
     force_prompt_version: bool = False,
 ) -> bool:
-    """Return whether at least one stored attachment needs agent enrichment."""
+    """Return whether any stored image or PDF is due for a reading or a copy."""
     error_window_sql, error_window_params = _error_window_clause(error_window_days)
     terminal_exclusion_sql, terminal_params = _terminal_exclusion_clause(
         source.sha_column,

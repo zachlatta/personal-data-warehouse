@@ -1,9 +1,4 @@
-"""An original that reaches PDW as a photo and as an attachment is paid for once.
-
-The photo task reads a thumbnail and the attachment tasks read the original, so
-their checksums differ. These run both on a real warehouse with a fake agent.
-Every value is invented.
-"""
+"""Exercise the photo and attachment workers against Postgres with a fake agent."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta

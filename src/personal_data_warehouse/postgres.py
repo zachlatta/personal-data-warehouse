@@ -6532,11 +6532,7 @@ class PostgresWarehouse(PipelineHealthViews):
         self._ensure_search_views_if_possible()
 
     def ensure_file_attachment_enrichment_tables(self) -> None:
-        """Ensure the shared file_attachment_enrichments table exists.
-
-        Used by the source-agnostic attachment enrichment runner so it can write
-        results without depending on any one source's ensure_* path.
-        """
+        """Ensure shared attachment storage and the photo view used for reuse."""
         self._ensure_table_group(["file_attachment_enrichments", "audio_transcripts"])
         # The runner looks for a photo's reading of the same original.
         if "original_content_sha256" not in self._present_columns("photo_canonical_renditions"):
@@ -13152,7 +13148,7 @@ class PostgresWarehouse(PipelineHealthViews):
         self._ensure_indexes(tables)
 
     def _present_columns(self, table: str) -> set[str]:
-        """The columns a cataloged table has right now (a catalog read, no lock)."""
+        """The columns a cataloged table or view has right now (a catalog read, no lock)."""
         rel = canonical_relation(table).with_namespace(self._schema)
         return {
             str(row[0])
@@ -18015,7 +18011,7 @@ class PostgresWarehouse(PipelineHealthViews):
         lease_seconds: int,
         reopen_completed_run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Atomically claim a paid AI processing run for (content_sha256, task_type, prompt_version).
+        """Atomically claim a run or its original file by (content_sha256, task_type, prompt_version).
 
         At most one worker can hold an active or completed claim for a given key.
         Failed claims and expired in_progress leases (from crashed or restarted
@@ -18198,7 +18194,7 @@ class PostgresWarehouse(PipelineHealthViews):
         prompt_version: str,
         run_id: str,
     ) -> None:
-        """Delete a claim owned by run_id when its subject was purged in flight."""
+        """Delete a claim only if run_id still owns it."""
         self._command(
             """
             DELETE FROM @agent_claims

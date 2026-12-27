@@ -316,7 +316,7 @@ def test_an_attachments_stored_full_reading_is_copied_instead_of_paid_for(wareho
     one.sync(provider="claude")
     assert one.agent.calls == 1
 
-    # The claim is shared by every provider, so this finds it completed and its log masked.
+    # The second provider finds the full reading before it needs the masked log.
     one.sync(provider="codex")
 
     assert one.agent.calls == 1

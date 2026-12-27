@@ -1861,8 +1861,9 @@ Attachments that cannot be extracted still get metadata rows with `text_extracti
 `gmail_attachment_enrichments`: the same agent-vision pipeline now also enriches downloaded
 WhatsApp image/PDF media (the `whatsapp_media_enrichment` asset), keyed by `content_sha256`
 under each source's own `task_type`/`prompt_version`. A file finished under any prompt version or
-source is not read again, and a photo and an attachment that are the same original file share one
-paid reading: the second is stored as a copy with `is_reused = 1`. The agent can look up names and the parent message with the read-only
+source is not read again by default. A [photo linked to the same original](docs/agents/other-sources.md#one-original-one-paid-reading)
+can share that reading. The second row has `is_reused = 1`.
+The agent can look up names and the parent message with the read-only
 `pdw` CLI. See `file_attachment_enrichment.py`.
 
 ## Pipeline Freshness and Health

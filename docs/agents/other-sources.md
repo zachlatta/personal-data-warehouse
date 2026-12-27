@@ -107,10 +107,9 @@ WhatsApp SQL starting points are `base_whatsapp.messages`, `base_whatsapp.chats`
 a once-per-run-window `get_joined_groups()` dump in the client (history sync never carries
 them); `whatsapp_chats.name` is preserved against later empty-name history rows.
 
-Downloaded WhatsApp image (and document-PDF) media is enriched the same way Gmail attachments
-are: the `whatsapp_media_enrichment` asset (`defs/whatsapp_media_enrichment.py`) scans
-`whatsapp_media_items` for stored blobs (`is_missing = 0`), runs each through the agent-container
-vision pipeline, and upserts the structured text into the shared `file_attachment_enrichments`
+The `whatsapp_media_enrichment` asset (`defs/whatsapp_media_enrichment.py`) reads stored
+WhatsApp images and PDFs from `marts_files.attachments`. Like Gmail, it runs the shared
+vision pipeline and upserts the structured text into the `file_attachment_enrichments`
 table — the renamed, source-agnostic successor to `gmail_attachment_enrichments` that both Gmail
 and WhatsApp write to (keyed by `content_sha256` + `ai_provider`/`ai_model`/`ai_prompt_version`,
 each source under its own `task_type`/`prompt_version`; bytes already finished under any prompt
@@ -118,25 +117,6 @@ version or source are not read again unless the runner gets `force_prompt_versio
 and candidate query all live in `file_attachment_enrichment.py`; each source is a
 `FileEnrichmentSource` descriptor. That enrichment text is folded into the parent WhatsApp
 message's timeline search document and surfaced by `search_text()` under `source = 'whatsapp'`.
-
-### One original, one paid reading
-
-The photo task reads a 1280px thumbnail and the attachment tasks read the original, so the two
-checksums differ. `marts_photos.canonical_renditions.original_content_sha256` is the exact file a
-thumbnail was rendered from (`thumbnail_source_sha256`, recorded when it is made; for older
-thumbnails, the photo's only still). It is `''` when that is unknown, and then nothing is shared:
-one photo can hold files merged because they look alike, and `best_file_sha256` can change after
-the thumbnail was made, so neither proves the same file.
-
-Before paying, `FileAttachmentEnrichmentRunner` takes a short claim on the original's checksum
-(`task_type = 'original_file_reading'` in `ops.ai_processing_claims`), then looks for a finished
-reading of any form of it, then for another task's logged run whose worker died before storing it.
-What it finds is stored for this item with `is_reused = 1`, redacted if the item is a photo, and no
-agent runs. The claim also keeps two attachment sources from buying the same bytes. It is deleted
-when the reader finishes and expires with its lease if the reader died. A failed, unreadable or
-unsupported form says nothing about the other. `force_prompt_version=True` rereads on purpose and
-copies nothing. Count paid readings from `ops.ai_processing_agent_runs` and free ones from
-`derived_enrichment.file_attachment_enrichments.is_reused`.
 
 ## Hacker News (his items, his lists, and every discussion under them)
 
@@ -242,10 +222,28 @@ attachment source: add its UNION branch to `marts_files.attachments`
 (`_ensure_files_mart_views`), then define a `FileEnrichmentSource` whose `table` is
 `marts_files_attachments` and whose `stored_predicate` is `a.source = '<source>' AND
 a.is_stored = 1` (the descriptor exists only to give that source its own task_type/prompt
-version), and wire a Dagster asset/sensor that runs `FileAttachmentEnrichmentRunner` with it —
-see `defs/gmail_attachment_enrichment.py` and `defs/whatsapp_media_enrichment.py`. The table
+version). Register it in `FILE_ENRICHMENT_SOURCES` for crash recovery and include its task in
+the C32 check in `scripts/contract_audit.py`. Wire a Dagster asset/sensor that runs
+`FileAttachmentEnrichmentRunner` with it, as in `defs/gmail_attachment_enrichment.py`
+and `defs/whatsapp_media_enrichment.py`. The table
 rename migrates in place via `ensure_*` (`ALTER TABLE IF EXISTS … RENAME`), preserving
 existing rows.
+
+### One original, one paid reading
+
+The photo task reads a 1280px thumbnail. `marts_photos.canonical_renditions.original_content_sha256`
+names the file it came from, recorded as `thumbnail_source_sha256` when the thumbnail is made.
+For older thumbnails the view uses the only distinct still file, or `''` if ambiguous.
+Lookalike files can share a photo and `best_file_sha256` can change after rendering.
+
+Before paying, `FileAttachmentEnrichmentRunner` claims the original's checksum (the thumbnail's
+if unknown) under `original_file_reading` in `ops.ai_processing_claims`. It checks for a stored
+reading, then for a valid answer another task logged before a crash. The runner marks copies
+with `is_reused = 1` and redacts photo text. It releases the claim on finish. If it dies, the
+lease expires. A failed, unreadable or unsupported form leaves the other eligible.
+`force_prompt_version=True` skips cross-task reuse but still checks for the requested version.
+Count paid runs in `ops.ai_processing_agent_runs` and copies in
+`derived_enrichment.file_attachment_enrichments`.
 
 ## GitHub (his acts, and the threads they live in)
 
