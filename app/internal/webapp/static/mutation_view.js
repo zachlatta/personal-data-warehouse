@@ -255,7 +255,12 @@ export function withOwnError(request, mutation) {
 // "mixed" when members disagree on status.
 export function groupMutations(mutations) {
   const items = []; const gmail = new Map(); const contacts = new Map();
-  for (const mutation of mutations || []) {
+  for (let mutation of mutations || []) {
+    if (mutation.status === "rejected" && mutation.error === "removed during review") {
+      mutation = { ...mutation, status: "removed" };
+    }
+    // A removed change must not turn a waiting or decided group into "mixed".
+    const accountKey = mutation.status === "removed" ? "removed\0" + mutation.account : mutation.account;
     if (isGmailThreadMutation(mutation)) {
       const payload = asMap(mutation.payload);
       const labelChangeKey = mutation.operation === GMAIL_MODIFY_THREAD_LABELS
@@ -265,7 +270,7 @@ export function groupMutations(mutations) {
           stringSlice(payload.remove_labels),
         ])
         : "";
-      const key = mutation.operation + "\0" + mutation.account + "\0" + labelChangeKey;
+      const key = mutation.operation + "\0" + accountKey + "\0" + labelChangeKey;
       let group = gmail.get(key);
       if (!group) {
         group = { kind: "gmail", operation: mutation.operation, account: mutation.account, status: mutation.status, mutations: [] };
@@ -276,10 +281,10 @@ export function groupMutations(mutations) {
       continue;
     }
     if (isContactMutation(mutation)) {
-      let group = contacts.get(mutation.account);
+      let group = contacts.get(accountKey);
       if (!group) {
         group = { kind: "contact", account: mutation.account, status: mutation.status, mutations: [] };
-        contacts.set(mutation.account, group); items.push(group);
+        contacts.set(accountKey, group); items.push(group);
       }
       if (group.status !== mutation.status) group.status = "mixed";
       group.mutations.push(mutation);

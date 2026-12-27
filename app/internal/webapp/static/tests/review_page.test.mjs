@@ -9,6 +9,8 @@ class Node {
   }
   get children() { return this.childNodes.filter((node) => node.tagName); }
   get firstChild() { return this.childNodes[0] || null; }
+  value = "";
+  removeChild(node) { this.childNodes.splice(this.childNodes.indexOf(node), 1); }
   get textContent() { return this.own + this.childNodes.map((node) => node.textContent).join(""); }
   set textContent(value) { this.childNodes = []; this.own = String(value); }
   appendChild(node) {
@@ -450,4 +452,38 @@ test("calendar deletion explains the stored copy or its absence and keeps both d
     assert.match(container.textContent, /12:00 PM PST/);
     assert.match(container.textContent, /guest@example\.com/);
   }
+});
+
+for (const status of ["approved", "rejected"]) {
+  test("deciding updates every waiting badge and preserves a removal when " + status, async () => {
+    const request = structuredClone(pendingEvent);
+    const [first] = request.mutations;
+    request.mutations.push({ ...first, id: "second" }, { ...first, id: "excluded", status: "rejected", error: "removed during review" });
+    const box = new Node("div");
+    createReviewForm(box, { requestId: request.id, status: request.status, pending: true, request, mutations: 3 },
+      { tell() {}, decide: async () => ({ status }) }).render();
+    find(box, status === "approved" ? "Approve" : "Reject").click();
+    find(box, "Confirm").click();
+    await new Promise((resolve) => setTimeout(resolve));
+    const labels = box.all((n) => n.className.startsWith("mpill ")).map((n) => n.textContent);
+    const expected = status === "approved" ? "Approved" : "Rejected";
+    assert.deepEqual(labels, [expected, expected, "Removed"]);
+    assert.match(box.textContent, /removed during review/);
+    assert.doesNotMatch(box.textContent, /Pending review|Succeeded/);
+  });
+}
+
+test("deciding updates grouped badges separately from a removed thread", async () => {
+  const change = { provider: "gmail", operation: "gmail.archive_threads", account: "user@example.com" };
+  const request = { status: "pending_review", mutations: [
+    { ...change, id: "first", status: "pending_review" },
+    { ...change, id: "second", status: "rejected", error: "removed during review" },
+  ] };
+  const box = new Node("div");
+  createReviewForm(box, { status: request.status, pending: true, request, mutations: 2 },
+    { tell() {}, decide: async () => ({ status: "approved" }) }).render();
+  find(box, "Approve").click();
+  find(box, "Confirm").click();
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(box.all((n) => n.className.startsWith("mpill ")).map((n) => n.textContent), ["Approved", "Removed"]);
 });

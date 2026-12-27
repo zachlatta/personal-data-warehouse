@@ -368,7 +368,12 @@ export function createReviewForm(box, page, host) {
     chain.then(() => send(() => host.decide(action, action === "reject" ? ui.reason.value.trim() : ""))).then((body) => {
       page.status = body.status || (action === "approve" ? "approved" : "rejected");
       if (typeof body.revision === "number" && body.revision > 0) page.revision = body.revision;
-      if (page.request) page.request.status = page.status;
+      if (page.request) {
+        page.request.status = page.status;
+        for (const mutation of page.request.mutations || []) {
+          if (mutation.status === "pending_review") mutation.status = page.status;
+        }
+      }
       page.pending = false;
       renderDecided(action === "approve" ? "Approved. It runs shortly." : "Rejected.", "ok-msg", true);
     }).catch((err) => {
