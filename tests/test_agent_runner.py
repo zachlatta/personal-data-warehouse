@@ -9,6 +9,8 @@ import threading
 import time
 from urllib import request
 
+import pytest
+
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.agent_runner import (
     AgentContainerConfig,
@@ -1124,33 +1126,68 @@ def test_provider_auth_lock_shared_holders_overlap(tmp_path, monkeypatch) -> Non
     holder.join(timeout=5)
 
 
-def test_auth_lock_mode_auto_shares_far_from_expiry(tmp_path, monkeypatch) -> None:
+def test_codex_runs_share_the_login_far_from_expiry_and_refresh_it_alone(monkeypatch) -> None:
     from personal_data_warehouse import agent_runner as ar
 
-    config = AgentContainerConfig(image="img", provider="codex")
-    runner = ContainerAgentRunner(config)
-    monkeypatch.setattr(ar.ContainerAgentRunner, "_read_codex_auth_exp", lambda self: time.time() + 6 * 3600)
-    ar._AUTH_EXP_CACHE.clear()
+    runner = ContainerAgentRunner(AgentContainerConfig(image="img", provider="codex"))
 
-    # Default (exclusive) mode never shares.
+    def must_be_alone(provider: str, expiry: float | None) -> bool:
+        monkeypatch.setattr(ar, "_AUTH_EXP_CACHE", {})
+        monkeypatch.setattr(ar.ContainerAgentRunner, "_read_codex_auth_exp", lambda self: expiry)
+        return runner._auth_lock_must_be_exclusive(provider)
+
+    assert must_be_alone("codex", time.time() + 6 * 3600) is False
+    # Nothing reads another provider's expiry, so any of its runs might refresh.
+    assert must_be_alone("claude", time.time() + 6 * 3600) is True
+    # Inside the refresh margin, or with an expiry the helper could not read.
+    assert must_be_alone("codex", time.time() + 60) is True
+    assert must_be_alone("codex", None) is True
+
+
+@pytest.mark.parametrize("old_setting", [None, "exclusive", "auto"])
+def test_two_agent_runs_overlap_whatever_the_retired_lock_setting_says(tmp_path, monkeypatch, old_setting) -> None:
+    """The whole run, twice at once: the second agent container starts while the first still runs."""
+    import base64
+
+    from personal_data_warehouse import agent_runner as ar
+
+    monkeypatch.setattr(ar, "_AUTH_EXP_CACHE", {})
+    monkeypatch.setenv("AGENT_AUTH_LOCK_DIR", str(tmp_path / "locks"))
     monkeypatch.delenv("AGENT_AUTH_LOCK_MODE", raising=False)
-    assert runner._auth_lock_must_be_exclusive("codex") is True
+    if old_setting is not None:
+        monkeypatch.setenv("AGENT_AUTH_LOCK_MODE", old_setting)
+    claims = base64.urlsafe_b64encode(json.dumps({"exp": time.time() + 6 * 3600}).encode()).decode().rstrip("=")
+    auth = json.dumps({"tokens": {"access_token": f"header.{claims}.signature"}})
+    both_running = threading.Barrier(2, timeout=10)
+    persisted = []
 
-    monkeypatch.setenv("AGENT_AUTH_LOCK_MODE", "auto")
-    assert runner._auth_lock_must_be_exclusive("codex") is False
-    # Non-codex providers stay exclusive even in auto mode.
-    assert runner._auth_lock_must_be_exclusive("claude") is True
+    def fake_run(command, **kwargs):
+        if command[-1] == "/agent-auth/codex/auth.json":
+            return subprocess.CompletedProcess(command, 0, stdout=auth, stderr="")
+        if is_agent_container_run(command):
+            both_running.wait()
+        if "type=volume,src=pdw-agent-auth,dst=/persistent-auth" in command:
+            persisted.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    # Near expiry (inside the refresh margin) goes exclusive so the refresh
-    # runs alone.
-    monkeypatch.setattr(ar.ContainerAgentRunner, "_read_codex_auth_exp", lambda self: time.time() + 60)
-    ar._AUTH_EXP_CACHE.clear()
-    assert runner._auth_lock_must_be_exclusive("codex") is True
+    failures = []
 
-    # Unknown expiry (helper failed) is treated as exclusive.
-    monkeypatch.setattr(ar.ContainerAgentRunner, "_read_codex_auth_exp", lambda self: None)
-    ar._AUTH_EXP_CACHE.clear()
-    assert runner._auth_lock_must_be_exclusive("codex") is True
+    def run_agent(run_id: str) -> None:
+        try:
+            ContainerAgentRunner(
+                AgentContainerConfig(image="pdw-agent:latest", runs_dir=tmp_path), runner=fake_run
+            ).run(AgentRunRequest(prompt="Return JSON", schema={"type": "object"}, run_id=run_id))
+        except threading.BrokenBarrierError as exc:
+            failures.append(exc)
+
+    runs = [threading.Thread(target=run_agent, args=(run_id,)) for run_id in ("run-1", "run-2")]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join(timeout=30)
+    assert failures == [], "one agent run waited for the other to finish"
+    # Neither run may write its snapshot of the login back over the shared one.
+    assert persisted == []
 
 
 def test_go_build_images_pin_the_module_toolchain_patch() -> None:
