@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -154,6 +155,9 @@ func (r *countersRunner) reads() (byText, byID int) {
 	return r.byText, r.byID
 }
 
+// The tests of what a slow search reads run in synctest bubbles. The clock there
+// moves only while every goroutine waits, so the first reading always comes back
+// while the ranked leg is still running, however busy the machine is.
 func rankedReadsService(runner Runner, logs *lockedBuffer) (*Service, *lockedRecorder) {
 	recorder := &lockedRecorder{got: make(chan SearchTiming, 8)}
 	svc := NewService(runner, Options{
@@ -166,37 +170,38 @@ func rankedReadsService(runner Runner, logs *lockedBuffer) (*Service, *lockedRec
 }
 
 func TestASlowRankedLegRecordsItsDiskReads(t *testing.T) {
-	runner, logs := newCountersRunner(80*time.Millisecond), &lockedBuffer{}
-	svc, recorder := rankedReadsService(runner, logs)
+	synctest.Test(t, func(t *testing.T) {
+		runner, logs := newCountersRunner(80*time.Millisecond), &lockedBuffer{}
+		svc, recorder := rankedReadsService(runner, logs)
 
-	for range 2 {
-		runner.mu.Lock()
-		runner.legEnded = false
-		runner.mu.Unlock()
-		if resp := svc.Search(context.Background(), SearchRequest{Query: "private words"}); resp.Error != "" {
-			t.Fatalf("error: %s", resp.Error)
+		for range 2 {
+			runner.mu.Lock()
+			runner.legEnded = false
+			runner.mu.Unlock()
+			if resp := svc.Search(context.Background(), SearchRequest{Query: "private words"}); resp.Error != "" {
+				t.Fatalf("error: %s", resp.Error)
+			}
+			got := recorder.wait(t)
+			if got.LexicalBlocksRead != 4400 || got.LexicalReadWaitMillis != 900 {
+				t.Fatalf("ranked reads = %d blocks, %d ms; want 4400, 900", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+			}
 		}
-		got := recorder.wait(t)
-		if got.LexicalBlocksRead != 4400 || got.LexicalReadWaitMillis != 900 {
-			t.Fatalf("ranked reads = %d blocks, %d ms; want 4400, 900", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+		// The text lookup reads every statement's text; only the first one pays.
+		if byText, byID := runner.reads(); byText != 1 || byID != 3 {
+			t.Fatalf("counter reads = %d by text, %d by id; want 1, 3", byText, byID)
 		}
-	}
-	// The text lookup reads every statement's text; only the first one pays.
-	if byText, byID := runner.reads(); byText != 1 || byID != 3 {
-		t.Fatalf("counter reads = %d by text, %d by id; want 1, 3", byText, byID)
-	}
-	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), `msg="slow search"`); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
+		synctest.Wait() // the line is written behind the answer
+		if !strings.Contains(logs.String(), `msg="slow search"`) {
 			t.Fatalf("no slow-search line in:\n%s", logs.String())
 		}
-	}
-	out := logs.String()
-	if !strings.Contains(out, "lexical_blocks_read=4400") || !strings.Contains(out, "lexical_read_wait_ms=900") {
-		t.Fatalf("slow-search line lacks the ranked leg's reads:\n%s", out)
-	}
-	if strings.Contains(out, "private words") {
-		t.Fatalf("the log carries the search's text:\n%s", out)
-	}
+		out := logs.String()
+		if !strings.Contains(out, "lexical_blocks_read=4400") || !strings.Contains(out, "lexical_read_wait_ms=900") {
+			t.Fatalf("slow-search line lacks the ranked leg's reads:\n%s", out)
+		}
+		if strings.Contains(out, "private words") {
+			t.Fatalf("the log carries the search's text:\n%s", out)
+		}
+	})
 }
 
 func TestANormalSearchReadsNoCounters(t *testing.T) {
@@ -220,75 +225,87 @@ func TestRankedReadsAreUnmeasuredWhenTheyMightBeAnotherSearchs(t *testing.T) {
 		"the counters are unreadable":      func(r *countersRunner) { r.readErr = errors.New("connection reset") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			runner := newCountersRunner(80 * time.Millisecond)
-			change(runner)
-			svc, recorder := rankedReadsService(runner, &lockedBuffer{})
-			if resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter"}); resp.Error != "" {
-				t.Fatalf("error: %s", resp.Error)
-			}
-			if got := recorder.wait(t); got.LexicalBlocksRead != -1 || got.LexicalReadWaitMillis != -1 {
-				t.Fatalf("ranked reads = %d, %d; want unmeasured", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				runner := newCountersRunner(80 * time.Millisecond)
+				change(runner)
+				svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+				if resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter"}); resp.Error != "" {
+					t.Fatalf("error: %s", resp.Error)
+				}
+				if got := recorder.wait(t); got.LexicalBlocksRead != -1 || got.LexicalReadWaitMillis != -1 {
+					t.Fatalf("ranked reads = %d, %d; want unmeasured", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+				}
+			})
 		})
 	}
 }
 
 func TestReadWaitIsUnmeasuredWhenPostgresDoesNotTimeReads(t *testing.T) {
-	runner := newCountersRunner(80 * time.Millisecond)
-	runner.readWait = 0
-	svc, recorder := rankedReadsService(runner, &lockedBuffer{})
-	svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
-	if got := recorder.wait(t); got.LexicalBlocksRead != 4400 || got.LexicalReadWaitMillis != -1 {
-		t.Fatalf("ranked reads = %d, %d; want 4400 blocks and no wait", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runner := newCountersRunner(80 * time.Millisecond)
+		runner.readWait = 0
+		svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+		svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+		if got := recorder.wait(t); got.LexicalBlocksRead != 4400 || got.LexicalReadWaitMillis != -1 {
+			t.Fatalf("ranked reads = %d, %d; want 4400 blocks and no wait", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+		}
+	})
 }
 
 // The HTTP request can end before the final counter read even starts.
 func TestRankedCountersHaveTheirOwnDeadlineAfterTheRequestEnds(t *testing.T) {
-	runner := newCountersRunner(0)
-	svc, _ := rankedReadsService(runner, &lockedBuffer{})
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if svc.readRankedCounters(ctx, runner) == nil {
-		t.Fatal("counter read needs its own live, bounded context after request cancellation")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runner := newCountersRunner(0)
+		svc, _ := rankedReadsService(runner, &lockedBuffer{})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if svc.readRankedCounters(ctx, runner) == nil {
+			t.Fatal("counter read needs its own live, bounded context after request cancellation")
+		}
+	})
 }
 
 func TestAnswersDoNotWaitForTheCounters(t *testing.T) {
-	runner := newCountersRunner(60 * time.Millisecond)
-	runner.readDelay = 700 * time.Millisecond
-	svc, recorder := rankedReadsService(runner, &lockedBuffer{})
-	started := time.Now()
-	svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
-	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
-		t.Fatalf("the answer took %s: it waited for the counters", elapsed)
-	}
-	recorder.wait(t)
+	synctest.Test(t, func(t *testing.T) {
+		runner := newCountersRunner(60 * time.Millisecond)
+		runner.readDelay = 700 * time.Millisecond
+		svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+		started := time.Now()
+		svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+		if elapsed := time.Since(started); elapsed != 60*time.Millisecond {
+			t.Fatalf("the answer took %s, want the ranked leg's 60ms: it waited for the counters", elapsed)
+		}
+		recorder.wait(t)
+	})
 }
 
 func TestAHostWithoutTheCountersIsAskedOnce(t *testing.T) {
-	runner := newCountersRunner(60 * time.Millisecond)
-	runner.readErr = &pgconn.PgError{Code: "42P01"}
-	svc, recorder := rankedReadsService(runner, &lockedBuffer{})
-	for range 3 {
-		svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
-		recorder.wait(t)
-	}
-	if byText, byID := runner.reads(); byText != 1 || byID != 0 {
-		t.Fatalf("counter reads = %d by text, %d by id; want one", byText, byID)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runner := newCountersRunner(60 * time.Millisecond)
+		runner.readErr = &pgconn.PgError{Code: "42P01"}
+		svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+		for range 3 {
+			svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+			recorder.wait(t)
+		}
+		if byText, byID := runner.reads(); byText != 1 || byID != 0 {
+			t.Fatalf("counter reads = %d by text, %d by id; want one", byText, byID)
+		}
+	})
 }
 
 // The wait is stored in whole milliseconds, rounded down: 0 beside blocks is a
 // measured wait under 1 ms, which is not "unmeasured".
 func TestAReadWaitUnderAMillisecondIsMeasured(t *testing.T) {
-	runner := newCountersRunner(80 * time.Millisecond)
-	runner.readWait = 0.5
-	svc, recorder := rankedReadsService(runner, &lockedBuffer{})
-	svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
-	if got := recorder.wait(t); got.LexicalBlocksRead != 4400 || got.LexicalReadWaitMillis != 0 {
-		t.Fatalf("ranked reads = %d blocks, %d ms; want 4400, 0", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runner := newCountersRunner(80 * time.Millisecond)
+		runner.readWait = 0.5
+		svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+		svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+		if got := recorder.wait(t); got.LexicalBlocksRead != 4400 || got.LexicalReadWaitMillis != 0 {
+			t.Fatalf("ranked reads = %d blocks, %d ms; want 4400, 0", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+		}
+	})
 }
 
 // scriptWire answers what ScriptRunner sends as Postgres would: the wrapped
@@ -356,16 +373,18 @@ func TestAnAmbiguousReadingIsUnmeasured(t *testing.T) {
 		"two rows for the text": func(r *countersRunner) { r.twoRows = true },
 	} {
 		t.Run(name, func(t *testing.T) {
-			runner := newCountersRunner(80 * time.Millisecond)
-			change(runner)
-			svc, recorder := rankedReadsService(runner, &lockedBuffer{})
-			svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
-			if got := recorder.wait(t); got.LexicalBlocksRead != -1 || got.LexicalReadWaitMillis != -1 {
-				t.Fatalf("ranked reads = %d, %d; want unmeasured", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
-			}
-			if id := svc.rankedStatementID.Load(); runner.twoRows && id != 0 {
-				t.Fatalf("kept statement id %d from an ambiguous text", id)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				runner := newCountersRunner(80 * time.Millisecond)
+				change(runner)
+				svc, recorder := rankedReadsService(runner, &lockedBuffer{})
+				svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+				if got := recorder.wait(t); got.LexicalBlocksRead != -1 || got.LexicalReadWaitMillis != -1 {
+					t.Fatalf("ranked reads = %d, %d; want unmeasured", got.LexicalBlocksRead, got.LexicalReadWaitMillis)
+				}
+				if id := svc.rankedStatementID.Load(); runner.twoRows && id != 0 {
+					t.Fatalf("kept statement id %d from an ambiguous text", id)
+				}
+			})
 		})
 	}
 }
@@ -405,39 +424,41 @@ func (g *pressureGauge) read(path string) ([]byte, error) {
 func TestASlowSearchKeepsThePressureItEndedUnder(t *testing.T) {
 	for name, fuseErr := range map[string]error{"answered": nil, "failed": errors.New("connection reset")} {
 		t.Run(name, func(t *testing.T) {
-			runner, logs, gauge := newCountersRunner(80*time.Millisecond), &lockedBuffer{}, &pressureGauge{}
-			runner.holdAfter = make(chan struct{})
-			runner.argsErrs = map[string]error{searchHybridFuseSQL: fuseErr}
-			gauge.ioFull.Store("2.25")
-			svc, recorder := rankedReadsService(runner, logs)
-			svc.readHostFile = gauge.read
+			synctest.Test(t, func(t *testing.T) {
+				runner, logs, gauge := newCountersRunner(80*time.Millisecond), &lockedBuffer{}, &pressureGauge{}
+				runner.holdAfter = make(chan struct{})
+				runner.argsErrs = map[string]error{searchHybridFuseSQL: fuseErr}
+				gauge.ioFull.Store("2.25")
+				svc, recorder := rankedReadsService(runner, logs)
+				svc.readHostFile = gauge.read
 
-			svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
-			gauge.ioFull.Store("88.00")
-			select {
-			case <-recorder.got:
-				t.Fatal("the timing was recorded before the delayed counters came back")
-			default:
-			}
-			close(runner.holdAfter)
-			got := recorder.wait(t)
-			if got.LexicalBlocksRead != 4400 {
-				t.Fatalf("blocks = %d, want 4400", got.LexicalBlocksRead)
-			}
-			if got.Pressure == nil || got.Pressure.IOFullAvg10 != 2.25 || got.Pressure.CPUSomeAvg10 != 1.5 || got.Pressure.Load1m != 3.7 {
-				t.Fatalf("stored pressure = %+v, want the sample taken when the search ended", got.Pressure)
-			}
-			if fuseErr != nil {
-				return
-			}
-			for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), `msg="slow search"`); time.Sleep(time.Millisecond) {
-				if time.Now().After(deadline) {
+				svc.Search(context.Background(), SearchRequest{Query: "offer letter"})
+				gauge.ioFull.Store("88.00")
+				synctest.Wait()
+				select {
+				case <-recorder.got:
+					t.Fatal("the timing was recorded before the delayed counters came back")
+				default:
+				}
+				close(runner.holdAfter)
+				got := recorder.wait(t)
+				if got.LexicalBlocksRead != 4400 {
+					t.Fatalf("blocks = %d, want 4400", got.LexicalBlocksRead)
+				}
+				if got.Pressure == nil || got.Pressure.IOFullAvg10 != 2.25 || got.Pressure.CPUSomeAvg10 != 1.5 || got.Pressure.Load1m != 3.7 {
+					t.Fatalf("stored pressure = %+v, want the sample taken when the search ended", got.Pressure)
+				}
+				if fuseErr != nil {
+					return
+				}
+				synctest.Wait() // the line is written behind the answer
+				if !strings.Contains(logs.String(), `msg="slow search"`) {
 					t.Fatalf("no slow-search line in:\n%s", logs.String())
 				}
-			}
-			if out := logs.String(); !strings.Contains(out, "io_full_avg10=2.25") || strings.Contains(out, "io_full_avg10=88") {
-				t.Fatalf("the slow-search line does not carry the same sample:\n%s", out)
-			}
+				if out := logs.String(); !strings.Contains(out, "io_full_avg10=2.25") || strings.Contains(out, "io_full_avg10=88") {
+					t.Fatalf("the slow-search line does not carry the same sample:\n%s", out)
+				}
+			})
 		})
 	}
 }
