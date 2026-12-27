@@ -121,6 +121,7 @@ def gmail_mailbox_sync(context) -> MaterializeResult:
             "deleted_messages": summary.deleted_messages,
             "reconciled_messages": summary.reconciled_messages,
             "full_syncs": summary.full_syncs,
+            "deletions_not_checked": summary.deletions_not_checked,
             "attachments_written": summary.attachments_written,
             "attachments_stored": summary.attachments_stored,
             "attachment_text_chars": summary.attachment_text_chars,

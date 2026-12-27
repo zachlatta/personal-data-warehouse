@@ -3261,6 +3261,10 @@ GOOGLE_RECONCILIATION_COLUMNS = (
     "pdw_cancelled_series_copies",
     "google_oldest_at",
     "pdw_oldest_at",
+    # JSON objects of counts by a fixed list of words: why each item of
+    # missing_at_google is a gap, and the differences proven harmless.
+    "gap_reasons_json",
+    "explained_json",
 )
 
 # One row per (pipeline, device) from the machines that push data through the

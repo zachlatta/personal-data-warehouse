@@ -788,6 +788,13 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
   instance). A series Google answers 404 for, an occurrence cancelled by itself, edited or
   moved, one without such a twin and one with a missing date stay gaps. Drive: the sync's own
   file query, so files the account owns, without folders or trash, dated by `createdTime`.
+- **Every gap says why, and only proof takes one out.** `gap_reasons` counts what Google
+  answered for each item of `missing_at_google` and what could not be shown
+  (`google_404:not_spam_or_trash`, `google_404:series_404`, `not_looked_up`). `explained` counts
+  the differences proven harmless: `cancelled_series_copies` (above) and `purged_spam_trash`,
+  mail Google answers 404 for that PDW last stored in spam or trash over 30 days ago. The 404 is
+  the proof: Google may keep such mail longer. Those leave both totals and the status `ok`. No id
+  and no allowed number is written down, and a lookup that fails leaves the listing incomplete.
 - **A gap at Google is looked up, up to 1,000 a comparison.** One that Google listed as
   cancelled needs no look and takes no place. The rest still count in `missing_at_google`, and
   `missing_at_google_unchecked` says how many they are.
@@ -816,6 +823,12 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
   `quota_pauses` metadata counts the pauses by class. It may only `list` and `get`
   (`ReadOnlyGoogle`), and it writes no sync state and no `base_*` row. Gaps are reported,
   never repaired.
+- **A full mail load looks for deletions itself** (`GmailSyncRunner._full_sync`: a new mailbox,
+  or a history cursor Gmail dropped). Its first pass's history id is kept over the retries, as
+  `full_from:<id>` in `ops.gmail_sync_state.last_sync_type` with `last_history_id` 0. After a
+  whole, unfiltered listing it looks up the mail PDW holds and the listing lacks, and marks the
+  404s deleted, which blanks their text like any deletion. Over 2,000 of them, or a login that
+  names another mailbox, marks nothing: the log and the run's `deletions_not_checked` say so.
 
 `google_reconciliation_weekly` runs `google_reconciliation_job` on Sundays at 10:23 UTC; a run
 stops listing after three hours. To start one by hand, launch that job in Dagster. To turn it
