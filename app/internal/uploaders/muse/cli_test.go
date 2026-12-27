@@ -30,10 +30,15 @@ func museHome(t *testing.T) string {
 	return home
 }
 
+func TestMain(m *testing.M) {
+	common.OverrideBeforeUploadCheck = func() string { return "" }
+	code := m.Run()
+	common.OverrideBeforeUploadCheck = nil
+	os.Exit(code)
+}
+
 func runMuse(t *testing.T, args []string, env map[string]string, cfg ingestclient.Config) (int, string, string) {
 	t.Helper()
-	common.OverrideBeforeUploadCheck = func() string { return "" }
-	t.Cleanup(func() { common.OverrideBeforeUploadCheck = nil })
 	var out, errOut bytes.Buffer
 	code := Run(args, strings.NewReader(""), &out, &errOut, func(k string) string { return env[k] }, cfg)
 	return code, out.String(), errOut.String()
@@ -44,6 +49,7 @@ func museEnv(home string) map[string]string {
 }
 
 func TestRunHelp(t *testing.T) {
+	t.Parallel()
 	code, out, _ := runMuse(t, []string{"--help"}, map[string]string{}, ingestclient.Config{})
 	if code != 0 || !strings.Contains(out, "pdw ingest muse") || !strings.Contains(out, "--home") {
 		t.Fatalf("code=%d out=%q", code, out)
@@ -51,6 +57,7 @@ func TestRunHelp(t *testing.T) {
 }
 
 func TestRunRejectsBadArguments(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"--mode", "weekly"}, {"--limit", "-1"}, {"--bogus"}, {"--no-transcripts", "--no-files"}} {
 		code, _, errOut := runMuse(t, args, map[string]string{}, ingestclient.Config{})
 		if code != 2 || !strings.Contains(errOut, "error") {
@@ -60,6 +67,7 @@ func TestRunRejectsBadArguments(t *testing.T) {
 }
 
 func TestRunRequiresAnAccount(t *testing.T) {
+	t.Parallel()
 	home := museHome(t)
 	env := museEnv(home)
 	delete(env, "MUSE_ACCOUNT")
@@ -70,6 +78,7 @@ func TestRunRequiresAnAccount(t *testing.T) {
 }
 
 func TestRunShipsTranscriptsAndWorkspaceThroughTheApp(t *testing.T) {
+	t.Parallel()
 	home := museHome(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
@@ -159,6 +168,7 @@ func TestAManifestFailureStillSyncsTheWorkspaceAndKeepsTheShards(t *testing.T) {
 }
 
 func TestRunCanShipOnlyOneHalf(t *testing.T) {
+	t.Parallel()
 	home := museHome(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}

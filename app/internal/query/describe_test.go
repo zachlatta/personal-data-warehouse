@@ -67,6 +67,7 @@ func gmailMessagesRunner() fakeRunner {
 }
 
 func TestDescribeTableReturnsColumnsIndexesAndRowEstimate(t *testing.T) {
+	t.Parallel()
 	svc := NewService(gmailMessagesRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 
 	resp := svc.DescribeTable(context.Background(), "gmail.messages")
@@ -92,6 +93,7 @@ func TestDescribeTableReturnsColumnsIndexesAndRowEstimate(t *testing.T) {
 }
 
 func TestDescribeTablePutsColumnsBeforeIndexesAndElidesLongPredicates(t *testing.T) {
+	t.Parallel()
 	svc := NewService(gmailMessagesRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 	csv := svc.DescribeTable(context.Background(), "gmail.messages").Results[0].CSV
 	columns := strings.Index(csv, "account (text),internal_date")
@@ -110,6 +112,7 @@ func TestDescribeTablePutsColumnsBeforeIndexesAndElidesLongPredicates(t *testing
 }
 
 func TestDescribeTableResolvesUnqualifiedName(t *testing.T) {
+	t.Parallel()
 	svc := NewService(gmailMessagesRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 
 	resp := svc.DescribeTable(context.Background(), "messages")
@@ -123,6 +126,7 @@ func TestDescribeTableResolvesUnqualifiedName(t *testing.T) {
 }
 
 func TestDescribeTableStripsDatabasePrefix(t *testing.T) {
+	t.Parallel()
 	svc := NewService(gmailMessagesRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 
 	resp := svc.DescribeTable(context.Background(), "postgres.gmail.messages")
@@ -133,6 +137,7 @@ func TestDescribeTableStripsDatabasePrefix(t *testing.T) {
 }
 
 func TestDescribeTableAmbiguousNameListsCandidates(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		relationsNamedSQL("events"): {
 			Columns: []string{"schema", "name"},
@@ -157,6 +162,7 @@ func TestDescribeTableAmbiguousNameListsCandidates(t *testing.T) {
 // A bare "no such relation" is what produced the retry loops the whole change
 // set targets, so every miss has to hand back something concrete to try next.
 func TestDescribeTableUnknownRelationSuggestsNearMatches(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		relationsNamedSQL("message"): {Columns: []string{"schema", "name"}},
 		relationsLikeSQL("%message%"): {
@@ -178,6 +184,7 @@ func TestDescribeTableUnknownRelationSuggestsNearMatches(t *testing.T) {
 }
 
 func TestDescribeTableAnswersTimelineSearchFunctions(t *testing.T) {
+	t.Parallel()
 	// describe_table('timeline.search_text') used to dead-end with "no relation
 	// named timeline.search_text" — the search entry points are functions, so
 	// information_schema misses them, and there was no way to discover their
@@ -233,6 +240,7 @@ func TestDescribeTableAnswersTimelineSearchFunctions(t *testing.T) {
 }
 
 func TestDescribeTableKnownWrongNameIsRemapped(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		relationsNamedSQL("slack_channels"):    {Columns: []string{"schema", "name"}},
 		relationsLikeSQL("%slack\\_channels%"): {Columns: []string{"schema", "name"}},
@@ -247,6 +255,7 @@ func TestDescribeTableKnownWrongNameIsRemapped(t *testing.T) {
 }
 
 func TestDescribeTableWrongSchemaNamesTheRightOne(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		relationsNamedSQL("widgets"): {
 			Columns: []string{"schema", "name"},
@@ -270,6 +279,7 @@ func TestDescribeTableWrongSchemaNamesTheRightOne(t *testing.T) {
 // rather than a guess, so a query written against the old layout self-corrects
 // in one step.
 func TestDescribeTablePreReorgNameNamesItsNewLocation(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{results: map[string]RawResult{}}, Options{MaxRows: 5, MaxFieldChars: 100})
 	for old, want := range map[string]string{
 		"gmail.messages":          "base_gmail.messages",
@@ -285,6 +295,7 @@ func TestDescribeTablePreReorgNameNamesItsNewLocation(t *testing.T) {
 }
 
 func TestDescribeTableRejectsBlankAndMalformedInput(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{results: map[string]RawResult{}}, Options{MaxRows: 5, MaxFieldChars: 100})
 
 	for _, relation := range []string{"", "   ", "gmail.messages WHERE 1=1", "gmail.'messages'"} {
@@ -298,6 +309,7 @@ func TestDescribeTableRejectsBlankAndMalformedInput(t *testing.T) {
 // Views carry no planner row estimate; the heading must simply omit it rather
 // than claim zero rows.
 func TestDescribeTableOmitsRowCountForViews(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		relationsNamedSQL("gmail_threads"): {
 			Columns: []string{"schema", "name"},
@@ -331,6 +343,7 @@ func TestDescribeTableOmitsRowCountForViews(t *testing.T) {
 // never cover them. Answering the miss with the relation's real columns is the
 // only response that scales.
 func TestUndefinedColumnErrorListsTheRelationsRealColumns(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT chat_jid FROM whatsapp.messages LIMIT 1"
 	runner := fakeRunner{
 		results: map[string]RawResult{
@@ -359,6 +372,7 @@ func TestUndefinedColumnErrorListsTheRelationsRealColumns(t *testing.T) {
 // catalog probe cannot read must contribute nothing rather than an empty
 // "columns on x:" that reads as "this table has no columns".
 func TestUndefinedColumnErrorOmitsRelationsItCannotRead(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT ts FROM slack.messages JOIN gmail.messages ON true"
 	runner := fakeRunner{
 		errs: map[string]error{sql: errors.New(`ERROR: column "ts" does not exist (SQLSTATE 42703)`)},
@@ -373,6 +387,7 @@ func TestUndefinedColumnErrorOmitsRelationsItCannotRead(t *testing.T) {
 }
 
 func TestSoleRelationInSQL(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"SELECT 1 FROM gmail.messages LIMIT 1":                         "gmail.messages",
 		"select * from \"whatsapp\".\"messages\" where 1=1":            "whatsapp.messages",
@@ -400,6 +415,7 @@ func TestSoleRelationInSQL(t *testing.T) {
 // `pdw columns ops.upstream_mutation_operations`, were told it did not exist,
 // and then guessed column names against the real table.
 func TestDescribeTableDescribesAQueryReadableOpsRelation(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		describeColumnsSQL("ops", "upstream_mutation_operations"): {
 			Columns: []string{"name", "type"},
@@ -424,6 +440,7 @@ func TestDescribeTableDescribesAQueryReadableOpsRelation(t *testing.T) {
 }
 
 func TestDescribeTableStillRefusesADeniedOpsRelation(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		describeColumnsSQL("ops", "gmail_sync_state"): {
 			Columns: []string{"name", "type"},
@@ -438,6 +455,7 @@ func TestDescribeTableStillRefusesADeniedOpsRelation(t *testing.T) {
 }
 
 func TestDescribeRecoveryHintsNameBothSurfaces(t *testing.T) {
+	t.Parallel()
 	svc := NewService(gmailMessagesRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 	for _, relation := range []string{"", "base_gmail.", "zzzzzzzzzzzz"} {
 		got := svc.DescribeTable(context.Background(), relation).Results[0].Error
@@ -454,6 +472,7 @@ func TestDescribeRecoveryHintsNameBothSurfaces(t *testing.T) {
 // marts_calendar.events` and were offered Android notification and screen
 // time relations, alphabetically first among the tables named events.
 func TestDescribeTableMartsCalendarEventsNamesTheCalendarRelations(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{results: map[string]RawResult{}}, Options{MaxRows: 5, MaxFieldChars: 100})
 	err := svc.DescribeTable(context.Background(), "marts_calendar.events").Results[0].Error
 	if !strings.Contains(err, "base_google_calendar.events") || !strings.Contains(err, "marts_calendar.events_with_voice_memos") {
@@ -462,6 +481,7 @@ func TestDescribeTableMartsCalendarEventsNamesTheCalendarRelations(t *testing.T)
 }
 
 func TestDescribeTableRanksNearMatchesFromTheRequestedDomainFirst(t *testing.T) {
+	t.Parallel()
 	runner := fakeRunner{results: map[string]RawResult{
 		relationsNamedSQL("meetings"): {Columns: []string{"schema", "name"}},
 		relationsLikeSQL("%meetings%"): {

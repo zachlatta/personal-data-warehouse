@@ -24,6 +24,7 @@ func thermostatInput(raw map[string]any) MutationInput {
 }
 
 func TestThermostatChangeValidation(t *testing.T) {
+	t.Parallel()
 	refused := []struct {
 		name string
 		raw  map[string]any
@@ -52,6 +53,7 @@ func TestThermostatChangeValidation(t *testing.T) {
 }
 
 func TestThermostatChangeDefaultsToATemporaryHold(t *testing.T) {
+	t.Parallel()
 	change, err := thermostatChangeFromInput(thermostatInput(map[string]any{"heat_setpoint": 68.5}))
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +75,7 @@ func TestThermostatChangeDefaultsToATemporaryHold(t *testing.T) {
 }
 
 func TestThermostatChangeWithinTheDevicesLimits(t *testing.T) {
+	t.Parallel()
 	row := thermostatRow{MinHeat: 50, MaxHeat: 90, MinCool: 50, MaxCool: 90}
 	low := 45.0
 	if err := thermostatChangeWithinLimits(thermostatChange{Heat: &low}, row); err == nil || !strings.Contains(err.Error(), "50 to 90") {
@@ -85,6 +88,7 @@ func TestThermostatChangeWithinTheDevicesLimits(t *testing.T) {
 }
 
 func TestThermostatPreviewWarnsWhatTheReviewerCannotSeeOtherwise(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 6, 20, 0, 0, 0, time.UTC)
 	low, normal := 50.0, 68.0
 	warnings := func(change thermostatChange, row *thermostatRow) string {
@@ -121,6 +125,7 @@ func TestThermostatPreviewWarnsWhatTheReviewerCannotSeeOtherwise(t *testing.T) {
 }
 
 func TestThermostatPreviewSaysAHoldLastsWhenNoScheduleIsOn(t *testing.T) {
+	t.Parallel()
 	heat := 68.0
 	now := time.Now()
 	row := thermostatRow{IsOnline: 1, Mode: "Heat", LastPolledAt: now}
@@ -136,6 +141,7 @@ func TestThermostatPreviewSaysAHoldLastsWhenNoScheduleIsOn(t *testing.T) {
 }
 
 func TestThermostatPreviewShowsAnUnreadableStateAsUnknown(t *testing.T) {
+	t.Parallel()
 	heat := 68.0
 	preview := thermostatPreview(thermostatChange{Heat: &heat}, nil, time.Now())
 	if preview["current"] != "unknown" {
@@ -148,6 +154,7 @@ func TestThermostatPreviewShowsAnUnreadableStateAsUnknown(t *testing.T) {
 }
 
 func TestThermostatProposalReviewApproval(t *testing.T) {
+	t.Parallel()
 	url := os.Getenv("PDW_RESIDEO_TEST_URL")
 	if url == "" {
 		t.Skip("run through tests/test_resideo.py")

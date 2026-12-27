@@ -10,6 +10,7 @@ import (
 // got 13:30 back as "2026-10-12T13:30:00Z", converted it to Central a second
 // time and told Zach a 1:30pm meeting was at 8:30am.
 func TestNormalizeValueKeepsWallClockTimestampsZoneless(t *testing.T) {
+	t.Parallel()
 	chicago := time.Date(2026, 10, 12, 13, 30, 0, 0, time.UTC)
 	cases := []struct {
 		dbType string

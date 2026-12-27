@@ -96,6 +96,7 @@ func openState(t *testing.T) *WorkspaceState {
 }
 
 func TestWorkspaceShipsTextInlineAndBinariesAsBlobs(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, "MEMORY.md", []byte("# MEMORY\n- Zach lives in Vermont\n"))
 	write(t, home, "memory/people/INDEX.md", []byte("people"))
@@ -130,6 +131,7 @@ func TestWorkspaceShipsTextInlineAndBinariesAsBlobs(t *testing.T) {
 }
 
 func TestWorkspaceSkipsSecretsRuntimePlumbingAndTheTranscripts(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	keep := []string{
 		"MEMORY.md", "USER.md", "memory/2026-09-28.md", "dreams/2026-09-28.md",
@@ -168,6 +170,7 @@ func TestWorkspaceSkipsSecretsRuntimePlumbingAndTheTranscripts(t *testing.T) {
 }
 
 func TestWorkspaceOnlyReshipsChangedContentAndTombstonesRemovedPaths(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, "MEMORY.md", []byte("v1"))
 	write(t, home, "memory/old.md", []byte("old"))
@@ -221,6 +224,7 @@ func TestWorkspaceOnlyReshipsChangedContentAndTombstonesRemovedPaths(t *testing.
 }
 
 func TestWorkspaceCommitsStateOnlyAfterTheBatchLands(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, "MEMORY.md", []byte("v1"))
 	state := openState(t)
@@ -238,6 +242,7 @@ func TestWorkspaceCommitsStateOnlyAfterTheBatchLands(t *testing.T) {
 }
 
 func TestWorkspaceDefersFilesAboveTheUploadCeilingAndRespectsTheLimit(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, "a.md", []byte("a"))
 	write(t, home, "b.md", []byte("b"))
@@ -269,6 +274,7 @@ func TestWorkspaceDefersFilesAboveTheUploadCeilingAndRespectsTheLimit(t *testing
 }
 
 func TestLargeTextIsABlobNotInline(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, "workspace/survey/submissions.json", []byte(strings.Repeat("a", 40)))
 	transport := &fakeTransport{}

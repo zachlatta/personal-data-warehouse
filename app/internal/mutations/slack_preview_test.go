@@ -8,6 +8,7 @@ import (
 )
 
 func TestApplySlackMarkReadPreviewRowsAddsConversationContextAndBoundary(t *testing.T) {
+	t.Parallel()
 	before := time.Date(2026, 8, 29, 14, 0, 0, 0, time.UTC)
 	targetAt := before.Add(time.Minute)
 	after := targetAt.Add(time.Minute)
@@ -63,6 +64,7 @@ func TestApplySlackMarkReadPreviewRowsAddsConversationContextAndBoundary(t *test
 }
 
 func TestSlackMarkReadPreviewTargetsOnlyExactSlackOperations(t *testing.T) {
+	t.Parallel()
 	got := slackMarkReadPreviewTargets([]storedMutation{
 		{Provider: SlackProvider, Operation: SlackMarkConversationReadOperation, Account: "zrl", Payload: map[string]any{"conversation_id": "D1", "message_ts": "1.000001"}},
 		{Provider: SlackProvider, Operation: "slack.send_message", Account: "zrl", Payload: map[string]any{"conversation_id": "D2", "message_ts": "2.000002"}},
@@ -89,6 +91,7 @@ func previewLinkURL(value any) string {
 }
 
 func TestApplySlackMarkReadPreviewLinksHydratesAnOlderSnapshot(t *testing.T) {
+	t.Parallel()
 	// The shape a request proposed before links and faces existed still has.
 	mutations := []Mutation{{
 		ID:        "mut-1",
@@ -155,6 +158,7 @@ func TestApplySlackMarkReadPreviewLinksHydratesAnOlderSnapshot(t *testing.T) {
 // A workspace whose domain we do not know still gets a usable link: the
 // client URL routes by team id alone.
 func TestApplySlackMarkReadPreviewLinksWithoutAKnownDomain(t *testing.T) {
+	t.Parallel()
 	got := applySlackMarkReadPreviewLinks([]Mutation{{
 		Provider:  SlackProvider,
 		Operation: SlackMarkConversationReadOperation,

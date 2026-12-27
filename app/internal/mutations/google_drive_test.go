@@ -12,6 +12,7 @@ import (
 )
 
 func TestDriveUploadSnapshotsMetadata(t *testing.T) {
+	t.Parallel()
 	p, err := drivePayload(MutationInput{Type: "google_drive.upload_file", Raw: map[string]any{"name": "report.txt", "parent_id": "folder-1", "mime_type": "text/plain", "data_base64": base64.StdEncoding.EncodeToString([]byte("hello"))}})
 	if err != nil {
 		t.Fatal(err)
@@ -22,6 +23,7 @@ func TestDriveUploadSnapshotsMetadata(t *testing.T) {
 }
 
 func TestDriveUploadRenewalNeverRepeatsSuccessOrMixedBatch(t *testing.T) {
+	t.Parallel()
 	for _, m := range []Mutation{
 		{Operation: "google_drive.upload_file", Status: "succeeded"},
 		{Operation: "google_drive.upload_file", Status: "approved"},
@@ -37,6 +39,7 @@ func TestDriveUploadRenewalNeverRepeatsSuccessOrMixedBatch(t *testing.T) {
 }
 
 func TestDriveFolderInitialPermissionsValidateAndAppearInPayload(t *testing.T) {
+	t.Parallel()
 	permission := map[string]any{"permission_type": "user", "email_address": "person@example.com", "role": "reader", "send_notification_email": false}
 	p, err := drivePayload(MutationInput{Type: "google_drive.create_folder", Raw: map[string]any{"name": "Shared project", "parent_id": "parent", "initial_permissions": []any{permission}}})
 	if err != nil {
@@ -70,6 +73,7 @@ func (f *fakeDriveStaging) PutObject(_ context.Context, bucket, key string, r io
 	return minio.UploadInfo{}, nil
 }
 func TestDriveStagingRequiresExpiryAndRemovesInlineBytes(t *testing.T) {
+	t.Parallel()
 	p, err := drivePayload(MutationInput{Type: "google_drive.upload_file", Raw: map[string]any{"name": "report.txt", "parent_id": "folder", "mime_type": "text/plain", "data_base64": "aGVsbG8="}})
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +93,7 @@ func TestDriveStagingRequiresExpiryAndRemovesInlineBytes(t *testing.T) {
 }
 
 func TestDriveHelpExamplesValidate(t *testing.T) {
+	t.Parallel()
 	for _, entry := range driveMutationHelp() {
 		m, err := mutationInputFromMap(entry.Example, 0)
 		if err != nil {
@@ -101,6 +106,7 @@ func TestDriveHelpExamplesValidate(t *testing.T) {
 }
 
 func TestDriveRejectsUnsafeOrAmbiguousFields(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []map[string]any{
 		{"file_id": "f", "permission_type": "anyone", "role": "owner", "send_notification_email": false},
 		{"file_id": "f", "permission_type": "user", "role": "reader", "email_address": "person@example.com"},

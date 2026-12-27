@@ -6,6 +6,7 @@ import (
 )
 
 func TestCalendarDayPreviewTargetsResolveTheProposalInItsCalendarTimezone(t *testing.T) {
+	t.Parallel()
 	mutations := []Mutation{{
 		Provider:  CalendarProvider,
 		Operation: CalendarCreateEventOperation,
@@ -48,6 +49,7 @@ func TestCalendarDayPreviewTargetsResolveTheProposalInItsCalendarTimezone(t *tes
 }
 
 func TestCalendarDayPreviewTargetsSupportAllDayEvents(t *testing.T) {
+	t.Parallel()
 	targets := calendarDayPreviewTargets([]Mutation{{
 		Provider:  CalendarProvider,
 		Operation: CalendarCreateEventOperation,
@@ -69,6 +71,7 @@ func TestCalendarDayPreviewTargetsSupportAllDayEvents(t *testing.T) {
 }
 
 func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testing.T) {
+	t.Parallel()
 	mutations := []Mutation{{
 		Provider:  CalendarProvider,
 		Operation: CalendarCreateEventOperation,

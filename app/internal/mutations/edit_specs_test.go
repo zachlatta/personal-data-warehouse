@@ -14,6 +14,7 @@ import (
 // Every kind PDW can store has made its decision about editing: fields, or a
 // reason there is nothing to edit. A new kind fails here until it has one.
 func TestEveryMutationKindHasAnEditSpec(t *testing.T) {
+	t.Parallel()
 	kinds := append(supportedMutationTypes(), storedOnlyKinds...)
 	for _, kind := range kinds {
 		spec, has := editSpecs[kind]
@@ -108,6 +109,7 @@ var warehouseAdds = map[string]map[string]any{
 // Every field of a stored payload is a field the kind can edit, one it fixes,
 // or one named here. A payload that gains a field gets a decision with it.
 func TestEditSpecsCoverStoredPayloads(t *testing.T) {
+	t.Parallel()
 	unedited := map[string][]string{
 		// Google's own keys: one with no field here is kept as proposed.
 		CalendarCreateEventOperation:   {"event"},
@@ -191,6 +193,7 @@ func patchExample(patch map[string]any) map[string]any {
 // What each kind's editor stores for an edit it takes. want is by path; a nil
 // is a field that must be gone.
 func TestEditsAreStoredByEachKindsRules(t *testing.T) {
+	t.Parallel()
 	newYork := func(at string) map[string]any { return map[string]any{"dateTime": at, "timeZone": "America/New_York"} }
 	for name, tc := range map[string]struct {
 		kind   string
@@ -277,6 +280,7 @@ func TestEditsAreStoredByEachKindsRules(t *testing.T) {
 
 // What each editor refuses, and which field it blames.
 func TestEditsThatAreRefused(t *testing.T) {
+	t.Parallel()
 	timed := func(at string) map[string]any { return map[string]any{"dateTime": at, "timeZone": "America/New_York"} }
 	thermostat := map[string]any{"device_id": "d1", "heat_setpoint": 68, "cool_setpoint": 74, "reason": "an example"}
 	onlyStart := patchExample(map[string]any{"start": timed("2027-01-05T12:00:00")})
@@ -352,6 +356,7 @@ func TestEditsThatAreRefused(t *testing.T) {
 // A draft stays a draft, and a send stays a send, in what is stored, what is
 // shown and what it is called, when only the subject is edited.
 func TestASubjectOnlyEditKeepsHowAnEmailIsDelivered(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"draft", "send"} {
 		before := storedKind(t, GmailSendEmailOperation, map[string]any{
 			"account": "user@example.com", "delivery_mode": mode,
@@ -377,6 +382,7 @@ func TestASubjectOnlyEditKeepsHowAnEmailIsDelivered(t *testing.T) {
 
 // An edit leaves when a change may run, and on what condition, alone.
 func TestAnEditKeepsTheScheduleAndThePrecondition(t *testing.T) {
+	t.Parallel()
 	before := storedKind(t, ResideoSetThermostatOperation, map[string]any{"device_id": "d1", "heat_setpoint": 68, "reason": "an example"})
 	before.NotBefore, before.NotAfter = time.Unix(1_800_000_000, 0), time.Unix(1_800_003_600, 0)
 	before.Precondition = map[string]any{"type": "not_home"}
@@ -392,6 +398,7 @@ func TestAnEditKeepsTheScheduleAndThePrecondition(t *testing.T) {
 // Editors go only to a review that can use them: not on a decided request, and
 // not in what an approval token or a push alert reads.
 func TestOnlyAWaitingReviewCarriesEditors(t *testing.T) {
+	t.Parallel()
 	m := storedKind(t, SlackSendMessageOperation, nil)
 	service := NewService(newAPIFakeStore(), Config{BaseURL: "https://pdw.example.com"})
 	request := Request{ID: "req-1", Status: StatusPendingReview, Mutations: []Mutation{m}}
@@ -415,6 +422,7 @@ func TestOnlyAWaitingReviewCarriesEditors(t *testing.T) {
 const editedFixture = "../../../tests/fixtures/edited_mutations.json"
 
 func TestEditedPayloadsAreTheOnesTheWorkersAreTestedWith(t *testing.T) {
+	t.Parallel()
 	newYork := func(at string) map[string]any { return map[string]any{"dateTime": at, "timeZone": "America/New_York"} }
 	got := map[string]any{}
 	for name, tc := range map[string]struct {

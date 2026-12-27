@@ -10,6 +10,7 @@ import (
 // on 2026-10-27 a forward sent the day before rode along as "signature" in the
 // text part of a daily email. Only the gmail_signature block is the signature.
 func TestGmailSignatureFromSentHTMLIgnoresTrailingContent(t *testing.T) {
+	t.Parallel()
 	signatureHTML := `<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature"><div dir="ltr"><div dir="ltr"><span>--</span><br></div>` +
 		`<div dir="ltr"><font>Zach Latta<br>Founder + Executive Director, <a href="https://hackclub.com">Hack Club</a></font></div>` +
 		`<div dir="ltr"><font><a href="mailto:zach@hackclub.com">zach@hackclub.com</a> | <a href="https://hackclub.com/donate">Donate</a> | <a href="https://github.com/hackclub">GitHub</a></font></div><div></div></div></div>`
@@ -36,12 +37,14 @@ func TestGmailSignatureFromSentHTMLIgnoresTrailingContent(t *testing.T) {
 }
 
 func TestGmailSignatureFromSentHTMLWithoutASignatureBlockIsEmpty(t *testing.T) {
+	t.Parallel()
 	if signature := gmailSignatureFromSentHTML(`<div>Hi</div><div>--<br>Zach</div>`); !signature.Empty() {
 		t.Fatalf("signature = %+v", signature)
 	}
 }
 
 func TestExtractGmailSignatureHTMLIgnoresSignatureInsideOrAfterGmailQuote(t *testing.T) {
+	t.Parallel()
 	otherSignatureHTML := `<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature"><div>--<br>Someone Else</div></div>`
 	cases := []struct {
 		name string
@@ -79,6 +82,7 @@ func TestExtractGmailSignatureHTMLIgnoresSignatureInsideOrAfterGmailQuote(t *tes
 }
 
 func TestGmailSignatureFromSentMessagesFallsBackPastQuotedOnlyNewestMessage(t *testing.T) {
+	t.Parallel()
 	otherSignatureHTML := `<div dir="ltr" class="gmail_signature"><div>--<br>Someone Else</div></div>`
 	ownSignatureHTML := `<div dir="ltr" class="gmail_signature"><div>--<br>Zach Latta<br><a href="https://hackclub.com">Hack Club</a></div></div>`
 
@@ -97,6 +101,7 @@ func TestGmailSignatureFromSentMessagesFallsBackPastQuotedOnlyNewestMessage(t *t
 }
 
 func TestGmailEmailMessageViewIgnoresQuotedSignatureWhenDraftHasNone(t *testing.T) {
+	t.Parallel()
 	otherSignatureHTML := `<div dir="ltr" class="gmail_signature"><div>--<br>Someone Else</div></div>`
 	ownSignatureHTML := `<div dir="ltr" class="gmail_signature"><div>--<br>Zach Latta</div></div>`
 

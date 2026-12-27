@@ -18,6 +18,7 @@ func screenTimelapsePurgeService(t *testing.T) (*Service, *recordingStore) {
 }
 
 func TestProposeScreenTimelapsePurgeStoresTheMoment(t *testing.T) {
+	t.Parallel()
 	service, store := screenTimelapsePurgeService(t)
 	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "Delete a leaked frame", Reason: "Zach asked",
@@ -55,6 +56,7 @@ func TestProposeScreenTimelapsePurgeStoresTheMoment(t *testing.T) {
 }
 
 func TestProposeScreenTimelapsePurgeRefusesAnIncompleteMoment(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		entry map[string]any
 		want  string
@@ -79,6 +81,7 @@ func TestProposeScreenTimelapsePurgeRefusesAnIncompleteMoment(t *testing.T) {
 }
 
 func TestScreenTimelapsePurgeRefusesAMomentThatMatchesNothing(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 25, 14, 3, 0, 0, time.UTC)
 	tree := map[string]any{"storage_file_id": "tree-1"}
 	shot := []map[string]any{{"display_index": float64(1), "storage_file_id": "shot-1"}}
@@ -108,6 +111,7 @@ func TestScreenTimelapsePurgeRefusesAMomentThatMatchesNothing(t *testing.T) {
 // The prefix must be the one screen_timelapse_enrichment.py writes, or a purge
 // finds no run (the Python side of this is pinned by the isolated test below).
 func TestScreenTimelapseRunSubjectPrefixIsPythonsIsoformat(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 25, 14, 3, 0, 0, time.UTC)
 	for want, target := range map[string]screenTimelapsePurgeTarget{
 		"laptop/2026-10-25T14:03:00+00:00/":        {Device: "laptop", CapturedAt: at},
@@ -120,6 +124,7 @@ func TestScreenTimelapseRunSubjectPrefixIsPythonsIsoformat(t *testing.T) {
 }
 
 func TestScreenTimelapsePurgePreviewNamesTheTimelineEventOnlyWithDisplayOne(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 25, 14, 3, 0, 0, time.UTC)
 	main := screenTimelapsePurgePreview(screenTimelapsePurgeTarget{Device: "laptop", CapturedAt: at},
 		screenTimelapseMoment{Screenshots: []map[string]any{{"display_index": float64(1)}, {"display_index": float64(2)}}})
@@ -145,6 +150,7 @@ func TestScreenTimelapsePurgePreviewNamesTheTimelineEventOnlyWithDisplayOne(t *t
 // carries ids and no text, counts the run that read it, and approves it through the review API, leaving
 // the row for the real Python worker.
 func TestScreenTimelapsePurgeProposalReviewApproval(t *testing.T) {
+	t.Parallel()
 	url := os.Getenv("PDW_SCREEN_TIMELAPSE_PURGE_TEST_URL")
 	if url == "" {
 		t.Skip("run through tests/test_screen_timelapse_purge.py")

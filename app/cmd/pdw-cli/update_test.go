@@ -281,7 +281,10 @@ func TestUpdateUsesTheConfiguredWarehouseURL(t *testing.T) {
 func makeTarGz(t *testing.T, name string, body []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(gz)
 	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(body))}); err != nil {
 		t.Fatal(err)

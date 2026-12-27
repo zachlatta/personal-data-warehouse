@@ -37,6 +37,7 @@ func legacyConfigPathFor(t *testing.T, home string) string {
 }
 
 func TestLoginWritesConfigFromFlags(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	code := run(
@@ -64,6 +65,7 @@ func TestLoginWritesConfigFromFlags(t *testing.T) {
 }
 
 func TestLoginInteractivelyPromptsForMissingFields(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	stdin := strings.NewReader("https://prompt.example\nprompt-token\nfrom-prompt\n")
@@ -82,6 +84,7 @@ func TestLoginInteractivelyPromptsForMissingFields(t *testing.T) {
 }
 
 func TestLoginPreservesExistingValuesWhenBlankSubmitted(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := configPathFor(t, home)
 	if err := cliconfig.Save(path, cliconfig.Config{
@@ -107,6 +110,7 @@ func TestLoginPreservesExistingValuesWhenBlankSubmitted(t *testing.T) {
 }
 
 func TestLoginUsesDefaultBaseURLWhenPromptBlank(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	// Blank line for URL (should accept default) + token + client.
@@ -129,6 +133,7 @@ func TestLoginUsesDefaultBaseURLWhenPromptBlank(t *testing.T) {
 }
 
 func TestLoginRejectsMissingRequiredFieldsInNonInteractiveMode(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	// EOF immediately: no flags + no stdin = no way to fill base_url/token.
@@ -146,6 +151,7 @@ func TestLoginRejectsMissingRequiredFieldsInNonInteractiveMode(t *testing.T) {
 }
 
 func TestLoginValidatesURLBeforeWriting(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	code := run(
@@ -161,6 +167,7 @@ func TestLoginValidatesURLBeforeWriting(t *testing.T) {
 }
 
 func TestLogoutRemovesConfig(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := configPathFor(t, home)
 	if err := cliconfig.Save(path, cliconfig.Config{BaseURL: "http://x", Token: "t", ClientName: "c"}); err != nil {
@@ -177,6 +184,7 @@ func TestLogoutRemovesConfig(t *testing.T) {
 }
 
 func TestLogoutRemovesLegacyConfig(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	legacy := legacyConfigPathFor(t, home)
 	if err := cliconfig.Save(legacy, cliconfig.Config{BaseURL: "http://x", Token: "t", ClientName: "c"}); err != nil {
@@ -193,6 +201,7 @@ func TestLogoutRemovesLegacyConfig(t *testing.T) {
 }
 
 func TestLogoutWhenAbsentSucceeds(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"logout"}, strings.NewReader(""), &stdout, &stderr, envWithHome(home))
@@ -202,6 +211,7 @@ func TestLogoutWhenAbsentSucceeds(t *testing.T) {
 }
 
 func TestConfigShowRedactsToken(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	if err := cliconfig.Save(configPathFor(t, home), cliconfig.Config{
 		BaseURL: "https://x", Token: "shhh-do-not-print", ClientName: "me",
@@ -222,6 +232,7 @@ func TestConfigShowRedactsToken(t *testing.T) {
 }
 
 func TestConfigShowWhenNotConfigured(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"config", "show"}, strings.NewReader(""), &stdout, &stderr, envWithHome(home))
@@ -236,6 +247,7 @@ func TestConfigShowWhenNotConfigured(t *testing.T) {
 // --- resolution-order tests via list ---
 
 func TestListUsesConfigFileWhenEnvAbsent(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[]}`)
@@ -256,6 +268,7 @@ func TestListUsesConfigFileWhenEnvAbsent(t *testing.T) {
 }
 
 func TestListFallsBackToLegacyConfig(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[]}`)
@@ -277,6 +290,7 @@ func TestListFallsBackToLegacyConfig(t *testing.T) {
 }
 
 func TestDefaultClientNameIsPDW(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[]}`)
@@ -297,6 +311,7 @@ func TestDefaultClientNameIsPDW(t *testing.T) {
 }
 
 func TestEnvWinsOverConfig(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[]}`)
@@ -322,6 +337,7 @@ func TestEnvWinsOverConfig(t *testing.T) {
 }
 
 func TestFlagWinsOverEnvAndConfig(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[]}`)
@@ -350,6 +366,7 @@ func TestFlagWinsOverEnvAndConfig(t *testing.T) {
 }
 
 func TestListGivesActionableErrorWhenNotConfigured(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"list"}, strings.NewReader(""), &stdout, &stderr, envWithHome(home))
@@ -363,6 +380,7 @@ func TestListGivesActionableErrorWhenNotConfigured(t *testing.T) {
 }
 
 func TestHelpMentionsLoginCommand(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"help"}, strings.NewReader(""), &stdout, &stderr, func(string) string { return "" })
 	if code != 0 {

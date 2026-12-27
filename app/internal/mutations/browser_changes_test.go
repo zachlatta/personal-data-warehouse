@@ -38,6 +38,7 @@ func validBrowserChange() RecordBrowserChangeInput {
 }
 
 func TestRecordBrowserChangeKeepsTheFieldsAndTakesNoApproverFromTheCaller(t *testing.T) {
+	t.Parallel()
 	store := &memoryBrowserStore{}
 	if _, err := browserService(store).RecordBrowserChange(context.Background(), validBrowserChange()); err != nil {
 		t.Fatalf("record: %v", err)
@@ -52,6 +53,7 @@ func TestRecordBrowserChangeKeepsTheFieldsAndTakesNoApproverFromTheCaller(t *tes
 }
 
 func TestRecordBrowserChangeRefusesContentSecretsAndMissingPermission(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*RecordBrowserChangeInput){
 		"no session":              func(in *RecordBrowserChangeInput) { in.SessionID = "" },
 		"url as site":             func(in *RecordBrowserChangeInput) { in.Site = "https://portal.example.com/a?token=b" },
@@ -93,6 +95,7 @@ func TestRecordBrowserChangeRefusesContentSecretsAndMissingPermission(t *testing
 }
 
 func TestRecordBrowserChangeAllowsAnHonestGapAndANoChangeRecord(t *testing.T) {
+	t.Parallel()
 	store := &memoryBrowserStore{}
 	service := browserService(store)
 	gap := validBrowserChange()
@@ -110,6 +113,7 @@ func TestRecordBrowserChangeAllowsAnHonestGapAndANoChangeRecord(t *testing.T) {
 }
 
 func TestRecordBrowserChangeStoresNothingWithoutTheSecretCheck(t *testing.T) {
+	t.Parallel()
 	store := &memoryBrowserStore{}
 	if _, err := NewService(store, Config{}).RecordBrowserChange(context.Background(), validBrowserChange()); err == nil || len(store.saved) != 0 {
 		t.Fatalf("err = %v, saved %d; an unwired check must fail closed", err, len(store.saved))
@@ -117,6 +121,7 @@ func TestRecordBrowserChangeStoresNothingWithoutTheSecretCheck(t *testing.T) {
 }
 
 func TestPostgresRecordBrowserChangeAppendsOnceAndStaysOutOfTheMutationQueue(t *testing.T) {
+	t.Parallel()
 	store := testStore(t)
 	ctx := context.Background()
 	service := browserService(store)

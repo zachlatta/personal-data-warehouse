@@ -12,6 +12,7 @@ import (
 )
 
 func TestApprovalTokenAppResourceFramesOnlyPDW(t *testing.T) {
+	t.Parallel()
 	svc := NewService(nil, Config{BaseURL: "https://pdw.example.test/"})
 	res := svc.ApprovalTokenAppResource()
 	if res.Resource.URI != ApprovalTokenAppURI {
@@ -37,6 +38,7 @@ func TestApprovalTokenAppResourceFramesOnlyPDW(t *testing.T) {
 // The view in a mock host: it frames the embed URL while the request is
 // pending, polls the app-only status tool, and drops the frame once decided.
 func TestApprovalTokenAppViewFramesWhilePendingAndStopsWhenDecided(t *testing.T) {
+	t.Parallel()
 	html := ApprovalTokenAppHTML("https://pdw.example.test")
 	pending, _ := json.Marshal(ApprovalTokenView{
 		ID: "abcdefgh23456712", Status: ApprovalTokenPending, NeedsDecision: true, ReviewURL: "https://pdw.example.test/approval-tokens/abcdefgh23456712",
@@ -68,6 +70,7 @@ if (link.params.url !== "https://pdw.example.test/approval-tokens/abcdefgh234567
 
 // An embed URL for another path or origin is never framed.
 func TestApprovalTokenAppViewRefusesAForeignEmbed(t *testing.T) {
+	t.Parallel()
 	html := ApprovalTokenAppHTML("https://pdw.example.test")
 	for _, embed := range []string{
 		"https://evil.example/inline-review/approval-tokens/abcdefgh23456712?exp=4102444800&sig=k.m",

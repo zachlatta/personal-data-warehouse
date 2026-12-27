@@ -12,6 +12,7 @@ import (
 )
 
 func TestDelegationTiersMatchTheSpecifiedClasses(t *testing.T) {
+	t.Parallel()
 	cases := map[string]DelegationTier{
 		"onepassword.get_credential":     DelegationForbidden,
 		"pdw.mutation_policy":            DelegationForbidden,
@@ -117,6 +118,7 @@ func operationConstants(t *testing.T) map[string]string {
 }
 
 func TestEveryKnownOperationHasAnExplicitDelegationTier(t *testing.T) {
+	t.Parallel()
 	constants := operationConstants(t)
 	if len(constants) < 30 {
 		t.Fatalf("found only %d operation constants; the parser missed some", len(constants))

@@ -32,6 +32,7 @@ func (r *failedContextLookupRunner) QueryArgs(ctx context.Context, sql string, a
 }
 
 func TestContextGmailLookupFailureStillGivesAccounts(t *testing.T) {
+	t.Parallel()
 	r := &failedContextLookupRunner{}
 	resp := NewService(r, Options{}).Context(context.Background(), ContextRequest{Ref: "gmail:abc"})
 	for _, want := range []string{"test@example.invalid", `"thread_id":"abc"`, "zrl_bot_email_control__get_thread"} {
@@ -48,6 +49,7 @@ func TestContextGmailLookupFailureStillGivesAccounts(t *testing.T) {
 }
 
 func TestContextSuggestsExactCanonicalRef(t *testing.T) {
+	t.Parallel()
 	r := &fakeSearchRunner{
 		argsErrs:    map[string]error{contextSQL: errors.New("context: no timeline event for ref mail:account|abc")},
 		argsResults: map[string]RawResult{contextRefSuggestionSQL: {Rows: []map[string]any{{"ref": "gmail_email:account|abc"}}}},
@@ -62,6 +64,7 @@ func TestContextSuggestsExactCanonicalRef(t *testing.T) {
 }
 
 func TestContextExplainsGuessedGmailRefs(t *testing.T) {
+	t.Parallel()
 	for _, matched := range []bool{true, false} {
 		r := &fakeSearchRunner{argsErrs: map[string]error{contextSQL: errors.New("context: no timeline event for ref gmail:abc")}, argsResults: map[string]RawResult{}}
 		if matched {
@@ -83,6 +86,7 @@ func TestContextExplainsGuessedGmailRefs(t *testing.T) {
 }
 
 func TestContextReadsTimelineContextWithBoundParameters(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		argsResults: map[string]RawResult{
 			contextSQL: {
@@ -113,6 +117,7 @@ func TestContextReadsTimelineContextWithBoundParameters(t *testing.T) {
 }
 
 func TestContextRefusesAnEmptyRefAndAnOversizedWindow(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{}
 	svc := NewService(runner, Options{})
 	for _, req := range []ContextRequest{
@@ -134,6 +139,7 @@ func TestContextRefusesAnEmptyRefAndAnOversizedWindow(t *testing.T) {
 // relation they guessed (agent_sessions.turns with turn_index: 14 sessions
 // in the 30 days to 2026-10-13).
 func TestContextFullReturnsEachEventsWholeTextUpToACapAndItsDrill(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		argsResults: map[string]RawResult{
 			contextFullSQL: {

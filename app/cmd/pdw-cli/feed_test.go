@@ -17,6 +17,7 @@ func feedStub(t *testing.T, response string) *stubServer {
 }
 
 func TestFeedPushFromFlagsCallsFeedPush(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"created":1,"updated":0,"items":[{"item_id":"hn:https://x.test/1","status":"created"}]}`)
 	out, stderr, code := runCLI(t, srv.URL, "", "feed", "push", "--source", "hn", "--title", "Hi", "--url", "https://x.test/1",
 		"--tag", "ai,news", "--tag", "go", "--score", "2.5", "--expires", "7d",
@@ -54,6 +55,7 @@ func TestFeedPushFromFlagsCallsFeedPush(t *testing.T) {
 }
 
 func TestFeedPushReadsEveryJSONShapeFromStdin(t *testing.T) {
+	t.Parallel()
 	for name, stdin := range map[string]string{
 		"array":    `[{"title":"a"},{"title":"b"}]`,
 		"envelope": `{"source":"muse","items":[{"title":"a"},{"title":"b"}]}`,
@@ -81,6 +83,7 @@ func TestFeedPushReadsEveryJSONShapeFromStdin(t *testing.T) {
 }
 
 func TestFeedSubcommandsMapToTheirTools(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		args []string
 		tool string
@@ -116,6 +119,7 @@ func TestFeedSubcommandsMapToTheirTools(t *testing.T) {
 }
 
 func TestFeedRankScoresPreserveItemIDs(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"updated":2}`)
 	_, stderr, code := runCLI(t, srv.URL, "", "feed", "rank",
 		"--score", "picks:https://www.youtube.com/watch?v=test-video=295.5",
@@ -140,6 +144,7 @@ func TestFeedRankScoresPreserveItemIDs(t *testing.T) {
 }
 
 func TestFeedArgumentErrorsNeverReachTheServer(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) { t.Error("server reached") })
 	for _, args := range [][]string{
 		{"feed", "push", "--source", "x", "--bogus"},
@@ -159,6 +164,7 @@ func TestFeedArgumentErrorsNeverReachTheServer(t *testing.T) {
 }
 
 func TestFeedHelpIsItsOwn(t *testing.T) {
+	t.Parallel()
 	out, _, code := runCLI(t, "http://127.0.0.1:1", "", "feed", "--help")
 	if code != 0 || !strings.HasPrefix(out, "pdw feed - full control") {
 		t.Fatalf("code=%d out=%.80q", code, out)
@@ -166,6 +172,7 @@ func TestFeedHelpIsItsOwn(t *testing.T) {
 }
 
 func TestFeedMutationsCarryTheAgentFromTheEnvironment(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"removed":1}`)
 	var outBuf, errBuf bytes.Buffer
 	env := map[string]string{"PDW_API_URL": srv.URL, "PDW_SECRET_TOKEN": cliTestToken, "PDW_CLIENT_NAME": "t", "PASEO_AGENT_ID": "agent-123"}
@@ -185,6 +192,7 @@ func TestFeedMutationsCarryTheAgentFromTheEnvironment(t *testing.T) {
 }
 
 func TestFeedHistoryPrintsEachVersionWithItsDiff(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"count":2,"versions":[`+
 		`{"item_id":"hn:1","version":2,"action":"update","actor":"porygon","agent":"picker","reason":"typo","changed_fields":["title"],"diff":{"title":{"from":"Old","to":"New"}},"changed_at":"2026-10-20T12:00:00Z"},`+
 		`{"item_id":"hn:1","version":1,"action":"create","actor":"porygon","changed_fields":[],"changed_at":"2026-10-20T11:00:00Z"}]}`)
@@ -200,6 +208,7 @@ func TestFeedHistoryPrintsEachVersionWithItsDiff(t *testing.T) {
 }
 
 func TestFeedStatsPrintsThePerSourceBlockForTheWindow(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"since":"2026-11-02T04:00:00Z","sessions":3,"events_by_type":{},"sources":[`+
 		`{"source":"picks","items":40,"items_seen":40,"items_opened":21,"items_engaged":25,"avg_engagement_score":3.25,`+
 		`"window_items_seen":10,"window_items_opened":4,"window_items_engaged":5,"window_avg_engagement_score":2.75},`+
@@ -225,6 +234,7 @@ func TestFeedStatsPrintsThePerSourceBlockForTheWindow(t *testing.T) {
 }
 
 func TestFeedGetShowsARemovedCardAndADeletedOnesSnapshot(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"item":{"item_id":"hn:1","source":"hn","key":"1","title":"T","tags":[],"score":2,"version":4,"removed_at":"2026-10-20T12:00:00Z","removed_reason":"stale","engagement":{"impressions":3}},"versions":4}`)
 	out, _, code := runCLI(t, srv.URL, "", "feed", "show", "hn:1")
 	if code != 0 || !strings.Contains(out, "hn:1  v4 of 4  REMOVED") || !strings.Contains(out, `title: "T"`) || !strings.Contains(out, "seen=3") {
@@ -239,6 +249,7 @@ func TestFeedGetShowsARemovedCardAndADeletedOnesSnapshot(t *testing.T) {
 
 // A card id is a url, and a url can hold a comma: --score repeats, it never splits.
 func TestFeedRankScoreKeepsACommaInTheItemID(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"ranked":2}`)
 	_, stderr, code := runCLI(t, srv.URL, "", "feed", "rank",
 		"--score", "picks:https://example.com/topic,1.0.html=1",
@@ -258,6 +269,7 @@ func TestFeedRankScoreKeepsACommaInTheItemID(t *testing.T) {
 }
 
 func TestFeedStatsByTasteAsksForAndPrintsEachSection(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"since":"2026-11-10T00:00:00Z","sessions":1,"events_by_type":{},"sources":[],`+
 		`"by_taste":[{"taste":"Education and youth","items_seen":36,"items_opened":2,"open_share":0.06,"avg_engagement_score":1.5,"live_unseen":4},`+
 		`{"taste":"","items_seen":3,"items_opened":0,"open_share":0,"avg_engagement_score":null,"live_unseen":0}]}`)
@@ -280,6 +292,7 @@ func TestFeedStatsByTasteAsksForAndPrintsEachSection(t *testing.T) {
 }
 
 func TestFeedStatsPrintsEachShareWithWhatHeWrote(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"since":"2026-11-22T00:00:00Z","sessions":1,"events_by_type":{},"sources":[],"shares":[`+
 		`{"item_id":"picks:https://example.com/contest","title":"A student game-dev contest","shared_at":"2026-11-24T01:20:11Z",`+
 		`"message":{"adapter":"gmail_email","event_id":"m1","snippet":"Worth a look:\na student game-dev contest"}},`+
@@ -300,6 +313,7 @@ func TestFeedStatsPrintsEachShareWithWhatHeWrote(t *testing.T) {
 }
 
 func TestFeedStatsByTagAsksForAndPrintsEachTag(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"since":"2026-11-05T00:00:00Z","sessions":1,"events_by_type":{},"sources":[],`+
 		`"by_tag":[{"tag":"games","items_seen":40,"items_opened":1,"open_share":0.03,"avg_engagement_score":0.5,"live_unseen":12},`+
 		`{"tag":"video-games","items_seen":0,"items_opened":0,"open_share":null,"avg_engagement_score":null,"live_unseen":3}]}`)
@@ -322,6 +336,7 @@ func TestFeedStatsByTagAsksForAndPrintsEachTag(t *testing.T) {
 }
 
 func TestFeedPushPrintsStockNoteForCreatedCardsOnly(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"created":1,"updated":1,"items":[`+
 		`{"item_id":"picks:https://x.test/1","status":"created","stock":{`+
 		`"section":{"name":"Internet and creator culture","live_unseen":9,"items_seen":20,"items_opened":4,"open_share":0.2,"window_days":14},`+
@@ -344,6 +359,7 @@ func TestFeedPushPrintsStockNoteForCreatedCardsOnly(t *testing.T) {
 // One line says what the phone runs, so an OTA that never reached it shows the
 // day it happens: an update days old beside its runtime.
 func TestFeedStatsPrintsThePhonesUpdateAgeAndRuntime(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"since":"2026-12-02T05:00:00Z","sessions":7,"events_by_type":{},"sources":[],`+
 		`"phone_app":{"device":"Pixel Test","seen_at":"2026-12-04T03:28:56.963Z","update_id":"01a2169f-1199-78c5-8264-49f44a526533",`+
 		`"update_published_at":"2026-11-26T06:50:53.209Z","update_age_days":7.94,"channel":"preview",`+
@@ -373,6 +389,7 @@ func TestFeedStatsPrintsThePhonesUpdateAgeAndRuntime(t *testing.T) {
 // The push's article check prints beside stock, so an agent sees at once
 // which new card the phone will show without an article.
 func TestFeedPushPrintsTheReaderCheck(t *testing.T) {
+	t.Parallel()
 	srv := feedStub(t, `{"created":3,"updated":1,"items":[`+
 		`{"item_id":"picks:https://a.test/1","status":"created","reader":"ok (1520 words)","stock":{`+
 		`"section":{"name":"Space","live_unseen":2,"items_seen":0,"items_opened":0,"open_share":null,"window_days":14}}},`+

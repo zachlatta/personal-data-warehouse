@@ -12,6 +12,7 @@ import (
 // flags were undiscoverable from the command itself -- the same gap `pdw search
 // --help` had before it got its own help.
 func TestCommandsWithTheirOwnHelpPrintIt(t *testing.T) {
+	t.Parallel()
 	for cmd, want := range map[string]string{
 		"search":         "pdw search - hybrid search",
 		"context":        "pdw context - the conversation around a search hit",
@@ -27,6 +28,7 @@ func TestCommandsWithTheirOwnHelpPrintIt(t *testing.T) {
 
 // A bad flag on context named `pdw search --help`.
 func TestContextUnknownFlagNamesContext(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("an argument error must not reach the server")
 	})
@@ -42,6 +44,7 @@ func TestContextUnknownFlagNamesContext(t *testing.T) {
 // It now asks the server for each event's whole text and prints it in blocks,
 // with the drill statement for any event longer than the cap.
 func TestContextFullPrintsEachEventsWholeText(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"ref":"agent_session_turn:codex|s|5","before":0,"after":1,"total_rows":2,"rows":[`+
 			`{"adapter":"agent_session_turn","event_id":"codex|s|5","priority":"self","occurred_at":"2026-10-01T10:00:00Z","actor":"user","title":"","text":"line one\nline two of the whole prompt","text_chars":29},`+
@@ -66,6 +69,7 @@ func TestContextFullPrintsEachEventsWholeText(t *testing.T) {
 }
 
 func TestGetIsAnsweredWithHowToReadAHit(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{"get", "get-object", "get_object"} {
 		_, stderr, code := runCLI(t, "http://127.0.0.1:1", "", cmd, "gmail_email:a|b")
 		if code != 2 || !strings.Contains(stderr, "pdw context") || !strings.Contains(stderr, "--full") || !strings.Contains(stderr, "sql:") || !strings.Contains(stderr, "get_object") {

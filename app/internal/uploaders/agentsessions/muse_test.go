@@ -33,6 +33,7 @@ func writeMuseSession(t *testing.T, agents, id, firstItem, model string) string 
 }
 
 func TestDiscoverMuseReadsEachSessionsKindOpenerAndModel(t *testing.T) {
+	t.Parallel()
 	agents := t.TempDir()
 	writeMuseSession(t, agents, museMain,
 		`{"type":"item","seq":0,"source":"runtime.onboarding","item":{"type":"message","role":"developer","text":"The user has just completed app setup."}}`,
@@ -75,6 +76,7 @@ func TestDiscoverMuseReadsEachSessionsKindOpenerAndModel(t *testing.T) {
 }
 
 func TestMuseEnvelopeCarriesTheSessionMetadataOnEveryLine(t *testing.T) {
+	t.Parallel()
 	agents := t.TempDir()
 	writeMuseSession(t, agents, museSub,
 		`{"type":"item","seq":0,"source":"runtime","item":{"type":"message_parts","role":"user","parts":[{"type":"text","text":"[Subagent Context] Requester agent id: `+museMain+`."}]}}`,
@@ -101,6 +103,7 @@ func TestMuseEnvelopeCarriesTheSessionMetadataOnEveryLine(t *testing.T) {
 }
 
 func TestMuseIsNeverDiscoveredFromTheDefaultEnvironment(t *testing.T) {
+	t.Parallel()
 	// A Mac running `pdw ingest agent-sessions` must never pick Muse up; only
 	// `pdw ingest muse` points the runner at a Muse home.
 	if dirs := DirsFromEnv(func(string) string { return "" }); dirs.MuseAgents != "" {

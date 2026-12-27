@@ -7,6 +7,7 @@ import (
 )
 
 func TestNormalizeAppleMessagesChat(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"72975":               "72975",
 		"(310) 555-0123":      "+13105550123",
@@ -27,6 +28,7 @@ func TestNormalizeAppleMessagesChat(t *testing.T) {
 }
 
 func TestProposeAppleMessagesMarkReadStoresTheConversation(t *testing.T) {
+	t.Parallel()
 	service, store := androidMessagesService(t)
 	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "Clear login codes", Reason: "Zach asked",
@@ -56,6 +58,7 @@ func TestProposeAppleMessagesMarkReadStoresTheConversation(t *testing.T) {
 }
 
 func TestProposeAppleMessagesMarkReadRefusesGroupsAndUnconfiguredAccounts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		entry map[string]any
 		want  string
@@ -74,6 +77,7 @@ func TestProposeAppleMessagesMarkReadRefusesGroupsAndUnconfiguredAccounts(t *tes
 }
 
 func TestAppleMessagesChatInfoListsUnreadAndLeavesSendsAlone(t *testing.T) {
+	t.Parallel()
 	read := Mutation{Provider: AppleMessagesProvider, Operation: AppleMessagesMarkReadOperation, Account: "you@example.com",
 		Payload: map[string]any{"chat": "72975"}, Preview: map[string]any{"mark_read": map[string]any{"chat": "72975"}}}
 	empty := Mutation{Provider: AppleMessagesProvider, Operation: AppleMessagesMarkReadOperation, Account: "you@example.com",
@@ -99,6 +103,7 @@ func TestAppleMessagesChatInfoListsUnreadAndLeavesSendsAlone(t *testing.T) {
 }
 
 func TestMutationHelpDescribesAppleMessagesMarkRead(t *testing.T) {
+	t.Parallel()
 	help, err := MutationHelpFor(ProposeMutationHelpInput{Type: AppleMessagesMarkReadOperation})
 	if err != nil {
 		t.Fatal(err)

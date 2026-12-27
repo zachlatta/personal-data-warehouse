@@ -148,6 +148,7 @@ func runner(path, statePath string, client Uploader) *Runner {
 }
 
 func TestDefersWhileTheAppHasNotOpenedItsDatabase(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	addSamples(t, db, now.Add(-time.Hour), 3, time.Second)
 	// Closing the last connection checkpoints and removes -wal and -shm,
@@ -176,6 +177,7 @@ func TestDefersWhileTheAppHasNotOpenedItsDatabase(t *testing.T) {
 }
 
 func TestDefersWhenTheDatabaseDoesNotExist(t *testing.T) {
+	t.Parallel()
 	client := &fakeUploader{}
 	summary, err := runner(filepath.Join(t.TempDir(), "open_whoop.db"), filepath.Join(t.TempDir(), "s.json"), client).Sync()
 	if err != nil || !summary.Deferred || len(client.batches) != 0 {
@@ -184,6 +186,7 @@ func TestDefersWhenTheDatabaseDoesNotExist(t *testing.T) {
 }
 
 func TestFirstRunSendsEverythingThenOnlyTheOverlap(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	start := now.Add(-2 * time.Hour).Truncate(10 * time.Minute)
 	addSamples(t, db, start, 120, time.Minute) // one a minute for two hours
@@ -233,6 +236,7 @@ func TestFirstRunSendsEverythingThenOnlyTheOverlap(t *testing.T) {
 }
 
 func TestHistoryWrittenIntoThePastIsSentAgain(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	start := now.Add(-3 * time.Hour).Truncate(10 * time.Minute)
 	addSamples(t, db, start, 30, 6*time.Minute)
@@ -269,6 +273,7 @@ func TestHistoryWrittenIntoThePastIsSentAgain(t *testing.T) {
 }
 
 func TestAWipedDatabaseForgetsItsBucketsAndSendsWhatIsNew(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	addSamples(t, db, now.Add(-3*time.Hour), 10, 10*time.Minute)
 	statePath := filepath.Join(t.TempDir(), "state.json")
@@ -299,6 +304,7 @@ func TestAWipedDatabaseForgetsItsBucketsAndSendsWhatIsNew(t *testing.T) {
 }
 
 func TestAnInterruptedRunResumesFromTheLastBatchSent(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	start := now.Add(-5 * time.Hour).Truncate(10 * time.Minute)
 	addSamples(t, db, start, 250, time.Minute)
@@ -325,6 +331,7 @@ func TestAnInterruptedRunResumesFromTheLastBatchSent(t *testing.T) {
 }
 
 func TestRRIntervals(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		csv, single any
 		want        []float64
@@ -344,6 +351,7 @@ func TestRRIntervals(t *testing.T) {
 }
 
 func TestSampleRecordCarriesRRListAndUnknownColumnsInRawJSON(t *testing.T) {
+	t.Parallel()
 	schema := strings.Replace(roomSchema, "source TEXT NOT NULL, PRIMARY KEY(timestampMs)",
 		"source TEXT NOT NULL, skinContact INTEGER, PRIMARY KEY(timestampMs)", 1)
 	path, db := openWhoopDB(t, schema)
@@ -393,6 +401,7 @@ func TestSampleRecordCarriesRRListAndUnknownColumnsInRawJSON(t *testing.T) {
 }
 
 func TestTablesTheAppHasNotCreatedAreSkipped(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, `CREATE TABLE hr_samples (timestampMs INTEGER NOT NULL, bpm INTEGER NOT NULL,
 		rrMs REAL, rrIntervalsCsv TEXT, source TEXT NOT NULL, PRIMARY KEY(timestampMs));`)
 	addSamples(t, db, now.Add(-time.Minute), 2, time.Second)
@@ -408,6 +417,7 @@ func TestTablesTheAppHasNotCreatedAreSkipped(t *testing.T) {
 }
 
 func TestAnEmptyDatabaseWithoutTablesSendsNothing(t *testing.T) {
+	t.Parallel()
 	path, _ := openWhoopDB(t, `CREATE TABLE room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);`)
 	client := &fakeUploader{}
 	summary, err := runner(path, filepath.Join(t.TempDir(), "s.json"), client).Sync()
@@ -420,6 +430,7 @@ func TestAnEmptyDatabaseWithoutTablesSendsNothing(t *testing.T) {
 }
 
 func TestChangedCyclesAndActivitiesAreSentAgain(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	for _, stmt := range []string{
 		`INSERT INTO daily_cycles (cycleId, startMs, endMs, dayLabel, strain, recoveryScore, source)
@@ -475,6 +486,7 @@ func TestChangedCyclesAndActivitiesAreSentAgain(t *testing.T) {
 }
 
 func TestDryRunRecordsNothingAndCountsClosedHours(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	hour := now.Truncate(time.Hour)
 	addSamples(t, db, hour.Add(-2*time.Hour), 3600, time.Second) // a full hour
@@ -503,6 +515,7 @@ func TestDryRunRecordsNothingAndCountsClosedHours(t *testing.T) {
 }
 
 func TestObservesTheNewestSampleBeforeSending(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	addSamples(t, db, now.Add(-time.Minute), 3, time.Second)
 	var observed []ingestclient.SourceObservation
@@ -522,6 +535,7 @@ func TestObservesTheNewestSampleBeforeSending(t *testing.T) {
 }
 
 func TestPreflightGuardDefersTheRun(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchema)
 	addSamples(t, db, now.Add(-time.Minute), 3, time.Second)
 	statePath := filepath.Join(t.TempDir(), "s.json")

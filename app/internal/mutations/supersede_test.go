@@ -6,6 +6,7 @@ import (
 )
 
 func TestSupersedeDDLAddsTheColumnToExistingDatabases(t *testing.T) {
+	t.Parallel()
 	var found bool
 	for _, statement := range upstreamMutationSchemaStatements {
 		if !strings.Contains(statement, "superseded_by_request_id") {
@@ -24,6 +25,7 @@ func TestSupersedeDDLAddsTheColumnToExistingDatabases(t *testing.T) {
 }
 
 func TestRequestIsSupersedable(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"failed_terminal", "blocked_missing_credentials", "failed_retryable"} {
 		if !requestIsSupersedable(status) {
 			t.Fatalf("%q should be supersedable", status)

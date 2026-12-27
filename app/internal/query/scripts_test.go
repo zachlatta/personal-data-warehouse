@@ -16,6 +16,7 @@ func (r *capturingScriptRunner) Query(_ context.Context, statement string, _ int
 // A script's SQL is ordinary agent SQL: a leading comment or a trailing line
 // comment must neither be refused nor comment out the bounding wrapper.
 func TestScriptRunnerAcceptsCommentedSQL(t *testing.T) {
+	t.Parallel()
 	for _, statement := range []string{
 		"-- recent events\nSELECT 1 AS n",
 		"/* recent */ WITH x AS (SELECT 1 AS n) SELECT n FROM x",

@@ -50,6 +50,7 @@ func forwardMutationFixture() storedMutation {
 // then the signature, then the "Forwarded message" header block over the
 // original — so the reviewer approves exactly the words that go out.
 func TestApplyGmailForwardRowsWritesGmailsForwardBelowTheSignature(t *testing.T) {
+	t.Parallel()
 	got, err := applyGmailForwardRows([]storedMutation{forwardMutationFixture()}, []gmailForwardRow{forwardRowFixture()})
 	if err != nil {
 		t.Fatalf("applyGmailForwardRows: %v", err)
@@ -112,6 +113,7 @@ func TestApplyGmailForwardRowsWritesGmailsForwardBelowTheSignature(t *testing.T)
 // Enrichment runs again on every reviewer edit, and the edited body comes back
 // with the forwarded block already in it.
 func TestApplyGmailForwardRowsIsIdempotent(t *testing.T) {
+	t.Parallel()
 	once, err := applyGmailForwardRows([]storedMutation{forwardMutationFixture()}, []gmailForwardRow{forwardRowFixture()})
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +137,7 @@ func TestApplyGmailForwardRowsIsIdempotent(t *testing.T) {
 // An API client that edits only the plain text posts the forwarded block as
 // text and no HTML at all; the HTML must carry the block once, as Gmail's.
 func TestApplyGmailForwardRowsRebuildsTheHTMLOfATextOnlyEdit(t *testing.T) {
+	t.Parallel()
 	once, err := applyGmailForwardRows([]storedMutation{forwardMutationFixture()}, []gmailForwardRow{forwardRowFixture()})
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +159,7 @@ func TestApplyGmailForwardRowsRebuildsTheHTMLOfATextOnlyEdit(t *testing.T) {
 }
 
 func TestApplyGmailForwardRowsKeepsTheAgentsSubjectAndNeverDoublesFwd(t *testing.T) {
+	t.Parallel()
 	mutation := forwardMutationFixture()
 	mutation.Payload["message"].(map[string]any)["subject"] = "Invoice for the books"
 	row := forwardRowFixture()
@@ -178,6 +182,7 @@ func TestApplyGmailForwardRowsKeepsTheAgentsSubjectAndNeverDoublesFwd(t *testing
 }
 
 func TestApplyGmailForwardRowsFillsEveryVariant(t *testing.T) {
+	t.Parallel()
 	mutation := forwardMutationFixture()
 	base := mapFromAny(mutation.Payload["message"])
 	short := cloneMap(base)
@@ -207,6 +212,7 @@ func TestApplyGmailForwardRowsFillsEveryVariant(t *testing.T) {
 // Nothing to forward is a proposal the agent must fix, not a review that
 // shows an empty forward.
 func TestApplyGmailForwardRowsRefusesAMessageTheWarehouseDoesNotHave(t *testing.T) {
+	t.Parallel()
 	_, err := applyGmailForwardRows([]storedMutation{forwardMutationFixture()}, nil)
 	var inputErr *proposalInputError
 	if !errors.As(err, &inputErr) {
@@ -218,6 +224,7 @@ func TestApplyGmailForwardRowsRefusesAMessageTheWarehouseDoesNotHave(t *testing.
 }
 
 func TestGmailEmailViewFoldsTheForwardedMessageAndNamesItsFiles(t *testing.T) {
+	t.Parallel()
 	enriched, err := applyGmailForwardRows([]storedMutation{forwardMutationFixture()}, []gmailForwardRow{forwardRowFixture()})
 	if err != nil {
 		t.Fatal(err)
@@ -245,6 +252,7 @@ func TestGmailEmailViewFoldsTheForwardedMessageAndNamesItsFiles(t *testing.T) {
 }
 
 func TestProposeMutationGmailForwardNeedsNeitherSubjectNorBody(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-fwd", Status: "pending_review"}}
 	service := NewService(store, Config{})
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -269,6 +277,7 @@ func TestProposeMutationGmailForwardNeedsNeitherSubjectNorBody(t *testing.T) {
 }
 
 func TestProposeMutationRejectsAnAmbiguousForward(t *testing.T) {
+	t.Parallel()
 	cases := map[string]map[string]any{
 		"a reply and a forward": {
 			"message": map[string]any{

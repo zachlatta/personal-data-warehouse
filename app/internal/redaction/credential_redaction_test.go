@@ -9,6 +9,7 @@ import (
 )
 
 func TestProseLabelledCredentials(t *testing.T) {
+	t.Parallel()
 	// Assemble synthetic secrets at test time so no token-shaped literal sits
 	// verbatim in the test source.
 	key43 := strings.Join([]string{"Ab3dEf7890Gh12", "Ij34Kl56Mn78Op", "90Qr12St34Uv56W"}, "")
@@ -142,6 +143,7 @@ func TestProseLabelledCredentials(t *testing.T) {
 }
 
 func TestOnePasswordGetCredentialOutputIsFullyRedacted(t *testing.T) {
+	t.Parallel()
 	delivered, err := onepassword.DeliverCredential(onepassword.ItemCredential{
 		ID:         "item-portal",
 		VaultID:    "vault-personal",
@@ -222,6 +224,7 @@ func TestOnePasswordGetCredentialOutputIsFullyRedacted(t *testing.T) {
 }
 
 func TestContainsSecretMatchesWhatIsRedacted(t *testing.T) {
+	t.Parallel()
 	for text, want := range map[string]bool{
 		"Changed the delivery date to 2030-02-03 for $35": false,
 		"paid with 4111 1111 1111 1111":                   true,

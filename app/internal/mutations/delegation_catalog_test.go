@@ -12,6 +12,7 @@ import (
 // delegationEscalations, read from delegation.go itself, so a new escalation
 // cannot ship without the catalog saying it is escalatable and why.
 func TestEveryEscalationDelegationReasonForMutationHandlesIsInTheCatalog(t *testing.T) {
+	t.Parallel()
 	file, err := parser.ParseFile(token.NewFileSet(), "delegation.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func TestEveryEscalationDelegationReasonForMutationHandlesIsInTheCatalog(t *test
 }
 
 func TestDelegationCatalogCarriesProvidersAndEscalations(t *testing.T) {
+	t.Parallel()
 	attendees := []any{map[string]any{"email": "alice@example.com"}}
 	deletes := map[string]any{"operations": []any{map[string]any{"op": "delete_contact"}}}
 	escalating := map[string]map[string]any{
@@ -99,6 +101,7 @@ func TestDelegationCatalogCarriesProvidersAndEscalations(t *testing.T) {
 // operations it names; Zach grants them only by name, with
 // confirmed_high_risk, and never beyond what was asked.
 func TestHighRiskOperationsAreAskedByNameAndGrantedOnlyWhenConfirmed(t *testing.T) {
+	t.Parallel()
 	str := func(s string) *string { return &s }
 	ask := ApprovalTokenRequestInput{Reason: "plan the offsite", ApprovalTokenSpecInput: ApprovalTokenSpecInput{
 		Scope: str(ApprovalScopeOperations), Operations: []string{CalendarCreateEventOperation, AppleNotesCreateNoteOperation},

@@ -15,6 +15,7 @@ import (
 // the API's request JSON (list and detail) carries not_before / not_after, and
 // the web and phone helpers that draw the header read them from that JSON.
 func TestAScheduledRequestShowsRunsAtFromTheAPIToBothClients(t *testing.T) {
+	t.Parallel()
 	fixture := pendingFixture()
 	fixture.Status = "approved"
 	fixture.NotBefore = time.Date(2026, 12, 4, 12, 30, 0, 0, time.UTC)

@@ -10,6 +10,7 @@ import (
 )
 
 func TestEmailAttachmentsValidationAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	attachments := []any{map[string]any{"filename": "résumé.txt", "content_type": "text/plain", "data_base64": base64.StdEncoding.EncodeToString([]byte("hello"))}}
 	message := map[string]any{"to": []string{"a@example.test"}, "subject": "Files", "body_text": "Attached", "attachments": attachments}
 	if err := validateEmailAttachments(message["attachments"]); err != nil {
@@ -43,6 +44,7 @@ func TestEmailAttachmentsValidationAndRoundTrip(t *testing.T) {
 }
 
 func TestEmailAttachmentLimitsAndInvalidFields(t *testing.T) {
+	t.Parallel()
 	valid := func() map[string]any {
 		return map[string]any{"filename": "file.bin", "content_type": "application/octet-stream", "data_base64": ""}
 	}
@@ -88,6 +90,7 @@ func TestEmailAttachmentLimitsAndInvalidFields(t *testing.T) {
 }
 
 func TestEmailAttachmentsVariantsAndRemoval(t *testing.T) {
+	t.Parallel()
 	a := []any{map[string]any{"filename": "file", "content_type": "text/plain", "data_base64": "YQ=="}}
 	base := map[string]any{"to": []string{"a@example.test"}, "subject": "Files", "body_text": "Attached", "attachments": a}
 	variants, err := normalizeEmailVariantInputs(base, []GmailEmailVariantInput{
@@ -123,6 +126,7 @@ func TestEmailAttachmentsVariantsAndRemoval(t *testing.T) {
 }
 
 func TestEmailAttachmentBytesParticipateInIdempotency(t *testing.T) {
+	t.Parallel()
 	input := CreateRequestInput{Title: "Files", Mutations: []MutationInput{{Type: GmailSendEmailOperation, Account: "sender@example.test",
 		Message: map[string]any{"to": []string{"a@example.test"}, "subject": "Files", "body_text": "Attached",
 			"attachments": []any{map[string]any{"filename": "file", "content_type": "text/plain", "data_base64": "YQ=="}}},
@@ -150,6 +154,7 @@ func TestEmailAttachmentBytesParticipateInIdempotency(t *testing.T) {
 }
 
 func TestEmailAttachmentJSONBodyLimits(t *testing.T) {
+	t.Parallel()
 	var result map[string]any
 	for _, n := range []int{65536, 100000} {
 		req := httptest.NewRequest("POST", "/", strings.NewReader(`{"data":"`+strings.Repeat("x", n)+`"}`))

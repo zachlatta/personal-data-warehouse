@@ -84,6 +84,7 @@ func dispatchedCommands(t *testing.T) []string {
 }
 
 func TestEveryDispatchedCommandIsDocumentedInUsage(t *testing.T) {
+	t.Parallel()
 	section := usageCommandsSection(t)
 	commands := dispatchedCommands(t)
 	if len(commands) < 10 {
@@ -98,6 +99,7 @@ func TestEveryDispatchedCommandIsDocumentedInUsage(t *testing.T) {
 }
 
 func TestUsageDocumentsTheSearchPriorityFlagWithAnExample(t *testing.T) {
+	t.Parallel()
 	// --priority is the difference between "what needs my attention" and 48M
 	// rows. It worked for a month while appearing nowhere in help.
 	if !strings.Contains(usage, "--priority TIERS") {
@@ -114,6 +116,7 @@ func TestUsageDocumentsTheSearchPriorityFlagWithAnExample(t *testing.T) {
 }
 
 func TestSearchHelpRendersTheGeneratedPriorityContract(t *testing.T) {
+	t.Parallel()
 	for _, tier := range warehouse.TimelinePriorities.Tiers {
 		if !strings.Contains(searchUsage, tier.Name) || !strings.Contains(searchUsage, tier.Meaning) {
 			t.Fatalf("search help omitted generated tier %q: %s", tier.Name, searchUsage)
@@ -132,6 +135,7 @@ func TestSearchHelpRendersTheGeneratedPriorityContract(t *testing.T) {
 var searchFlagAliases = map[string]bool{"sources": true, "priorities": true}
 
 func TestEverySearchFlagIsDocumented(t *testing.T) {
+	t.Parallel()
 	var opts searchOptions
 	fs := newSearchFlagSet(&opts)
 	count := 0
@@ -153,6 +157,7 @@ func TestEverySearchFlagIsDocumented(t *testing.T) {
 }
 
 func TestSearchHelpPrintsTheSearchFlagSetNotTheGlobalUsage(t *testing.T) {
+	t.Parallel()
 	// `pdw search --help` short-circuited to the global usage, so the flags
 	// this command actually accepts were undiscoverable from the command.
 	for _, args := range [][]string{{"search", "--help"}, {"search", "-h"}} {
@@ -172,6 +177,7 @@ func TestSearchHelpPrintsTheSearchFlagSetNotTheGlobalUsage(t *testing.T) {
 }
 
 func TestVersionFlagIsTheVersionCommand(t *testing.T) {
+	t.Parallel()
 	// `pdw --version` is the flag every CLI has. Refusing it with a redirect
 	// was the single largest "invented command" in agent sessions: 302 of 623
 	// in the fortnight to 2026-09-09. The flag spellings now run `pdw version`.
@@ -193,6 +199,7 @@ func TestVersionFlagIsTheVersionCommand(t *testing.T) {
 }
 
 func TestUnknownCommandRedirectsToTheRealOne(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ command, want string }{
 		{"query", "pdw sql"},
 		{"schema_overview", "pdw schema"},
@@ -214,6 +221,7 @@ func TestUnknownCommandRedirectsToTheRealOne(t *testing.T) {
 }
 
 func TestCallRedirectsCatalogToolsToTheirCommands(t *testing.T) {
+	t.Parallel()
 	// C8, single path: `pdw schema` / `pdw columns` render these tools' CSV as
 	// text. Going through `call` returns raw JSON of the same thing, so it is a
 	// second path to the same answer with a worse result.
@@ -235,6 +243,7 @@ func TestCallRedirectsCatalogToolsToTheirCommands(t *testing.T) {
 }
 
 func TestUsageExamplesDoNotTeachTheRedundantCallPath(t *testing.T) {
+	t.Parallel()
 	// The EXAMPLES block taught `pdw call schema_overview` — the exact path the
 	// call fence now blocks.
 	for _, forbidden := range []string{"pdw call schema_overview", "pdw call describe_table", "pdw call sql", "pdw call query"} {
@@ -248,6 +257,7 @@ func TestUsageExamplesDoNotTeachTheRedundantCallPath(t *testing.T) {
 // answered with the whole usage text. Relation-listing guesses, `mutate`,
 // `auth` and `start` get a one-line redirect naming the real command.
 func TestInventedListingAndSetupCommandsGetOneLineRedirects(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		command string
 		want    []string
@@ -283,6 +293,7 @@ func TestInventedListingAndSetupCommandsGetOneLineRedirects(t *testing.T) {
 // the usage text, and it is answered before the config check (a missing token
 // is not the caller's mistake here).
 func TestAnArbitraryUnknownCommandIsOneLineListingTheRealCommands(t *testing.T) {
+	t.Parallel()
 	var outBuf, errBuf bytes.Buffer
 	code := run([]string{"frobnicate", "--x"}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
 	errOut := errBuf.String()
@@ -310,6 +321,7 @@ func TestAnArbitraryUnknownCommandIsOneLineListingTheRealCommands(t *testing.T) 
 // The list printed for an unknown command is the dispatcher's own: every
 // command run() dispatches, and nothing else.
 func TestKnownCommandsAreExactlyTheDispatchedCommands(t *testing.T) {
+	t.Parallel()
 	got := slices.Clone(knownCommands)
 	want := dispatchedCommands(t)
 	slices.Sort(got)
@@ -320,6 +332,7 @@ func TestKnownCommandsAreExactlyTheDispatchedCommands(t *testing.T) {
 }
 
 func TestUsageDocumentsConnectionToolFiltersAndToolsRedirect(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{
 		"list [PREFIX]",
 		"describe <name>",

@@ -12,6 +12,7 @@ import (
 )
 
 func TestTheSessionCookieGoesOnlyToExactlyTheXOrigin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		target string
 		want   bool
@@ -65,6 +66,7 @@ func (r *cdnRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestTheSessionAndAPICredentialsNeverReachTheBundleCDN(t *testing.T) {
+	t.Parallel()
 	rec := &cdnRecorder{}
 	c := x.NewClient(testSession(), "", "")
 	c.HTTP = &http.Client{Transport: rec}

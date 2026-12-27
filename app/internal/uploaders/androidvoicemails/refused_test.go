@@ -12,6 +12,7 @@ import (
 // Audio the system refuses is not audio that is missing: the run fails until it
 // can be read.
 func TestRefusedAudioFailsTheRunUntilItCanBeRead(t *testing.T) {
+	t.Parallel()
 	if !testfixtures.Unprivileged(t) {
 		return
 	}

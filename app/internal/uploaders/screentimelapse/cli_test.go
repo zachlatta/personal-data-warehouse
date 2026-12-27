@@ -47,6 +47,7 @@ func runDryRun(t *testing.T, age time.Duration, extra ...string) (int, string, s
 // taken when a voice memo starts reach the warehouse before the memo's
 // transcript does.
 func TestRunHoldsAFreshTreeLessScreenshotForTheDefaultWaits(t *testing.T) {
+	t.Parallel()
 	code, stdout, stderr := runDryRun(t, 10*time.Second)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
@@ -57,6 +58,7 @@ func TestRunHoldsAFreshTreeLessScreenshotForTheDefaultWaits(t *testing.T) {
 }
 
 func TestRunSendsAFreshTreeLessScreenshotWithShortSettleAndTreeWaits(t *testing.T) {
+	t.Parallel()
 	code, stdout, stderr := runDryRun(t, 10*time.Second, "--settle-age", "3s", "--no-tree-wait", "3s")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
@@ -67,6 +69,7 @@ func TestRunSendsAFreshTreeLessScreenshotWithShortSettleAndTreeWaits(t *testing.
 }
 
 func TestRunRejectsANonPositiveWait(t *testing.T) {
+	t.Parallel()
 	for _, flags := range [][]string{{"--settle-age", "0s"}, {"--no-tree-wait", "-1s"}} {
 		code, _, stderr := runDryRun(t, time.Minute, flags...)
 		if code == 0 || !strings.Contains(stderr, "must be greater than 0") {

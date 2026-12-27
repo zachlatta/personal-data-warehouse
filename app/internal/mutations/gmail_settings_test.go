@@ -24,6 +24,7 @@ func jsonEntry(t *testing.T, raw string) map[string]any {
 }
 
 func TestProposeGmailCreateFilterStoresTheRuleAndReadsLikeIt(t *testing.T) {
+	t.Parallel()
 	service, store := gmailSettingsService(t)
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "Newsletter rule", Reason: "Zach asked",
@@ -62,6 +63,7 @@ func TestProposeGmailCreateFilterStoresTheRuleAndReadsLikeIt(t *testing.T) {
 }
 
 func TestProposeGmailFilterRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		entry string
 		want  string
@@ -100,6 +102,7 @@ func TestProposeGmailFilterRefusals(t *testing.T) {
 }
 
 func TestGmailLabelProposalsStoreTheirChange(t *testing.T) {
+	t.Parallel()
 	service, store := gmailSettingsService(t)
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "Labels", Reason: "tidy",
@@ -128,6 +131,7 @@ func TestGmailLabelProposalsStoreTheirChange(t *testing.T) {
 }
 
 func TestGmailFilterAPIActionsReadAnExistingRuleInTheSameWords(t *testing.T) {
+	t.Parallel()
 	criteria := gmailCriteriaFromAPI(map[string]any{"from": "a@x.com", "hasAttachment": true, "size": float64(5 << 20), "sizeComparison": "larger"})
 	actions := gmailFilterAPIActions(map[string]any{
 		"addLabelIds":    []any{"Label_7", "STARRED", "CATEGORY_PERSONAL", "TRASH"},
@@ -144,6 +148,7 @@ func TestGmailFilterAPIActionsReadAnExistingRuleInTheSameWords(t *testing.T) {
 // proposal the validator accepts, and the notes must carry the rules that
 // are not visible in a field list.
 func TestMutationHelpGmailSettingsExamplesAreValidProposals(t *testing.T) {
+	t.Parallel()
 	seen := map[string]bool{}
 	for _, entry := range MutationHelp().Mutations {
 		if !isGmailSettingsOperation(entry.Type) {

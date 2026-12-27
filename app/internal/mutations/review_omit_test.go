@@ -56,6 +56,7 @@ func omitTestGET(t *testing.T, srv *httptest.Server, target string) (int, string
 // reviewer still sees every file's name and size, and what is stored, which is
 // what approval sends, is untouched.
 func TestAReviewReadLeavesOutTheOmittedParts(t *testing.T) {
+	t.Parallel()
 	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
 	code, whole := omitTestGET(t, srv, "req-1")
 	if code != http.StatusOK || strings.Count(whole, `"data_base64"`) < 4 || strings.Contains(whole, "size_bytes") {
@@ -104,6 +105,7 @@ func TestAReviewReadLeavesOutTheOmittedParts(t *testing.T) {
 }
 
 func TestAnEmailAttachmentIsReadAsStored(t *testing.T) {
+	t.Parallel()
 	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
 	for target, want := range map[string]string{
 		"one/email-attachment?index=1":                   "seven b",
@@ -128,6 +130,7 @@ func TestAnEmailAttachmentIsReadAsStored(t *testing.T) {
 // A thread's closed messages can wait until they are opened. The read says which
 // it left out, and keeps every row, what the page opens by itself, and the draft.
 func TestAReviewReadNamesTheThreadBodiesItLeavesOut(t *testing.T) {
+	t.Parallel()
 	const quoting = `<p>Yes</p><div class="gmail_quote">Hi, quoted</div>`
 	request := omitTestRequest()
 	request.Mutations[0].Preview["reply_threads"] = []any{map[string]any{"thread_id": "t1", "messages": []any{
@@ -177,6 +180,7 @@ func TestAReviewReadNamesTheThreadBodiesItLeavesOut(t *testing.T) {
 }
 
 func TestAThreadMessageIsReadWhole(t *testing.T) {
+	t.Parallel()
 	srv := newAPIServer(t, newAPIFakeStore(omitTestRequest()))
 	for id, want := range map[string]map[string]any{
 		"b": {"body_text": "Only text"},
@@ -201,6 +205,7 @@ func TestAThreadMessageIsReadWhole(t *testing.T) {
 // An edit answers as a read does: it names the thread bodies it leaves out, in
 // the change and in the request around it, and they are still there to ask for.
 func TestAnEditAnswersWithoutTheThreadBodiesAReadLeavesOut(t *testing.T) {
+	t.Parallel()
 	request := omitTestRequest()
 	request.Revision = 1
 	srv := newAPIServer(t, newAPIFakeStore(request))

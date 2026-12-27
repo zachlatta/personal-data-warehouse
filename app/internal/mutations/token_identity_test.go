@@ -11,6 +11,7 @@ import (
 // policy grant must bind to the token that authenticated, so the proposal
 // records that token's id beside the self-reported name.
 func TestAProposalRecordsTheAuthenticatedTokenBesideTheChosenName(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-1", Status: StatusPendingReview}}
 	service := NewService(store, Config{BaseURL: "https://pdw.example"})
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
@@ -30,6 +31,7 @@ func TestAProposalRecordsTheAuthenticatedTokenBesideTheChosenName(t *testing.T) 
 }
 
 func TestTheStorePersistsTheProposingTokenID(t *testing.T) {
+	t.Parallel()
 	store := testStore(t)
 	ctx := context.Background()
 	request, err := store.CreateRequest(ctx, CreateRequestInput{

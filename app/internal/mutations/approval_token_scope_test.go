@@ -38,6 +38,7 @@ func (e *approvalEnv) listed(raw, query string) map[string]bool {
 // out-of-scope mutation details) reading, a credential request, a message to
 // send, or a request on another account.
 func TestApprovalTokenReadsOnlyRequestsInsideItsScope(t *testing.T) {
+	t.Parallel()
 	e := newApprovalEnv(t)
 	proposer := "proposer_" + randomSuffix(t)
 	mine := e.seed(proposer, "", archive)
@@ -131,6 +132,7 @@ func TestApprovalTokenReadsOnlyRequestsInsideItsScope(t *testing.T) {
 // out-of-scope mutations, but the approval token surface must never return any
 // payload, preview, result or email view of those removed mutations.
 func TestApprovalTokenOmitsRemovedOutOfScopeMutations(t *testing.T) {
+	t.Parallel()
 	e := newApprovalEnv(t)
 	proposer := "proposer_" + randomSuffix(t)
 	reqID := e.seed(proposer, "",
@@ -262,6 +264,7 @@ func hasKey(m map[string]bool, k string) bool {
 // The eligible filter splits the in-scope set: actionable pending requests
 // within budget, and in-scope requests the token cannot act on.
 func TestApprovalTokenEligibleFilterSplitsTheInScopeSet(t *testing.T) {
+	t.Parallel()
 	e := newApprovalEnv(t)
 	_, raw := e.grant(baseRequest(map[string]any{"max_mutations_per_request": 1}), nil)
 	one := e.seed("p_"+randomSuffix(t), "", archive)
@@ -316,6 +319,7 @@ func callAPITool(t *testing.T, srv *httptest.Server, name string, who caller, ar
 // made) the master secret's. approval_token_review_status, the view's own
 // refresh, stays MCP-only.
 func TestShowApprovalTokenOnBothSurfacesReadsOnlyTheCallersOwnRequests(t *testing.T) {
+	t.Parallel()
 	e := newApprovalEnv(t)
 	srv := apiToolsServer(t, e.svc)
 	ctx := context.Background()

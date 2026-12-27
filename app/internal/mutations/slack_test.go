@@ -7,6 +7,7 @@ import (
 )
 
 func TestProposeMutationSlackMarkConversationRead(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:        "req-slack-read",
 		Status:    "pending_review",
@@ -43,6 +44,7 @@ func TestProposeMutationSlackMarkConversationRead(t *testing.T) {
 }
 
 func TestProposeMutationSlackMarkConversationReadRejectsBadTargets(t *testing.T) {
+	t.Parallel()
 	service := NewService(&recordingStore{}, Config{SlackAccounts: []string{"zrl"}})
 	tests := []struct {
 		name           string
@@ -71,6 +73,7 @@ func TestProposeMutationSlackMarkConversationReadRejectsBadTargets(t *testing.T)
 }
 
 func TestNormalizeSlackMarkConversationReadForStorage(t *testing.T) {
+	t.Parallel()
 	stored, err := normalizeForStorage(CreateRequestInput{
 		Reason:  "handled",
 		Context: map[string]any{"source": "marts_inbox.slack_items"},

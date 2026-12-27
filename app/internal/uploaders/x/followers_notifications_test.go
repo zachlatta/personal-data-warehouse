@@ -112,6 +112,7 @@ func recordsByType(u *recordingUploader, recordType string) []map[string]any {
 }
 
 func TestNormalizeUserReadsBoth2026AndLegacyShapes(t *testing.T) {
+	t.Parallel()
 	u2026, ok := x.NormalizeUser(followerUserResult("501", "synth_one", "Synth One"))
 	if !ok {
 		t.Fatal("expected 2026 user to normalize")
@@ -151,6 +152,7 @@ func TestNormalizeUserReadsBoth2026AndLegacyShapes(t *testing.T) {
 }
 
 func TestParseNotificationItemReadsLikesRepostsFollowsAndEmbeddedTweets(t *testing.T) {
+	t.Parallel()
 	actorA := followerUserResult("701", "synth_a", "Synth A")
 	actorB := followerUserResult("702", "synth_b", "Synth B")
 	myPost := tweet("9001", myID, myHandle, "shipping a feature", nil)
@@ -182,6 +184,7 @@ func TestParseNotificationItemReadsLikesRepostsFollowsAndEmbeddedTweets(t *testi
 }
 
 func TestNotificationsStreamRecordsNotificationsAndUpdatesAggregates(t *testing.T) {
+	t.Parallel()
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +260,7 @@ func TestNotificationsStreamRecordsNotificationsAndUpdatesAggregates(t *testing.
 }
 
 func TestFollowersSweepTracksFollowersDetectsUnfollowersAndHandlesRefollow(t *testing.T) {
+	t.Parallel()
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
 	if err != nil {
 		t.Fatal(err)
@@ -383,6 +387,7 @@ func TestFollowersSweepTracksFollowersDetectsUnfollowersAndHandlesRefollow(t *te
 }
 
 func TestFollowersSweepNeverMarksUnfollowersOnPartialOrRateLimitedSweep(t *testing.T) {
+	t.Parallel()
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
 	if err != nil {
 		t.Fatal(err)
@@ -453,6 +458,7 @@ func TestFollowersSweepNeverMarksUnfollowersOnPartialOrRateLimitedSweep(t *testi
 }
 
 func TestFollowersSweepAbortsUnfollowDetectionOnSuspiciouslyTruncatedResponse(t *testing.T) {
+	t.Parallel()
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
 	if err != nil {
 		t.Fatal(err)
@@ -503,6 +509,7 @@ func TestFollowersSweepAbortsUnfollowDetectionOnSuspiciouslyTruncatedResponse(t 
 }
 
 func TestParseNotificationTimestampHandlesISOStringAndEpochMillis(t *testing.T) {
+	t.Parallel()
 	wantMillis := time.UnixMilli(1795700000000).UTC()
 	wantISO := time.Date(2026, 11, 28, 20, 55, 27, 835000000, time.UTC)
 	isoEntry := map[string]any{
@@ -544,6 +551,7 @@ func TestParseNotificationTimestampHandlesISOStringAndEpochMillis(t *testing.T) 
 }
 
 func TestFollowersSweepContinuesPastMidSweepEmptyPageWithLiveCursor(t *testing.T) {
+	t.Parallel()
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
 	if err != nil {
 		t.Fatal(err)
@@ -596,6 +604,7 @@ func TestFollowersSweepContinuesPastMidSweepEmptyPageWithLiveCursor(t *testing.T
 }
 
 func TestFollowersSweepAbortsAfterConsecutiveEmptyPagesWithLiveCursors(t *testing.T) {
+	t.Parallel()
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
 	if err != nil {
 		t.Fatal(err)
@@ -651,6 +660,7 @@ func TestFollowersSweepAbortsAfterConsecutiveEmptyPagesWithLiveCursors(t *testin
 }
 
 func TestFollowersSweepTightenedThresholdsRejectPartialSweep(t *testing.T) {
+	t.Parallel()
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
 	if err != nil {
 		t.Fatal(err)
@@ -724,6 +734,7 @@ func TestFollowersSweepTightenedThresholdsRejectPartialSweep(t *testing.T) {
 }
 
 func TestGroupedNotificationPreservesAllActorsAndQueuesEngagementRefresh(t *testing.T) {
+	t.Parallel()
 	// A grouped repost notification with 4 actors and an ungrouped quote
 	// notification must emit both notification records with every actor intact
 	// (no duplicate post_engagement records in Go; Python ingest expands once)
@@ -831,6 +842,7 @@ func TestGroupedNotificationPreservesAllActorsAndQueuesEngagementRefresh(t *test
 }
 
 func TestHistoricalPostFirstWalkMarksRepostsAsInitialSnapshotAndLaterSyncMarksNewRepostersLive(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	t1 := t0.Add(30 * time.Minute)
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
@@ -914,6 +926,7 @@ func TestHistoricalPostFirstWalkMarksRepostsAsInitialSnapshotAndLaterSyncMarksNe
 }
 
 func TestEngagementsStreamPaginatesRetweetersQuotesRepliesAndPicksUpNewReposters(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	t1 := t0.Add(30 * time.Minute)
 	state, err := x.OpenState(filepath.Join(t.TempDir(), "state.sqlite"), myHandle)
@@ -1035,6 +1048,7 @@ func TestEngagementsStreamPaginatesRetweetersQuotesRepliesAndPicksUpNewReposters
 }
 
 func TestEngagementsResumesLargePostAcrossRunsWithoutStarvingOtherPosts(t *testing.T) {
+	t.Parallel()
 	// A viral post whose Retweeters list exceeds one run's page budget must
 	// persist its resume cursor, share the run's budget with other posts, and
 	// finish across subsequent runs without re-reading page 1 or starving
@@ -1164,6 +1178,7 @@ func TestEngagementsResumesLargePostAcrossRunsWithoutStarvingOtherPosts(t *testi
 }
 
 func TestPostsStreamSeedsAuthoredPostsWhenBackfillWasAlreadyDone(t *testing.T) {
+	t.Parallel()
 	// Simulates an existing state DB whose posts history backfill already finished
 	// before authored_posts existed: the posts stream must run one paced re-walk
 	// to seed older authored posts, set authored_posts_seeded, and not re-walk again.

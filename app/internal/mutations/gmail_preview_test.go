@@ -7,6 +7,7 @@ import (
 )
 
 func TestApplyGmailThreadPreviewRowsMergesWarehouseMessages(t *testing.T) {
+	t.Parallel()
 	older := time.Date(2026, 5, 19, 12, 0, 0, 0, time.UTC)
 	latest := time.Date(2026, 5, 20, 9, 30, 0, 0, time.UTC)
 	mutations := []Mutation{{
@@ -88,6 +89,7 @@ func TestApplyGmailThreadPreviewRowsMergesWarehouseMessages(t *testing.T) {
 }
 
 func TestGmailThreadPreviewTargetsIncludeModifyLabels(t *testing.T) {
+	t.Parallel()
 	targets := gmailThreadPreviewTargets([]Mutation{{
 		ID:        "mut-labels",
 		Provider:  "gmail",
@@ -106,6 +108,7 @@ func TestGmailThreadPreviewTargetsIncludeModifyLabels(t *testing.T) {
 }
 
 func TestApplyGmailThreadPreviewRowsAddsReplyThreadToGmailEmailMutations(t *testing.T) {
+	t.Parallel()
 	latest := time.Date(2026, 5, 22, 15, 45, 0, 0, time.UTC)
 	mutations := []Mutation{{
 		ID:        "mut-email",
@@ -159,6 +162,7 @@ func TestApplyGmailThreadPreviewRowsAddsReplyThreadToGmailEmailMutations(t *test
 }
 
 func TestGmailThreadPreviewTargetsIncludeGmailEmailVariantReplyThreads(t *testing.T) {
+	t.Parallel()
 	targets := gmailThreadPreviewTargets([]Mutation{{
 		ID:        "mut-email",
 		Provider:  "gmail",
@@ -193,6 +197,7 @@ func TestGmailThreadPreviewTargetsIncludeGmailEmailVariantReplyThreads(t *testin
 }
 
 func TestCleanGmailPreviewTextRemovesQuotedReply(t *testing.T) {
+	t.Parallel()
 	got := cleanGmailPreviewText("Attached receipt -- Zach On Wed, May 13, 2026 at 8:25 AM HCB <hcb@hackclub.com> wrote: parent body")
 
 	if got != "Attached receipt -- Zach" {
@@ -201,6 +206,7 @@ func TestCleanGmailPreviewTextRemovesQuotedReply(t *testing.T) {
 }
 
 func TestGmailHeaderDisplayName(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name   string
 		header string
@@ -227,6 +233,7 @@ func TestGmailHeaderDisplayName(t *testing.T) {
 }
 
 func TestApplyGmailThreadPreviewRowsCarriesTheSenderDisplayName(t *testing.T) {
+	t.Parallel()
 	mutations := []Mutation{{
 		ID:        "mut-1",
 		Provider:  "gmail",
@@ -260,6 +267,7 @@ func TestApplyGmailThreadPreviewRowsCarriesTheSenderDisplayName(t *testing.T) {
 }
 
 func TestGmailReviewPreservesFullBodySeparatelyFromSnippet(t *testing.T) {
+	t.Parallel()
 	body := "Hello,\n\n" + strings.Repeat("Full message. ", 200) + "\nOn Wed, someone wrote:\nOriginal message"
 	thread := gmailThreadPreviewFromRows("t", []gmailThreadPreviewRow{{MessageID: "m", Snippet: "Short preview", BodyText: body}})
 	message := mapSliceFromAny(thread["messages"])[0]

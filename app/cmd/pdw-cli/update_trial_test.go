@@ -86,32 +86,48 @@ func TestUpdateRefusesAReleaseThatDoesNotStart(t *testing.T) {
 		{"built for another machine", "could not be started", wrongMachine},
 		{"not a program", "could not be started", []byte("<html>not found</html>")},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			shortTrial(t, 10*time.Second)
+	runCase := func(t *testing.T, want string, binary []byte) {
+		t.Helper()
+		target := writeOldBinary(t)
+		before, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := newReleaseStub(t, "v1.0.0-test", binary, "")
+		var stdout, stderr bytes.Buffer
+		started := time.Now()
+		code := run([]string{"--base-url", api.URL, "update", "--target", target},
+			strings.NewReader(""), &stdout, &stderr, func(string) string { return "" })
+		if code != 1 {
+			t.Errorf("exit = %d, want 1; stdout=%s", code, stdout.String())
+		}
+		if took := time.Since(started); took > 60*time.Second {
+			t.Errorf("the trial held the updater for %s", took)
+		}
+		if !strings.Contains(stderr.String(), want) || !strings.Contains(stderr.String(), "v1.0.0-test") {
+			t.Errorf("stderr = %q, want it to say %q and name the release", stderr.String(), want)
+		}
+		assertUntouched(t, target, before)
+	}
+	t.Run("standard timeout", func(t *testing.T) {
+		shortTrial(t, 10*time.Second)
+		for _, tc := range cases {
 			if tc.name == "hangs" {
-				shortTrial(t, time.Second)
+				continue
 			}
-			target := writeOldBinary(t)
-			before, err := os.Stat(target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			api := newReleaseStub(t, "v1.0.0-test", tc.binary, "")
-			var stdout, stderr bytes.Buffer
-			started := time.Now()
-			code := run([]string{"--base-url", api.URL, "update", "--target", target},
-				strings.NewReader(""), &stdout, &stderr, func(string) string { return "" })
-			if code != 1 {
-				t.Errorf("exit = %d, want 1; stdout=%s", code, stdout.String())
-			}
-			if took := time.Since(started); took > 60*time.Second {
-				t.Errorf("the trial held the updater for %s", took)
-			}
-			if !strings.Contains(stderr.String(), tc.want) || !strings.Contains(stderr.String(), "v1.0.0-test") {
-				t.Errorf("stderr = %q, want it to say %q and name the release", stderr.String(), tc.want)
-			}
-			assertUntouched(t, target, before)
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				runCase(t, tc.want, tc.binary)
+			})
+		}
+	})
+	for _, tc := range cases {
+		if tc.name != "hangs" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			shortTrial(t, 250*time.Millisecond)
+			runCase(t, tc.want, tc.binary)
 		})
 	}
 }
@@ -169,6 +185,7 @@ func TestVersionPrintsExactlyTheVersionAndTouchesNothing(t *testing.T) {
 // The scripts above stand in for pdw; this is the real one, built the way the
 // release workflow stamps it, installing itself through the real updater.
 func TestUpdateInstallsARealBuild(t *testing.T) {
+	t.Parallel()
 	built := filepath.Join(t.TempDir(), "pdw-cli")
 	build := exec.Command("go", "build", "-buildvcs=false", "-ldflags", "-s -w -X main.version=v1.0.0-test", "-o", built, ".")
 	if out, err := build.CombinedOutput(); err != nil {

@@ -18,6 +18,7 @@ import (
 // occurred_at for that tool, so a healthy device reads `landed` in
 // marts_ops.source_upstream_health.
 func TestEventTimeReadsEachToolsOccurredAtField(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 11, 23, 43, 41, 442_000_000, time.UTC)
 	cases := []struct {
 		tool string
@@ -52,6 +53,7 @@ func TestEventTimeReadsEachToolsOccurredAtField(t *testing.T) {
 // read: on 2026-11-11 one Claude Code session on mew-dev had lines 51 minutes
 // newer than anything PDW held for it.
 func TestRunnerObservesTheDevicesNewestEventPerToolBeforeUploading(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	claude := filepath.Join(root, "claude")
 	codex := filepath.Join(root, "codex")
@@ -112,6 +114,7 @@ func TestRunnerObservesTheDevicesNewestEventPerToolBeforeUploading(t *testing.T)
 }
 
 func TestAFailedObservationNeverFailsTheUpload(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "44444444-4444-4444-4444-444444444444.jsonl"),
 		[]byte(`{"timestamp":"2026-11-11T23:00:00Z"}`+"\n"), 0o644)
@@ -129,6 +132,7 @@ func TestAFailedObservationNeverFailsTheUpload(t *testing.T) {
 // A transcript, or a folder of them, that is there and cannot be read may hold
 // the newest event, so the newest of the rest is reported as only that.
 func TestARefusedTranscriptOrFolderIsReportedWithTheNewestOfTheRest(t *testing.T) {
+	t.Parallel()
 	if !testfixtures.Unprivileged(t) {
 		return
 	}

@@ -48,6 +48,7 @@ func cookieHost(t *testing.T, browserKey string, rows []chromiumtest.Row) chromi
 }
 
 func TestCaptureReadsTheXLoginAndTheSignedInUserID(t *testing.T) {
+	t.Parallel()
 	host := cookieHost(t, "chrome", []chromiumtest.Row{
 		{HostKey: ".x.com", Name: "auth_token", Value: fakeAuth},
 		{HostKey: ".x.com", Name: "ct0", Value: fakeCSRF},
@@ -71,6 +72,7 @@ func TestCaptureReadsTheXLoginAndTheSignedInUserID(t *testing.T) {
 }
 
 func TestCaptureRefusesABrowserWithoutTheLogin(t *testing.T) {
+	t.Parallel()
 	host := cookieHost(t, "chrome", []chromiumtest.Row{{HostKey: ".x.com", Name: "guest_id", Value: "v1"}})
 	var capture *x.CaptureError
 	if _, err := x.Capture(host, "chrome"); !errors.As(err, &capture) || !strings.Contains(err.Error(), "sign in to x.com") {
@@ -79,6 +81,7 @@ func TestCaptureRefusesABrowserWithoutTheLogin(t *testing.T) {
 }
 
 func TestUserIDFromTwid(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{"u%3D12345": "12345", "u=12345": "12345", `"u=7"`: "7", "u%3Dabc": "", "": ""} {
 		if got := x.UserIDFromTwid(raw); got != want {
 			t.Fatalf("%q -> %q, want %q", raw, got, want)
@@ -87,6 +90,7 @@ func TestUserIDFromTwid(t *testing.T) {
 }
 
 func TestParseOperationsReadsQueryIDsAndSwitches(t *testing.T) {
+	t.Parallel()
 	bundle := `e.exports={queryId:"abc123",operationName:"Likes",operationType:"query",metadata:{featureSwitches:["f_one","f_two"],fieldToggles:["t_one"]}}` +
 		`;e.exports={queryId:"def456",operationName:"CreateBookmark",operationType:"mutation",metadata:{featureSwitches:[],fieldToggles:[]}}`
 	ops := x.ParseOperations(bundle)
@@ -198,6 +202,7 @@ func roundTrip(t *testing.T, value map[string]any) map[string]any {
 }
 
 func TestParsePageReadsItemsModulesContextAndTheBottomCursor(t *testing.T) {
+	t.Parallel()
 	parent := tweet("200", "300", "someone", "the post he replied to", nil)
 	reply := tweet("201", myID, myHandle, "@someone agreed", map[string]any{
 		"legacy.in_reply_to_status_id_str": "200", "legacy.in_reply_to_user_id_str": "300",
@@ -260,6 +265,7 @@ func TestParsePageReadsItemsModulesContextAndTheBottomCursor(t *testing.T) {
 }
 
 func TestMentionsMatchesByIDOrHandle(t *testing.T) {
+	t.Parallel()
 	p := x.Post{MentionedUserIDs: []string{"9"}, MentionedScreenNames: []string{"ZachLatta"}}
 	if !p.Mentions(myID, myHandle) || !p.Mentions("9", "") || p.Mentions("8", "other") {
 		t.Fatal("mention matching")
@@ -330,6 +336,7 @@ func testSession() x.Session {
 }
 
 func TestClientDiscoversTheLiveClientAndSendsTheSessionOnlyToXCom(t *testing.T) {
+	t.Parallel()
 	f := newFakeX(t)
 	f.pages["Likes|"] = profileTimeline(itemEntry("10", tweet("1", "2", "a", "liked", nil)))
 	c := x.NewClient(testSession(), f.server.URL, "")
@@ -370,6 +377,7 @@ func TestClientDiscoversTheLiveClientAndSendsTheSessionOnlyToXCom(t *testing.T) 
 }
 
 func TestClientMapsRateLimitsAndRejectedSessions(t *testing.T) {
+	t.Parallel()
 	f := newFakeX(t)
 	f.status["Likes|"] = http.StatusTooManyRequests
 	f.status["Bookmarks|"] = http.StatusUnauthorized
@@ -473,6 +481,7 @@ func openState(t *testing.T) *x.State {
 }
 
 func TestRunnerRecordsEachStreamsRelationOnlyForThePostsItOwns(t *testing.T) {
+	t.Parallel()
 	parent := tweet("200", "300", "someone", "the post he replied to", nil)
 	reply := tweet("201", myID, myHandle, "@someone agreed", map[string]any{
 		"legacy.created_at": "Fri Nov 27 13:00:00 +0000 2026", "legacy.in_reply_to_status_id_str": "200",
@@ -538,6 +547,7 @@ func TestRunnerRecordsEachStreamsRelationOnlyForThePostsItOwns(t *testing.T) {
 }
 
 func TestRunnerCatchesUpThenBackfillsFromWhereItStoppedAndKeepsFirstSightings(t *testing.T) {
+	t.Parallel()
 	page := func(cursor string, ids ...string) map[string]any {
 		var entries []map[string]any
 		for _, id := range ids {
@@ -599,6 +609,7 @@ func TestRunnerCatchesUpThenBackfillsFromWhereItStoppedAndKeepsFirstSightings(t 
 }
 
 func TestARateLimitStopsOneStreamAndARejectedSessionStopsTheRun(t *testing.T) {
+	t.Parallel()
 	api := &fakeAPI{remaining: -1, errs: map[string]error{"Likes|": &x.RateLimitError{}}}
 	uploader := &recordingUploader{}
 	summary, err := (&x.Runner{
@@ -626,6 +637,7 @@ func TestARateLimitStopsOneStreamAndARejectedSessionStopsTheRun(t *testing.T) {
 }
 
 func TestRunWithRefusesAnotherAccountsSession(t *testing.T) {
+	t.Parallel()
 	f := newFakeX(t)
 	f.pages["UserByScreenName|"] = map[string]any{"user": user("999", myHandle)}
 	env := map[string]string{"X_ACCOUNT": "@ZachLatta", "PDW_INGEST_PROJECT_DIR": t.TempDir()}
@@ -660,6 +672,7 @@ func TestRunWithRefusesAnotherAccountsSession(t *testing.T) {
 }
 
 func TestRunWithNeedsTheAccount(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	env := map[string]string{"PDW_INGEST_PROJECT_DIR": t.TempDir()}
 	code := x.RunWith(nil, &stdout, &stderr, func(k string) string { return env[k] }, ingestclient.Config{}, x.Deps{})
@@ -692,6 +705,7 @@ func likesPages(t *testing.T, top, pages, per int) map[string]map[string]any {
 }
 
 func TestAnOutageLongerThanThePageBudgetIsCaughtUpOverLaterRuns(t *testing.T) {
+	t.Parallel()
 	likes, _ := x.StreamByName("likes")
 	state := openState(t)
 	now := time.Date(2026, 11, 27, 14, 0, 0, 0, time.UTC)
@@ -738,6 +752,7 @@ func TestAnOutageLongerThanThePageBudgetIsCaughtUpOverLaterRuns(t *testing.T) {
 }
 
 func TestARateLimitMidCatchUpResumesWhereItStopped(t *testing.T) {
+	t.Parallel()
 	likes, _ := x.StreamByName("likes")
 	state := openState(t)
 	now := time.Date(2026, 11, 27, 14, 0, 0, 0, time.UTC)
@@ -771,6 +786,7 @@ func TestARateLimitMidCatchUpResumesWhereItStopped(t *testing.T) {
 }
 
 func TestAHistoryPageOfOnlyDeletedPostsDoesNotEndTheWalk(t *testing.T) {
+	t.Parallel()
 	likes, _ := x.StreamByName("likes")
 	tombstones := roundTrip(t, profileTimeline(
 		itemEntry("5", map[string]any{"__typename": "TweetTombstone", "rest_id": "5"}),
@@ -800,6 +816,7 @@ func seededPacer(seed uint64, base time.Duration) *x.Pacer {
 }
 
 func TestPacerGapsAreJitteredWithOccasionalReadingPauses(t *testing.T) {
+	t.Parallel()
 	p := seededPacer(1, 3*time.Second)
 	seen := map[time.Duration]bool{}
 	pauses := 0
@@ -822,6 +839,7 @@ func TestPacerGapsAreJitteredWithOccasionalReadingPauses(t *testing.T) {
 }
 
 func TestPacerOrdersSkipsAndBudgetsVaryButStayBounded(t *testing.T) {
+	t.Parallel()
 	p := seededPacer(2, time.Second)
 	orders := map[string]bool{}
 	skips := 0
@@ -855,6 +873,7 @@ func TestPacerOrdersSkipsAndBudgetsVaryButStayBounded(t *testing.T) {
 }
 
 func TestPacerCooldownsOutlastTheResetAndVary(t *testing.T) {
+	t.Parallel()
 	p := seededPacer(3, time.Second)
 	now := time.Date(2026, 11, 27, 14, 0, 0, 0, time.UTC)
 	reset := now.Add(2 * time.Hour)
@@ -872,6 +891,7 @@ func TestPacerCooldownsOutlastTheResetAndVary(t *testing.T) {
 }
 
 func TestARunWithAPacerShufflesSleepsAndCoolsARateLimitedStreamDown(t *testing.T) {
+	t.Parallel()
 	api := &fakeAPI{remaining: -1, errs: map[string]error{"Likes|": &x.RateLimitError{}}}
 	state := openState(t)
 	now := time.Date(2026, 11, 27, 14, 0, 0, 0, time.UTC)
@@ -935,6 +955,7 @@ func TestARunWithAPacerShufflesSleepsAndCoolsARateLimitedStreamDown(t *testing.T
 }
 
 func TestARejectedSessionKeepsEveryLaterRunOffXComForHours(t *testing.T) {
+	t.Parallel()
 	api := &fakeAPI{remaining: -1, errs: map[string]error{"UserTweetsAndReplies|": &x.AuthError{Status: 403}}}
 	state := openState(t)
 	now := time.Date(2026, 11, 27, 14, 0, 0, 0, time.UTC)
@@ -953,6 +974,7 @@ func TestARejectedSessionKeepsEveryLaterRunOffXComForHours(t *testing.T) {
 }
 
 func TestTheClientSendsTheInstalledChromesHeadersAndTheStreamsPage(t *testing.T) {
+	t.Parallel()
 	if got := x.ChromeUserAgent("142.0.7444.60"); !strings.Contains(got, "Chrome/142.0.0.0 Safari") {
 		t.Fatalf("ua %q", got)
 	}
@@ -1004,6 +1026,7 @@ func TestTheClientSendsTheInstalledChromesHeadersAndTheStreamsPage(t *testing.T)
 }
 
 func TestRunWithWaitsARandomStartAndHonorsARunCooldown(t *testing.T) {
+	t.Parallel()
 	f := newFakeX(t)
 	f.pages["UserByScreenName|"] = map[string]any{"user": user(myID, myHandle)}
 	stateDir := t.TempDir()
@@ -1053,6 +1076,7 @@ func TestRunWithWaitsARandomStartAndHonorsARunCooldown(t *testing.T) {
 }
 
 func TestTheRunnerSendsEachStreamsOwnPageAsReferer(t *testing.T) {
+	t.Parallel()
 	f := newFakeX(t)
 	c := x.NewClient(testSession(), f.server.URL, "")
 	if err := c.Discover(); err != nil {
@@ -1084,6 +1108,7 @@ func TestTheRunnerSendsEachStreamsOwnPageAsReferer(t *testing.T) {
 }
 
 func TestClearCooldownLiftsTheSessionCooldown(t *testing.T) {
+	t.Parallel()
 	f := newFakeX(t)
 	f.pages["UserByScreenName|"] = map[string]any{"user": user(myID, myHandle)}
 	stateDir := t.TempDir()
@@ -1145,6 +1170,7 @@ func refusedRun(t *testing.T, setup func(f *fakeX)) (first, second string, secon
 }
 
 func TestARefusedAccountLookupCoolsTheSessionDown(t *testing.T) {
+	t.Parallel()
 	first, second, requests, code, state := refusedRun(t, func(f *fakeX) { f.status["UserByScreenName|"] = http.StatusForbidden })
 	if !strings.Contains(first, "HTTP 403") {
 		t.Fatalf("first run: %q", first)
@@ -1159,6 +1185,7 @@ func TestARefusedAccountLookupCoolsTheSessionDown(t *testing.T) {
 }
 
 func TestARateLimitedAccountLookupCoolsTheRunDownWithoutFailing(t *testing.T) {
+	t.Parallel()
 	_, second, requests, code, state := refusedRun(t, func(f *fakeX) { f.status["UserByScreenName|"] = http.StatusTooManyRequests })
 	_, reason, _ := state.Cooldown(x.RunScope)
 	if reason != "rate_limit" || requests != 0 || code != 0 {
@@ -1167,6 +1194,7 @@ func TestARateLimitedAccountLookupCoolsTheRunDownWithoutFailing(t *testing.T) {
 }
 
 func TestARefusedOrRedirectedHomePageCoolsTheSessionDown(t *testing.T) {
+	t.Parallel()
 	for name, setup := range map[string]func(f *fakeX){
 		"403":      func(f *fakeX) { f.homeStatus = http.StatusForbidden },
 		"to login": func(f *fakeX) { f.homeRedirect = "/i/flow/login" },
@@ -1182,6 +1210,7 @@ func TestARefusedOrRedirectedHomePageCoolsTheSessionDown(t *testing.T) {
 }
 
 func TestPostsFallBackToUserTweetsWhenTheRepliesTimelineIs404(t *testing.T) {
+	t.Parallel()
 	mine := tweet("300", myID, myHandle, "a post of his", nil)
 	api := &fakeAPI{remaining: -1,
 		errs: map[string]error{"UserTweetsAndReplies|": errors.New("HTTP 404")},
@@ -1217,6 +1246,7 @@ func TestPostsFallBackToUserTweetsWhenTheRepliesTimelineIs404(t *testing.T) {
 
 // X can answer a refusal with an empty page: that is not "he has no posts".
 func TestAnEmptyFirstPageIsNotObserved(t *testing.T) {
+	t.Parallel()
 	api := &fakeAPI{pages: map[string]map[string]any{"UserTweetsAndReplies|": roundTrip(t, profileTimeline())}}
 	if _, err := (&x.Runner{
 		Account: myHandle, UserID: myID, API: api, Client: &recordingUploader{}, State: openState(t),

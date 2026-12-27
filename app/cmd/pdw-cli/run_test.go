@@ -102,6 +102,7 @@ func successfulSQLResponse(req *http.Request) *http.Response {
 }
 
 func TestSQLCommandDefaultDeadlineOutlivesServerStatementBudget(t *testing.T) {
+	t.Parallel()
 	// The client deadline must sit ABOVE the server's 60s statement timeout
 	// (config.QueryTimeout) so a slow query surfaces the server's SQL error —
 	// which carries a rewrite hint — instead of a client-side abort that
@@ -127,6 +128,7 @@ func TestSQLCommandDefaultDeadlineOutlivesServerStatementBudget(t *testing.T) {
 }
 
 func TestSQLCommandNoTimeoutLeavesRequestWithoutDeadline(t *testing.T) {
+	t.Parallel()
 	client := newTransportClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if deadline, ok := req.Context().Deadline(); ok {
 			t.Fatalf("--no-timeout request has deadline %s", deadline)
@@ -142,6 +144,7 @@ func TestSQLCommandNoTimeoutLeavesRequestWithoutDeadline(t *testing.T) {
 }
 
 func TestSQLCommandTimeoutErrorPointsToNoTimeoutFlag(t *testing.T) {
+	t.Parallel()
 	client := newTransportClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, context.DeadlineExceeded
 	}))
@@ -157,6 +160,7 @@ func TestSQLCommandTimeoutErrorPointsToNoTimeoutFlag(t *testing.T) {
 }
 
 func TestSQLCommandDefaultOutputsNoteAndCSV(t *testing.T) {
+	t.Parallel()
 	authSvc := pdwauth.NewService([]byte(cliTestToken), func() time.Time { return time.Unix(0, 0) })
 	handler := pdwserver.NewMux(config.Config{
 		Addr:          ":0",
@@ -182,6 +186,7 @@ func TestSQLCommandDefaultOutputsNoteAndCSV(t *testing.T) {
 }
 
 func TestSQLCommandExplicitJSONOmitsDefaultNote(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"question":"What is one?","sql":"SELECT 1 AS n","format":"json","rows":[{"n":1}],"total_rows":1}}`)
 	})
@@ -205,6 +210,7 @@ func TestSQLCommandExplicitJSONOmitsDefaultNote(t *testing.T) {
 }
 
 func TestSQLCommandNDJSONFlagMapsToToolFormat(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"sql":"SELECT 1 AS n","format":"ndjson","rows":"{\"n\":1}\n{\"n\":2}","total_rows":2}}`)
 	})
@@ -225,6 +231,7 @@ func TestSQLCommandNDJSONFlagMapsToToolFormat(t *testing.T) {
 }
 
 func TestSQLCommandRejectsInvalidOutputFormat(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -238,6 +245,7 @@ func TestSQLCommandRejectsInvalidOutputFormat(t *testing.T) {
 }
 
 func TestSQLCommandReturnsDomainErrorsOnStderr(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"question":"Delete everything?","sql":"DELETE FROM gmail.messages","format":"csv","error":"query tool is read-only"}}`)
 	})
@@ -258,6 +266,7 @@ func TestSQLCommandReturnsDomainErrorsOnStderr(t *testing.T) {
 // populated intent field (the defaultSQLQuestion marker) so intent logging is
 // preserved even when -q is omitted.
 func TestSQLCommandSQLOnlyPositionalSucceeds(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"rows":"n\n1"}}`)
 	})
@@ -284,6 +293,7 @@ func TestSQLCommandSQLOnlyPositionalSucceeds(t *testing.T) {
 // TestSQLCommandQuestionFlagReachesServer verifies both -q and --question send
 // the caller's intent through to the server unchanged.
 func TestSQLCommandQuestionFlagReachesServer(t *testing.T) {
+	t.Parallel()
 	for _, flagName := range []string{"-q", "--question"} {
 		srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"data":{"rows":"n\n1"}}`)
@@ -306,6 +316,7 @@ func TestSQLCommandQuestionFlagReachesServer(t *testing.T) {
 // two-positional footgun: passing question + SQL positionally now fails with a
 // single actionable line that points at -q, never the full usage blob.
 func TestSQLCommandAcceptsTheOldPositionalQuestionWithAWarning(t *testing.T) {
+	t.Parallel()
 	// `pdw sql "<question>" "<sql>"` was the command's shape until 2026-09
 	// and agents still type it (14 dead calls in one fortnight). It runs, and
 	// the one-line stderr note names -q.
@@ -333,6 +344,7 @@ func TestSQLCommandAcceptsTheOldPositionalQuestionWithAWarning(t *testing.T) {
 }
 
 func TestSQLCommandTooManyArgsErrorIsOneLineWithExample(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -352,6 +364,7 @@ func TestSQLCommandTooManyArgsErrorIsOneLineWithExample(t *testing.T) {
 // TestSQLCommandNoSQLErrorIsOneLineWithExample covers an empty invocation (no
 // positional, empty stdin): one actionable line with a copy-pasteable example.
 func TestSQLCommandNoSQLErrorIsOneLineWithExample(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -368,6 +381,7 @@ func TestSQLCommandNoSQLErrorIsOneLineWithExample(t *testing.T) {
 // TestSQLCommandFileAndPositionalConflict covers passing SQL both via --file
 // and as a positional: a single actionable line, not the usage blob.
 func TestSQLCommandFileAndPositionalConflict(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "q.sql")
 	if err := os.WriteFile(path, []byte("SELECT 1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -398,6 +412,7 @@ func assertSQLErrorErgonomic(t *testing.T, errOut string) {
 }
 
 func TestHelpExitsZero(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Fatal("server should not be called")
 	})
@@ -413,6 +428,7 @@ func TestHelpExitsZero(t *testing.T) {
 }
 
 func TestSchemaCommandRunsSchemaOverview(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"results":[{"sql":"SCHEMA","csv":"# default.gmail.messages\nsubject\nhello\n"}]}}`)
 	})
@@ -434,6 +450,7 @@ func TestSchemaCommandRunsSchemaOverview(t *testing.T) {
 }
 
 func TestSchemaCommandRejectsArguments(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Fatal("server should not be called")
 	})
@@ -446,6 +463,7 @@ func TestSchemaCommandRejectsArguments(t *testing.T) {
 }
 
 func TestSchemaCommandForwardsAFilterAndSkipsTheNudge(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"results":[{"csv":"# marts_finance (1 relation)\n  marts_finance.net_worth\n"}]}}`)
 	})
@@ -461,6 +479,7 @@ func TestSchemaCommandForwardsAFilterAndSkipsTheNudge(t *testing.T) {
 }
 
 func TestSchemaWithoutConfigReportsMissingCredentials(t *testing.T) {
+	t.Parallel()
 	// Bare `pdw` prints the guide without configuration (readme_test.go);
 	// a command that needs the server must still say what is missing.
 	var outBuf, errBuf bytes.Buffer
@@ -474,6 +493,7 @@ func TestSchemaWithoutConfigReportsMissingCredentials(t *testing.T) {
 }
 
 func TestMissingEnvErrors(t *testing.T) {
+	t.Parallel()
 	var outBuf, errBuf bytes.Buffer
 	code := run([]string{"list"}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
 	if code == 0 {
@@ -485,6 +505,7 @@ func TestMissingEnvErrors(t *testing.T) {
 }
 
 func TestListRendersToolTable(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[
 			{"name":"query","title":"Query","description":"run read-only SQL against the warehouse","input_schema":{"type":"object"}},
@@ -511,6 +532,7 @@ func TestListRendersToolTable(t *testing.T) {
 }
 
 func TestListJSONFlagEmitsRawArray(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[{"name":"query","title":"","description":"","input_schema":{"type":"object"}}]}`)
 	})
@@ -528,6 +550,7 @@ func TestListJSONFlagEmitsRawArray(t *testing.T) {
 }
 
 func TestDescribePrintsSchema(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[
 			{"name":"query","title":"Query","description":"run SQL","input_schema":{"type":"object","properties":{"sql":{"type":"string"}}}},
@@ -546,6 +569,7 @@ func TestDescribePrintsSchema(t *testing.T) {
 }
 
 func TestDescribeQueryRedirectsToTheOnlyCLI_SQLPath(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[]}`)
 	})
@@ -561,6 +585,7 @@ func TestDescribeQueryRedirectsToTheOnlyCLI_SQLPath(t *testing.T) {
 }
 
 func TestDescribeUnknownToolExitsNonZero(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[{"name":"query","title":"","description":"","input_schema":{}}]}`)
 	})
@@ -574,6 +599,7 @@ func TestDescribeUnknownToolExitsNonZero(t *testing.T) {
 }
 
 func TestCallPassesDataFlagAsBody(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"data":{"echo":%s}}`, `"hi"`)
 	})
@@ -596,6 +622,7 @@ func TestCallPassesDataFlagAsBody(t *testing.T) {
 }
 
 func TestCallReadsStdinWhenNoDataFlag(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"ok":true}}`)
 	})
@@ -609,6 +636,7 @@ func TestCallReadsStdinWhenNoDataFlag(t *testing.T) {
 }
 
 func TestCallRejectsInvalidJSONInput(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -622,6 +650,7 @@ func TestCallRejectsInvalidJSONInput(t *testing.T) {
 }
 
 func TestCallRequiresToolName(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {})
 	_, errOut, code := runCLI(t, srv.URL, "", "call")
 	if code == 0 {
@@ -633,6 +662,7 @@ func TestCallRequiresToolName(t *testing.T) {
 }
 
 func TestCallServerErrorReturnsNonZeroAndStructuredMessage(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = io.WriteString(w, `{"error":{"code":"tool_error","message":"postgres unreachable"}}`)
@@ -647,6 +677,7 @@ func TestCallServerErrorReturnsNonZeroAndStructuredMessage(t *testing.T) {
 }
 
 func TestCallTopLevelSoftErrorReturnsNonZero(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		// The HTTP tool surface deliberately returns domain errors as 200 so it
 		// matches MCP. The CLI must still provide truthful process semantics.
@@ -665,6 +696,7 @@ func TestCallTopLevelSoftErrorReturnsNonZero(t *testing.T) {
 }
 
 func TestCallRedirectsSQLToolsToSQLCommand(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"sql", "query"} {
 		srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 			t.Fatalf("server should not be hit for call %s", name)
@@ -680,6 +712,7 @@ func TestCallRedirectsSQLToolsToSQLCommand(t *testing.T) {
 }
 
 func TestCallRedirectsSearchToSearchCommand(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit through the legacy call syntax")
 	})
@@ -695,6 +728,7 @@ func TestCallRedirectsSearchToSearchCommand(t *testing.T) {
 }
 
 func TestSearchCommandBuildsToolInputWithoutJSONQuoting(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"query":"budget approval","mode":"hybrid","total_rows":1,"rows":[{"source":"slack","occurred_at":"2026-08-20T12:00:00Z","who":"sender","title":"Budget","text":"The budget was approved.","ref":"slack_message:abc"}]}}`)
 	})
@@ -730,6 +764,7 @@ func TestSearchCommandBuildsToolInputWithoutJSONQuoting(t *testing.T) {
 }
 
 func TestSearchCommandJSONOutputIsClean(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"query":"admin/api-keys","mode":"exact","total_rows":0,"guidance":"Try widening the scope."}}`)
 	})
@@ -747,6 +782,7 @@ func TestSearchCommandJSONOutputIsClean(t *testing.T) {
 }
 
 func TestSearchCommandReturnsNonZeroOnToolError(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"query":"kernel magazine","mode":"hybrid","total_rows":0,"error":"ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"}}`)
 	})
@@ -760,6 +796,7 @@ func TestSearchCommandReturnsNonZeroOnToolError(t *testing.T) {
 }
 
 func TestSearchCommandRejectsMissingQuery(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -772,6 +809,7 @@ func TestSearchCommandRejectsMissingQuery(t *testing.T) {
 // The CLI and MCP surfaces must return the identical catalog, so columns calls
 // the describe_table tool instead of hand-rolling an information_schema query.
 func TestColumnsCommandCallsDescribeTableTool(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"results":[{"csv":"# gmail.messages (~1,234,567 rows, estimated)\n\naccount (text),is_deleted (bigint)\n"}]}}`)
 	})
@@ -797,6 +835,7 @@ func TestColumnsCommandCallsDescribeTableTool(t *testing.T) {
 // A bare table name is resolved server-side, so the CLI must forward it rather
 // than insisting on a schema prefix the caller may not know yet.
 func TestColumnsCommandForwardsBareTableName(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"results":[{"csv":"# gmail.messages\n"}]}}`)
 	})
@@ -814,6 +853,7 @@ func TestColumnsCommandForwardsBareTableName(t *testing.T) {
 }
 
 func TestColumnsCommandSurfacesServerRelationError(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"results":[{"error":"no relation named message. Closest matches: gmail.messages."}]}}`)
 	})
@@ -827,6 +867,7 @@ func TestColumnsCommandSurfacesServerRelationError(t *testing.T) {
 }
 
 func TestColumnsCommandRejectsBadIdentifier(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -840,6 +881,7 @@ func TestColumnsCommandRejectsBadIdentifier(t *testing.T) {
 }
 
 func TestSQLCommandReadsSQLFromStdin(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"rows":"n\n1"}}`)
 	})
@@ -859,6 +901,7 @@ func TestSQLCommandReadsSQLFromStdin(t *testing.T) {
 // TestSQLCommandReadsMultiLineSQLFromStdin confirms piped multi-line SQL works
 // without -q, exercising the stdin path agents use to dodge shell quoting.
 func TestSQLCommandReadsMultiLineSQLFromStdin(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"rows":"n\n1"}}`)
 	})
@@ -877,6 +920,7 @@ func TestSQLCommandReadsMultiLineSQLFromStdin(t *testing.T) {
 }
 
 func TestSQLCommandReadsSQLFromFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "q.sql")
 	if err := os.WriteFile(path, []byte("SELECT 1 AS n\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -898,6 +942,7 @@ func TestSQLCommandReadsSQLFromFile(t *testing.T) {
 }
 
 func TestHelpFlagsExitZero(t *testing.T) {
+	t.Parallel()
 	for _, arg := range []string{"--help", "-h"} {
 		var outBuf, errBuf bytes.Buffer
 		code := run([]string{arg}, strings.NewReader(""), &outBuf, &errBuf, func(string) string { return "" })
@@ -911,6 +956,7 @@ func TestHelpFlagsExitZero(t *testing.T) {
 }
 
 func TestCallHelpFlagExitsZero(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -924,6 +970,7 @@ func TestCallHelpFlagExitsZero(t *testing.T) {
 }
 
 func TestSubcommandHelpFlagsDoNotRequireConfig(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"list", "--help"},
 		{"describe", "--help"},
@@ -945,6 +992,7 @@ func TestSubcommandHelpFlagsDoNotRequireConfig(t *testing.T) {
 }
 
 func TestCallUnknownToolSuggestsClosest(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/tools" {
 			_, _ = io.WriteString(w, `{"data":[{"name":"get_rows","title":"","description":"","input_schema":{}},{"name":"schema_overview","title":"","description":"","input_schema":{}}]}`)
@@ -964,6 +1012,7 @@ func TestCallUnknownToolSuggestsClosest(t *testing.T) {
 }
 
 func TestCallAcceptsDataAliasFlags(t *testing.T) {
+	t.Parallel()
 	for _, flagName := range []string{"--args", "--input", "--json"} {
 		srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"data":{"ok":true}}`)
@@ -979,6 +1028,7 @@ func TestCallAcceptsDataAliasFlags(t *testing.T) {
 }
 
 func TestCallKeyValueArgsGivesHelpfulError(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit")
 	})
@@ -992,6 +1042,7 @@ func TestCallKeyValueArgsGivesHelpfulError(t *testing.T) {
 }
 
 func TestFlagsOverrideEnv(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[]}`)
 	})
@@ -1009,6 +1060,7 @@ func TestFlagsOverrideEnv(t *testing.T) {
 }
 
 func TestSearchCommandSendsPriorityTiers(t *testing.T) {
+	t.Parallel()
 	// --priority has to work in both positions (before and after the query),
 	// like every other value flag this command accepts, and it has to arrive
 	// as the plural JSON key the tool actually declares.
@@ -1040,6 +1092,7 @@ func TestSearchCommandSendsPriorityTiers(t *testing.T) {
 }
 
 func TestSearchCommandPrintsTheEffectiveScopeAndReturnedMix(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"query":"budget","mode":"hybrid","priority_scope":"selected","selected_priorities":["self","direct"],"returned_priority_counts":{"self":1,"direct":2},"hint_codes":[],"suggested_priorities":[],"total_rows":3,"rows":[]}}`)
 	})
@@ -1088,6 +1141,7 @@ func TestSearchCommandPrintsTheEffectiveScopeAndReturnedMix(t *testing.T) {
 }
 
 func TestCLISearchGuidanceDropsTheServersUnscopedSentence(t *testing.T) {
+	t.Parallel()
 	// The CLI's Scope line already names the --priority flags, so the server's
 	// MCP-spelled sentence is cut. Pinned to the server's text so a rewording
 	// there cannot silently leave both in the CLI output.
@@ -1098,6 +1152,7 @@ func TestCLISearchGuidanceDropsTheServersUnscopedSentence(t *testing.T) {
 }
 
 func TestCallRedirectsContextToContextCommand(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("server should not be hit through call context")
 	})
@@ -1112,6 +1167,7 @@ func TestCallRedirectsContextToContextCommand(t *testing.T) {
 // --output json` answered "too many arguments" in 42 agent sessions, because
 // Go's flag package stops at the first positional. Flags may go anywhere.
 func TestSQLCommandAcceptsFlagsAfterTheSQL(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"rows":[{"n":1}]}}`)
 	})
@@ -1130,6 +1186,7 @@ func TestSQLCommandAcceptsFlagsAfterTheSQL(t *testing.T) {
 
 // A statement that opens with a SQL comment is still the statement, not a flag.
 func TestSQLCommandTreatsALeadingSQLCommentAsTheStatement(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"rows":"n\n1"}}`)
 	})
@@ -1148,6 +1205,7 @@ func TestSQLCommandTreatsALeadingSQLCommentAsTheStatement(t *testing.T) {
 }
 
 func TestCommandRedirectJSONFieldsMatchToolSchemas(t *testing.T) {
+	t.Parallel()
 	authSvc := pdwauth.NewService([]byte(cliTestToken), time.Now)
 	cfg := config.Config{BaseURL: "http://example.test", SecretToken: cliTestToken, ObjectStoreBackend: "google_drive", ObjectStoreGoogleDriveFolderID: "test-folder", ObjectStoreGoogleDriveDisableAuth: true}
 	srv := httptest.NewServer(pdwserver.NewMux(cfg, authSvc, cliIntegrationRunner{}, mutations.NewService(nil, mutations.Config{})))
@@ -1197,6 +1255,7 @@ func TestCommandRedirectJSONFieldsMatchToolSchemas(t *testing.T) {
 }
 
 func TestDescribeExplainsBuiltInOutput(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":[{"name":"propose_mutation_help","input_schema":{}},{"name":"remote__list","input_schema":{}}]}`)
 	})
@@ -1210,6 +1269,7 @@ func TestDescribeExplainsBuiltInOutput(t *testing.T) {
 }
 
 func TestListFiltersByConnectionOrPrefix(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":[
 			{"name":"acme_crm__list_orgs","title":"List Orgs","description":"List organizations"},
@@ -1232,6 +1292,7 @@ func TestListFiltersByConnectionOrPrefix(t *testing.T) {
 }
 
 func TestDescribeConnectionPrintsToolsAndArgSummary(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":[
 			{"name":"acme_crm__list_orgs","title":"List Orgs","description":"List organizations","input_schema":{"type":"object","properties":{"limit":{"type":"integer"},"query":{"type":"string"}},"required":["query"]}},
@@ -1261,6 +1322,7 @@ func TestDescribeConnectionPrintsToolsAndArgSummary(t *testing.T) {
 }
 
 func TestToolsRedirectNamesConnectionCommands(t *testing.T) {
+	t.Parallel()
 	_, diagnostics, code := runCLI(t, "", "", "tools", "acme_bot")
 	if code != 2 {
 		t.Fatalf("tools acme_bot code=%d, want 2", code)
@@ -1271,6 +1333,7 @@ func TestToolsRedirectNamesConnectionCommands(t *testing.T) {
 }
 
 func TestAConnectionWithoutToolsIsNamedEverywhere(t *testing.T) {
+	t.Parallel()
 	const why = "the acme_docs connection exists but has no tools (connection_failed)"
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {

@@ -45,6 +45,7 @@ func agentContext(tokenID, client string) context.Context {
 }
 
 func TestReviewStatusIsReadOnlyAndOnlyForTheProposer(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(reviewAppRequest())
 	service := NewService(store, Config{BaseURL: "https://pdw.example.test"})
 
@@ -98,6 +99,7 @@ func TestReviewStatusIsReadOnlyAndOnlyForTheProposer(t *testing.T) {
 }
 
 func TestReviewStatusMarksTerminalStatuses(t *testing.T) {
+	t.Parallel()
 	for status, terminal := range map[string]bool{
 		StatusPendingReview: false, "approved": false, "executing": false, "failed_retryable": false,
 		"succeeded": true, "observed": true, "rejected": true, StatusWithdrawn: true, StatusCancelled: true, "failed_terminal": true,
@@ -112,6 +114,7 @@ func TestReviewStatusMarksTerminalStatuses(t *testing.T) {
 }
 
 func TestMutationToolsNameTheReviewViewAndExposeNoDecision(t *testing.T) {
+	t.Parallel()
 	tools := Tools(NewService(newAPIFakeStore(), Config{}))
 	server := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
 	for _, tl := range tools {
@@ -165,6 +168,7 @@ func connectInMemory(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 }
 
 func TestReviewAppResourceIsAnInertMCPAppDocument(t *testing.T) {
+	t.Parallel()
 	resource := NewService(newAPIFakeStore(), Config{BaseURL: "https://pdw.example.test/"}).ReviewAppResource()
 	if resource.Resource.URI != ReviewAppURI || resource.Resource.MIMEType != mcpapps.MIMEType {
 		t.Fatalf("resource = %+v", resource.Resource)
@@ -228,6 +232,7 @@ func TestReviewAppResourceIsAnInertMCPAppDocument(t *testing.T) {
 // review link, and feedback sent back to the agent. Every tool call it makes
 // is the read-only status tool.
 func TestReviewAppDrivesTheBridgeInAMockHost(t *testing.T) {
+	t.Parallel()
 	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test"})
 	status, err := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})
 	if err != nil {
@@ -297,6 +302,7 @@ if (!evil.document.getElementById("open").disabled) fail("a javascript: link was
 // A mutation's error is on the view's own list, once, and the frame that also
 // draws the mutation is not there. What the request already says is not repeated.
 func TestReviewAppTellsAFailureOnce(t *testing.T) {
+	t.Parallel()
 	long := "Long reason" + strings.Repeat(" example", 200)
 	for _, status := range []string{"failed_terminal", "rejected", StatusWithdrawn} {
 		for _, tc := range []struct {
@@ -310,6 +316,7 @@ func TestReviewAppTellsAFailureOnce(t *testing.T) {
 			{"one of each", "Request reason", []string{"Own reason", "Request reason"}, []string{"Own reason", "Request reason"}},
 		} {
 			t.Run(status+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
 				request := reviewAppRequest()
 				request.Status, request.Error = status, tc.request
 				first := request.Mutations[0]
@@ -383,6 +390,7 @@ const note = () => v.document.getElementById("inline-note");
 // the frame's "decided" polls the status at once and removes the frame once the
 // request has run.
 func TestReviewAppFramesPDWForInlineApproval(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	signer := auth.NewService([]byte("test-app-secret"), func() time.Time { return now })
 	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
@@ -438,6 +446,7 @@ if (v.document.getElementById("status").textContent !== "succeeded") fail("statu
 // nothing; a frame the host never loads times out to the review link -- and
 // polling still shows the decision made there.
 func TestReviewAppFallsBackToTheReviewLink(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	signer := auth.NewService([]byte("test-app-secret"), func() time.Time { return now })
 	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{})
@@ -489,6 +498,7 @@ if (!/could not load/.test(note().textContent)) fail("timeout note: " + note().t
 // A request the status tool does not know (or will not show this agent)
 // stops the poll instead of asking every 5 s for half an hour.
 func TestReviewAppStopsPollingANotFoundRequest(t *testing.T) {
+	t.Parallel()
 	mcpappstest.Run(t, ReviewAppHTML("https://pdw.example.test"), nil, reviewAppScenarioPrelude+`
 const poll = await v.next((m) => m.method === "tools/call", "poll");
 v.respond(poll.id, { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "no mutation request req-1" }) }] });
@@ -503,6 +513,7 @@ if (more.length) fail("kept polling a missing request: " + more.length);
 // only forwards URLs on PDW's own origin whose path is a single mutation's
 // /pdf endpoint for the active request.
 func TestReviewAppOpensValidatedInlinePDFLink(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	signer := auth.NewService([]byte("test-app-secret"), func() time.Time { return now })
 	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
@@ -547,6 +558,7 @@ if (opened.params.url !== validURL) fail("opened url=" + opened.params.url);
 // reload it under whoever is typing there, and never removes it while the page
 // says it holds text, whatever happened to the request.
 func TestReviewAppProactivelyRefreshesInlineFrameBeforeExpiry(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	service := NewService(newAPIFakeStore(reviewAppRequest()), Config{BaseURL: "https://pdw.example.test", Now: func() time.Time { return now }})
 	baseStatus, _ := service.ReviewStatus(agentContext("tok-a", "agent-a"), ReviewStatusInput{RequestID: "req-1"})

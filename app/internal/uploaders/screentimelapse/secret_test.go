@@ -42,6 +42,7 @@ func phoneTreeShowing(text string) string {
 }
 
 func TestSyncSendsNothingOfAMomentWhoseTreeShowsASecret(t *testing.T) {
+	t.Parallel()
 	phone, mac := t.TempDir(), t.TempDir()
 	// Invented values.
 	writeCapture(t, phone, phoneShot, "phone pixels", 20*time.Minute)
@@ -74,6 +75,7 @@ func TestSyncSendsNothingOfAMomentWhoseTreeShowsASecret(t *testing.T) {
 // The tree is quiet and the pixels are not: only the app can know, so the
 // screenshot is asked about before its tree is sent.
 func TestSyncKeepsTheTreeWhenTheAppRefusesTheScreenshot(t *testing.T) {
+	t.Parallel()
 	phone := t.TempDir()
 	shot := writeCapture(t, phone, phoneShot, "pixels", 20*time.Minute+time.Second)
 	tree := writeCapture(t, phone, phoneTree, gzipped(t, phoneTreeShowing("Example Notes")), 20*time.Minute)
@@ -105,6 +107,7 @@ func TestSyncKeepsTheTreeWhenTheAppRefusesTheScreenshot(t *testing.T) {
 }
 
 func TestSyncStopsAMomentAtItsFirstRefusedScreen(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, macMain, "main pixels", 20*time.Minute)
 	writeCapture(t, mac, macSide, "side pixels", 20*time.Minute+time.Second)
@@ -117,6 +120,7 @@ func TestSyncStopsAMomentAtItsFirstRefusedScreen(t *testing.T) {
 
 // A tree that lands after its screenshot was refused stays on the device too.
 func TestSyncWithholdsALateTreeOfARefusedScreenshot(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, macMain, "main pixels", 20*time.Minute)
 	client := &refusingUploader{refuse: map[string]string{macMain: "password"}}
@@ -136,6 +140,7 @@ func TestSyncWithholdsALateTreeOfARefusedScreenshot(t *testing.T) {
 // disk even under --delete-after-upload, and records them as withheld rather
 // than uploaded.
 func TestSyncWithRealClientSendsWithheldSupportHeaderAndKeepsFile(t *testing.T) {
+	t.Parallel()
 	phone := t.TempDir()
 	shot := writeCapture(t, phone, phoneShot, "pixels", 20*time.Minute+time.Second)
 	tree := writeCapture(t, phone, phoneTree, gzipped(t, phoneTreeShowing("Example Notes")), 20*time.Minute)

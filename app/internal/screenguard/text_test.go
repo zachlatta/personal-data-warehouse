@@ -29,6 +29,7 @@ func unplaced(lines ...string) []Segment {
 }
 
 func TestScanFindsPasswords(t *testing.T) {
+	t.Parallel()
 	for name, segments := range map[string][]Segment{
 		"beside its label":               column("Wi-Fi network: ExampleGuest", "Password: maple-otter-42"),
 		"one plain word after a colon":   column("Password: marigoldtree"),
@@ -53,6 +54,7 @@ func TestScanFindsPasswords(t *testing.T) {
 }
 
 func TestScanFindsTokens(t *testing.T) {
+	t.Parallel()
 	github := "ghp_" + strings.Repeat("aB3dE6gH9j", 4)
 	for name, segments := range map[string][]Segment{
 		"a known format":           column("export GH=" + github),
@@ -69,6 +71,7 @@ func TestScanFindsTokens(t *testing.T) {
 }
 
 func TestScanFindsLoginCodes(t *testing.T) {
+	t.Parallel()
 	for name, segments := range map[string][]Segment{
 		"in one sentence":          column("Your verification code is 482915. Do not share it."),
 		"after a colon":            column("Your Example code: 482915"),
@@ -95,6 +98,7 @@ func TestScanFindsLoginCodes(t *testing.T) {
 }
 
 func TestScanFindsPrivateWindows(t *testing.T) {
+	t.Parallel()
 	for _, line := range []string{"You've gone Incognito", "You’ve gone Incognito", "New Incognito Tab", "Example Domain - Example Browser (Incognito)", "InPrivate browsing"} {
 		if got := Scan(column(line)); !slices.Equal(got, []Kind{PrivateBrowsing}) {
 			t.Errorf("%q: kinds = %v", line, got)
@@ -104,6 +108,7 @@ func TestScanFindsPrivateWindows(t *testing.T) {
 
 // A screen about passwords is not a screen that shows one.
 func TestScanLeavesOrdinaryScreensAlone(t *testing.T) {
+	t.Parallel()
 	for name, segments := range map[string][]Segment{
 		"nothing":                      nil,
 		"a sign-in form":               column("Sign in to Example", "Email", "user@example.com", "Password", "Forgot password?", "Continue"),
@@ -160,6 +165,7 @@ func gzipped(t *testing.T, text string) []byte {
 }
 
 func TestScanTreeReadsEveryDevicesTree(t *testing.T) {
+	t.Parallel()
 	android := func(field string) string {
 		return `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">` +
 			`<node text="" bounds="[0,0][1080,2410]"><node text="Password" bounds="[60,800][300,850]"/>` + field + `</node></hierarchy>`

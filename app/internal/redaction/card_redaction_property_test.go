@@ -1,6 +1,7 @@
 package redaction
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -9,33 +10,102 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
-
-	"golang.org/x/sync/errgroup"
 )
 
-// propertyChecks runs a property test's checks on every CPU. The generator
-// stays sequential, so the corpus and its digest do not depend on scheduling.
-type propertyChecks struct{ group errgroup.Group }
+const propertyCheckBatchSize = 64
 
-func newPropertyChecks() *propertyChecks {
-	checks := &propertyChecks{}
-	checks.group.SetLimit(runtime.GOMAXPROCS(0))
-	return checks
+type propertyCheckBatch struct {
+	owner *propertyChecks
+	fns   []func() error
 }
 
-func (c *propertyChecks) add(check func() error) { c.group.Go(check) }
+var (
+	propertyPoolOnce sync.Once
+	propertyPoolCh   chan propertyCheckBatch
+)
+
+func propertyPool() chan propertyCheckBatch {
+	propertyPoolOnce.Do(func() {
+		workers := max(runtime.GOMAXPROCS(0), 1)
+		propertyPoolCh = make(chan propertyCheckBatch, workers*4)
+		for range workers {
+			go func() {
+				for item := range propertyPoolCh {
+					owner := item.owner
+					if !owner.failed.Load() {
+						for _, fn := range item.fns {
+							if owner.failed.Load() {
+								break
+							}
+							if err := fn(); err != nil {
+								owner.errOnce.Do(func() {
+									owner.err = err
+									owner.failed.Store(true)
+								})
+								break
+							}
+						}
+					}
+					owner.wg.Done()
+				}
+			}()
+		}
+	})
+	return propertyPoolCh
+}
+
+// propertyChecks runs a property test's checks on a shared fixed worker pool
+// across every CPU, batching checks to avoid per-item goroutine overhead and
+// cross-test oversubscription. The generator stays sequential, so the corpus
+// and its digest do not depend on scheduling.
+type propertyChecks struct {
+	pool    chan propertyCheckBatch
+	buf     []func() error
+	wg      sync.WaitGroup
+	failed  atomic.Bool
+	errOnce sync.Once
+	err     error
+}
+
+func newPropertyChecks() *propertyChecks {
+	return &propertyChecks{
+		pool: propertyPool(),
+		buf:  make([]func() error, 0, propertyCheckBatchSize),
+	}
+}
+
+func (c *propertyChecks) flush() {
+	if len(c.buf) == 0 {
+		return
+	}
+	c.wg.Add(1)
+	c.pool <- propertyCheckBatch{owner: c, fns: c.buf}
+	c.buf = make([]func() error, 0, propertyCheckBatchSize)
+}
+
+func (c *propertyChecks) add(check func() error) {
+	c.buf = append(c.buf, check)
+	if len(c.buf) >= propertyCheckBatchSize {
+		c.flush()
+	}
+}
 
 func (c *propertyChecks) wait(t *testing.T) {
 	t.Helper()
-	if err := c.group.Wait(); err != nil {
-		t.Fatal(err)
+	c.flush()
+	c.wg.Wait()
+	if c.err != nil {
+		t.Fatal(c.err)
 	}
 }
 
 // Independent generator; the same unsigned LCG, fixture configuration and
 // construction order in tests/card_redaction_properties.py produce this corpus.
 func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../../tests/fixtures/card_redaction_cases.json")
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +132,8 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 	}
 	config := fixture.Property
 	state := config.Seed
-	digest := sha256.New()
+	digestHash := sha256.New()
+	digest := bufio.NewWriterSize(digestHash, 64*1024)
 	rand := func(n int) int { state = 1664525*state + 1013904223; return int(state % uint32(n)) }
 	digits := func(n int) string {
 		var s strings.Builder
@@ -158,7 +229,7 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 			k := rand(j + 1)
 			tokens[j], tokens[k] = tokens[k], tokens[j]
 		}
-		joiner := []string{" ", "; ", "\n", " | ", "\t"}[rand(5)]
+		joiner := propertyJoiners[rand(5)]
 		safe := strings.Join(tokens, joiner)
 		fmt.Fprintf(digest, "preserve-%d\x00%s\x00%s\n", i, safe, safe)
 		checks.add(func() error {
@@ -174,8 +245,17 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 			contextLine = contextLine[:3] + string(rune('0'+(int(contextLine[3]-'0')+1)%10))
 		}
 		contextPhone := area + "-" + exchange + "-" + contextLine
-		if replacement, ok := map[string]string{"$four_digits ": contextLine + " ", "$phone ": contextPhone + " ", "$phone_prefix ": area + " " + exchange + " ", "$date ": date + " ", "$order ": order + " "}[context]; ok {
-			context = replacement
+		switch context {
+		case "$four_digits ":
+			context = contextLine + " "
+		case "$phone ":
+			context = contextPhone + " "
+		case "$phone_prefix ":
+			context = area + " " + exchange + " "
+		case "$date ":
+			context = date + " "
+		case "$order ":
+			context = order + " "
 		}
 		following := config.FollowingContexts[(i/(len(formats)*len(config.PrecedingContexts)))%len(config.FollowingContexts)]
 		length := 0
@@ -281,7 +361,8 @@ func TestGeneratedNumericProseAndInsertedCardProperties(t *testing.T) {
 		})
 	}
 	checks.wait(t)
-	if fmt.Sprintf("%x", digest.Sum(nil)) != config.CorpusSHA256 {
+	_ = digest.Flush()
+	if fmt.Sprintf("%x", digestHash.Sum(nil)) != config.CorpusSHA256 {
 		t.Fatal("property corpus differs from the shared fixed-seed corpus")
 	}
 }
@@ -316,8 +397,13 @@ func propertyEncodedDocument(pan, replacement string, depth int, mixed, slash bo
 	return value, want
 }
 
+var (
+	propertyJoiners         = [5]string{" ", "; ", "\n", " | ", "\t"}
+	propertyGroupSeparators = map[string][]string{"plain": {""}, "space": {" "}, "dash": {"-"}, "double": {"  "}, "triple": {"   "}, "mixed": {"-", " "}, "mixed_runs": {" -", "- ", " - "}}
+)
+
 func propertyRenderGroups(number string, group []int, variant string) string {
-	options := map[string][]string{"plain": {""}, "space": {" "}, "dash": {"-"}, "double": {"  "}, "triple": {"   "}, "mixed": {"-", " "}, "mixed_runs": {" -", "- ", " - "}}[variant]
+	options := propertyGroupSeparators[variant]
 	var result strings.Builder
 	pos := 0
 	for i, n := range group {
@@ -334,7 +420,8 @@ func propertyRenderGroups(number string, group []int, variant string) string {
 // insertion ground truth has one valid reading; ambiguity has separate fixtures.
 func propertyUnambiguousInsertion(context, pan, following string, layouts [][]int, checksum func(string) bool) bool {
 	value := context + pan + following
-	atoms := [][2]int{}
+	var atomsBuf [32][2]int
+	atoms := atomsBuf[:0]
 	for i := 0; i < len(value); {
 		if value[i] < '0' || value[i] > '9' {
 			i++
@@ -348,35 +435,41 @@ func propertyUnambiguousInsertion(context, pan, following string, layouts [][]in
 	}
 	count := 0
 	correct := false
+	var digitsBuf [20]byte
+	var groupsBuf [20]int
 	for i, a := range atoms {
-		digits := ""
-		groups := []int{}
+		digitsLen := 0
+		groupsLen := 0
 		for j := i; j < len(atoms); j++ {
 			if j > i {
 				sep := value[atoms[j-1][1]:atoms[j][0]]
 				ok := len(sep) >= 1 && len(sep) <= 3
-				for _, c := range sep {
-					if c != ' ' && c != '-' {
+				for k := 0; k < len(sep); k++ {
+					if sep[k] != ' ' && sep[k] != '-' {
 						ok = false
+						break
 					}
 				}
 				if !ok {
 					break
 				}
 			}
-			digits += value[atoms[j][0]:atoms[j][1]]
-			groups = append(groups, atoms[j][1]-atoms[j][0])
-			if len(digits) > 19 {
+			seg := value[atoms[j][0]:atoms[j][1]]
+			if digitsLen+len(seg) > 19 {
 				break
 			}
+			copy(digitsBuf[digitsLen:], seg)
+			digitsLen += len(seg)
+			groupsBuf[groupsLen] = len(seg)
+			groupsLen++
 			layout := false
 			for _, expected := range layouts {
-				if len(groups) != len(expected) {
+				if groupsLen != len(expected) {
 					continue
 				}
 				equal := true
-				for k, n := range groups {
-					if n != expected[k] {
+				for k := 0; k < groupsLen; k++ {
+					if groupsBuf[k] != expected[k] {
 						equal = false
 						break
 					}
@@ -386,7 +479,7 @@ func propertyUnambiguousInsertion(context, pan, following string, layouts [][]in
 					break
 				}
 			}
-			if layout && checksum(digits) {
+			if layout && checksum(string(digitsBuf[:digitsLen])) {
 				count++
 				correct = a[0] == len(context) && atoms[j][1] == len(context)+len(pan)
 			}

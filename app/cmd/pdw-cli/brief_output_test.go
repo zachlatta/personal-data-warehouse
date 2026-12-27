@@ -13,6 +13,7 @@ import (
 const briefSearchBody = `{"data":{"query":"sample poster","mode":"hybrid","priority_scope":"all","selected_priorities":[],"returned_priority_counts":{"direct":1},"total_rows":1,"rows":[{"source":"slack","priority":"direct","occurred_at":"2026-01-02T17:55:00Z","who":"pat","title":"","text":"DM with pat pat: Hi Zach. This is an invented message about a sample poster, written only for this test. It has to run well past the length of one brief line, so it repeats itself: an invented message about a sample poster, written only for this test. The last words appear only in the full layout: purple lighthouse.","ref":"slack_message:zrl|T0266FRGM|D0EXAMPLE01|1700000000.000100"}]}}`
 
 func TestSearchDefaultsToOneLinePerHit(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, briefSearchBody) })
 	out, errOut, code := runCLI(t, srv.URL, "", "search", "sample", "poster")
 	if code != 0 || errOut != "" {
@@ -47,6 +48,7 @@ func TestSearchDefaultsToOneLinePerHit(t *testing.T) {
 }
 
 func TestSearchFullFlagPrintsTheLongPreview(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, briefSearchBody) })
 	out, _, code := runCLI(t, srv.URL, "", "search", "--full", "sample", "poster")
 	if code != 0 || !strings.Contains(out, "purple lighthouse") {
@@ -55,6 +57,7 @@ func TestSearchFullFlagPrintsTheLongPreview(t *testing.T) {
 }
 
 func TestSearchRejectsUnknownFlagsAnywhereAndAcceptsLimit(t *testing.T) {
+	t.Parallel()
 	hit := false
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { hit = true; _, _ = io.WriteString(w, briefSearchBody) })
 	_, errOut, code := runCLI(t, srv.URL, "", "search", "Acme", "--limitt", "15")
@@ -76,6 +79,7 @@ func TestSearchRejectsUnknownFlagsAnywhereAndAcceptsLimit(t *testing.T) {
 }
 
 func TestContextCommandNamesColumnsAndPrintsOneLinePerEvent(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"ref":"slack_message:zrl|T|C|1.0","before":2,"after":3,"total_rows":2,"rows":[{"adapter":"slack_message","event_id":"zrl|T|C|1.0","priority":"direct","occurred_at":"2026-01-02T15:38:00Z","actor":"sam","title":"","snippet":"is the blue sample ready?"},{"adapter":"slack_message","event_id":"zrl|T|C|2.0","priority":"direct","occurred_at":"2026-01-02T15:41:00Z","actor":"lee","title":"","snippet":"yes, the blue sample is ready"}]}}`)
 	})
@@ -110,6 +114,7 @@ func TestContextCommandNamesColumnsAndPrintsOneLinePerEvent(t *testing.T) {
 }
 
 func TestSQLHintOnlyForCSVAndAfterRows(t *testing.T) {
+	t.Parallel()
 	body := `{"data":{"sql":"SELECT 1","format":"%s","rows":%s,"total_rows":1,"hint":"(hint: add a priority predicate)"}}`
 	var srv *stubServer
 	srv = newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +141,7 @@ func TestSQLHintOnlyForCSVAndAfterRows(t *testing.T) {
 // so: on stderr before the rows (a caller piping to head sees it) and after
 // them (tail), and the rows themselves stay clean on stdout.
 func TestSQLSaysWhatTheServerCorrected(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"sql":"SELECT ts FROM base_slack.messages","corrections":["ts -> message_datetime (base_slack.messages)"],"corrected_sql":"SELECT message_datetime FROM base_slack.messages","format":"csv","rows":"message_datetime\n2026-01-01","total_rows":1}}`)
 	})
@@ -157,6 +163,7 @@ func TestSQLSaysWhatTheServerCorrected(t *testing.T) {
 // A CLI newer than its server still runs SQL: the server refuses the field it
 // does not know, and the statement goes again without it, once.
 func TestSQLRunsAgainstAServerWithoutCorrections(t *testing.T) {
+	t.Parallel()
 	var bodies []string
 	refuse := `unknown field "allow_corrections" for tool sql; valid fields are question, sql, format`
 	var srv *stubServer
@@ -188,6 +195,7 @@ func TestSQLRunsAgainstAServerWithoutCorrections(t *testing.T) {
 // Corrections are asked for only when they can be shown: a JSON reader gets
 // rows alone, and `2>/dev/null` hides the note.
 func TestSQLAsksForCorrectionsOnlyWhenItCanShowThem(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"sql":"SELECT 1","format":"csv","rows":"n\n1","total_rows":1}}`)
 	})
@@ -233,6 +241,7 @@ const drillSearchBody = `{"data":{"query":"example","mode":"hybrid","priority_sc
 // CLI prints the server's ready statement under the ref, in both layouts, and
 // speaks its own command for the conversation instead of the SQL function.
 func TestSearchPrintsEachHitsDrillStatementAndTheCLIContextCommand(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, drillSearchBody) })
 	for _, args := range [][]string{{"search", "example"}, {"search", "--full", "example"}} {
 		out, errOut, code := runCLI(t, srv.URL, "", args...)

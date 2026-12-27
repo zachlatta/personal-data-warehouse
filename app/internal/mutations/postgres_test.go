@@ -10,6 +10,7 @@ import (
 )
 
 func TestUpstreamMutationDDLTargetsTheOpsSchema(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(upstreamMutationSchemaCreateStatement, `CREATE SCHEMA IF NOT EXISTS "ops"`) {
 		t.Fatalf("unexpected schema DDL: %s", upstreamMutationSchemaCreateStatement)
 	}
@@ -25,6 +26,7 @@ func TestUpstreamMutationDDLTargetsTheOpsSchema(t *testing.T) {
 }
 
 func TestMutationApprovalNotificationChannelMatchesTheResidentWorkers(t *testing.T) {
+	t.Parallel()
 	if UpstreamMutationNotificationChannel != "pdw_upstream_mutations" {
 		t.Fatalf("notification channel = %q", UpstreamMutationNotificationChannel)
 	}
@@ -37,6 +39,7 @@ func TestMutationApprovalNotificationChannelMatchesTheResidentWorkers(t *testing
 // name would resolve through whatever search_path the connection happens to
 // carry, which is how the pre-reorg rewriter silently shadowed relations.
 func TestUpstreamMutationStatementsNameRelationsThroughTheCatalog(t *testing.T) {
+	t.Parallel()
 	for _, statement := range upstreamMutationSchemaStatements {
 		expanded := warehouse.ExpandRelations(statement)
 		for _, bare := range []string{
@@ -50,6 +53,7 @@ func TestUpstreamMutationStatementsNameRelationsThroughTheCatalog(t *testing.T) 
 }
 
 func TestEnsureTablesLatchesAfterSuccess(t *testing.T) {
+	t.Parallel()
 	s := &PostgresStore{ensured: true}
 	if err := s.EnsureTables(context.Background()); err != nil {
 		t.Fatalf("expected latched EnsureTables to no-op, got %v", err)
@@ -60,6 +64,7 @@ func TestEnsureTablesLatchesAfterSuccess(t *testing.T) {
 }
 
 func TestNormalizeForStorageMatchesWorkerPayloads(t *testing.T) {
+	t.Parallel()
 	mutations, err := normalizeForStorage(CreateRequestInput{
 		Title:   "Do reviewed work",
 		Reason:  "agent found work",
@@ -161,6 +166,7 @@ func TestNormalizeForStorageMatchesWorkerPayloads(t *testing.T) {
 }
 
 func TestUpdatedGmailEmailPayloadConvertsSendToDraft(t *testing.T) {
+	t.Parallel()
 	mutation := Mutation{
 		ID:        "mut-email",
 		Provider:  "gmail",
@@ -216,6 +222,7 @@ func TestUpdatedGmailEmailPayloadConvertsSendToDraft(t *testing.T) {
 }
 
 func TestApplyGmailReplyParentRowsPopulatesReplyMetadata(t *testing.T) {
+	t.Parallel()
 	mutations := []storedMutation{{
 		Provider:  "gmail",
 		Operation: GmailSendEmailOperation,
@@ -261,6 +268,7 @@ func TestApplyGmailReplyParentRowsPopulatesReplyMetadata(t *testing.T) {
 }
 
 func TestApplyGmailReplyParentRowsPopulatesVariantReplyMetadata(t *testing.T) {
+	t.Parallel()
 	mutations := []storedMutation{{
 		Provider:  "gmail",
 		Operation: GmailSendEmailOperation,
@@ -332,6 +340,7 @@ func TestApplyGmailReplyParentRowsPopulatesVariantReplyMetadata(t *testing.T) {
 }
 
 func TestApplyGmailReplyParentRowsAddsGmailStyleHistoryAfterSignature(t *testing.T) {
+	t.Parallel()
 	mutations := []storedMutation{{
 		Provider:  "gmail",
 		Operation: GmailSendEmailOperation,
@@ -388,6 +397,7 @@ func TestApplyGmailReplyParentRowsAddsGmailStyleHistoryAfterSignature(t *testing
 }
 
 func TestNormalizeForStorageStoresEmailVariantsWithSelectedMessage(t *testing.T) {
+	t.Parallel()
 	mutations, err := normalizeForStorage(CreateRequestInput{
 		Reason: "choose email",
 		Mutations: []MutationInput{{
@@ -434,6 +444,7 @@ func TestNormalizeForStorageStoresEmailVariantsWithSelectedMessage(t *testing.T)
 }
 
 func TestUpdatedGmailEmailPayloadSelectsVariant(t *testing.T) {
+	t.Parallel()
 	mutation := Mutation{
 		ID:        "mut-email",
 		Provider:  "gmail",
@@ -498,6 +509,7 @@ func TestUpdatedGmailEmailPayloadSelectsVariant(t *testing.T) {
 }
 
 func TestUpdatedGmailEmailPayloadRejectsInvalidDraft(t *testing.T) {
+	t.Parallel()
 	mutation := Mutation{
 		Payload: map[string]any{
 			"delivery_mode": "send",
@@ -525,6 +537,7 @@ func TestUpdatedGmailEmailPayloadRejectsInvalidDraft(t *testing.T) {
 }
 
 func TestExtractGmailSignatureHTML(t *testing.T) {
+	t.Parallel()
 	bodyHTML := `<html><body><div>Reply body</div><br><div class="gmail_signature"><div dir="ltr"><span>--</span><br><a href="https://hackclub.com">Hack Club</a></div></div><div class="gmail_quote">quoted</div></body></html>`
 
 	signature := extractGmailSignatureHTML(bodyHTML)
@@ -537,6 +550,7 @@ func TestExtractGmailSignatureHTML(t *testing.T) {
 }
 
 func TestAppendGmailSignatureToMessageAddsHTMLAndText(t *testing.T) {
+	t.Parallel()
 	message := map[string]any{
 		"to":        []string{"zach@example.test"},
 		"subject":   "Hello",
@@ -559,6 +573,7 @@ func TestAppendGmailSignatureToMessageAddsHTMLAndText(t *testing.T) {
 }
 
 func TestAppendGmailSignatureToMessageReplacesPlainTextSignatureForHTML(t *testing.T) {
+	t.Parallel()
 	message := map[string]any{
 		"to":        []string{"zach@example.test"},
 		"subject":   "Hello",
@@ -587,6 +602,7 @@ func TestAppendGmailSignatureToMessageReplacesPlainTextSignatureForHTML(t *testi
 // the account (2026-09-28) reads exactly that way. Text typed on the phone has
 // to come out the same, or a reply the reviewer edited arrives as one block.
 func TestEmailPlainTextToHTMLMatchesGmailComposer(t *testing.T) {
+	t.Parallel()
 	bodyHTML := emailPlainTextToHTML("Hey Sam,\n\nI hope the sample week went well & on time.\n\nBest,\nZach")
 
 	want := "<div>Hey Sam,</div><div><br></div><div>I hope the sample week went well &amp; on time.</div><div><br></div><div>Best,</div><div>Zach</div>"
@@ -605,6 +621,7 @@ func TestEmailPlainTextToHTMLMatchesGmailComposer(t *testing.T) {
 // every shape the body arrives in: Gmail's composer, an agent's <p>s, and the
 // one-div-with-<br>s shape older phone edits stored.
 func TestHTMLEmailTextKeepsParagraphs(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, in, want string }{
 		{"gmail composer", `<div dir="ltr"><div>Hey Sam,<br></div><div><br></div><div>I hope the sample week went well.</div><div><br></div><div>Zach</div></div>`, "Hey Sam,\n\nI hope the sample week went well.\n\nZach"},
 		{"agent paragraphs", `<p>Hey Sam,</p><p>Awesome, that sounds great.</p><p>Best,<br>Zach</p>`, "Hey Sam,\n\nAwesome, that sounds great.\n\nBest,\nZach"},
@@ -621,6 +638,7 @@ func TestHTMLEmailTextKeepsParagraphs(t *testing.T) {
 }
 
 func TestEmailTextSurvivesARoundTripThroughHTML(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{"Hey,\n\nPara one.\nSame para.\n\nBest,\nZach", "One line", "A\n\n\nB"} {
 		if got := htmlEmailText(emailPlainTextToHTML(text)); got != text {
 			t.Fatalf("round trip of %q = %q", text, got)
@@ -629,6 +647,7 @@ func TestEmailTextSurvivesARoundTripThroughHTML(t *testing.T) {
 }
 
 func TestAppendGmailSignatureSkipsExistingSignature(t *testing.T) {
+	t.Parallel()
 	message := map[string]any{
 		"body_text": "Hello\n\n--\nExisting",
 		"body_html": `<p>Hello</p><div class="gmail_signature">Existing</div>`,

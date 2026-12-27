@@ -61,6 +61,7 @@ func sampleRichEmailMutation() Mutation {
 }
 
 func TestOldPlainTextClientEditPreservesRichHTMLFormatting(t *testing.T) {
+	t.Parallel()
 	mutation := sampleRichEmailMutation()
 
 	oldPlain := htmlEmailTextWithoutListMarkers(sampleRichEmailEditorHTML)
@@ -128,6 +129,7 @@ func TestOldPlainTextClientEditPreservesRichHTMLFormatting(t *testing.T) {
 }
 
 func TestOldPlainTextClientEditInsideBoldAndLinkParagraphKeepsInlineTags(t *testing.T) {
+	t.Parallel()
 	mutation := sampleRichEmailMutation()
 	editedPlain := strings.Replace(
 		htmlEmailText(sampleRichEmailEditorHTML),
@@ -164,6 +166,7 @@ func TestOldPlainTextClientEditInsideBoldAndLinkParagraphKeepsInlineTags(t *test
 // untouched inline formatting lost), OR refuse with ErrOldClientEditUnsupported
 // rather than sending wrong text or broken formatting.
 func TestOldPlainTextClientEditCasesNeverSendWrongText(t *testing.T) {
+	t.Parallel()
 	type tc struct {
 		name      string
 		html      string
@@ -434,6 +437,7 @@ func TestOldPlainTextClientEditCasesNeverSendWrongText(t *testing.T) {
 }
 
 func TestMetadataOnlyEditLeavesBodyVerbatim(t *testing.T) {
+	t.Parallel()
 	mutation := sampleRichEmailMutation()
 	origMsg := mapFromAny(mutation.Payload["message"])
 	origHTML := stringFromAny(origMsg["body_html"])
@@ -466,6 +470,7 @@ func TestMetadataOnlyEditLeavesBodyVerbatim(t *testing.T) {
 }
 
 func TestRichHTMLClientEditSanitizesAndPreservesSignatureAndQuote(t *testing.T) {
+	t.Parallel()
 	mutation := sampleRichEmailMutation()
 	editedHTML := `<p>Hi Alex,</p><h2>Plan</h2><table><tr><td>Item</td><td>Cost</td></tr><tr><td>Parts</td><td>$100</td></tr></table><p><img src="https://example.org/pic.png" alt="chart" onerror="alert(1)"></p><script>alert(2)</script><p><a href="javascript:alert(3)">bad</a> and <a href="https://example.org">good</a></p><p>Set once = 5 and only=yes, online=true.</p>`
 
@@ -510,6 +515,7 @@ func TestRichHTMLClientEditSanitizesAndPreservesSignatureAndQuote(t *testing.T) 
 }
 
 func TestSanitizeEmailEditorHTMLBlocksXSSAndKeepsVisibleOnText(t *testing.T) {
+	t.Parallel()
 	// Visible text containing "on...=" must never be altered.
 	prose := `<p>Set once = 5 and only=yes, then onclick="x" in the docs.</p>`
 	if got := sanitizeEmailEditorHTML(prose); !strings.Contains(got, `Set once = 5 and only=yes, then onclick=&#34;x&#34; in the docs.`) && !strings.Contains(got, `Set once = 5 and only=yes, then onclick="x" in the docs.`) {
@@ -549,6 +555,7 @@ func TestSanitizeEmailEditorHTMLBlocksXSSAndKeepsVisibleOnText(t *testing.T) {
 }
 
 func TestPlainTextTypedQuoteIsNotDuplicated(t *testing.T) {
+	t.Parallel()
 	// M9: A plain-text email containing a typed "On ... wrote:" line with NO
 	// gmail_quote HTML must NOT populate quoted_text or duplicate the quote on save.
 	bodyText := "Thanks!\n\nOn Tue, Mar 3, 2026 at 9:15 AM, alex@example.org wrote:\n> Hello there\n"
@@ -591,6 +598,7 @@ func TestPlainTextTypedQuoteIsNotDuplicated(t *testing.T) {
 }
 
 func TestHTMLEmailTextFormatsListsAndTables(t *testing.T) {
+	t.Parallel()
 	in := `<p>Intro:</p><ol><li><strong>First</strong> item</li><li>Second item</li></ol><ul><li>Bullet A</li><li>Bullet B</li></ul><table><tr><th>Col1</th><th>Col2</th></tr><tr><td>A</td><td>B</td></tr></table>`
 	got := htmlEmailText(in)
 	want := "Intro:\n\n1. First item\n2. Second item\n\n- Bullet A\n- Bullet B\n\nCol1\tCol2\nA\tB"
@@ -600,6 +608,7 @@ func TestHTMLEmailTextFormatsListsAndTables(t *testing.T) {
 }
 
 func TestGmailEmailMessageViewSanitizesEditorHTMLAndKeepsQuotedTextPrefixes(t *testing.T) {
+	t.Parallel()
 	mutation := sampleRichEmailMutation()
 	msg := mapFromAny(mutation.Payload["message"])
 	msg["body_html"] = `<p>Hello <script>alert(1)</script><b onclick="evil()">world</b></p><div><br></div>` + sampleSignatureHTML + `<div><br></div>` + sampleQuotedHTML
@@ -618,6 +627,7 @@ func TestGmailEmailMessageViewSanitizesEditorHTMLAndKeepsQuotedTextPrefixes(t *t
 }
 
 func TestPatchRichHTMLWithPlainTextEditSendBack2Regressions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		html       string
@@ -958,6 +968,7 @@ func TestPatchRichHTMLWithPlainTextEditSendBack2Regressions(t *testing.T) {
 }
 
 func TestSanitizeEmailEditorHTMLPreservesAttributeEntitiesAndChecksBackgroundURL(t *testing.T) {
+	t.Parallel()
 	in := `<p><a href="https://example.org/x?a=1&amp;b=2">link</a><img src="http://example.org/i?x=1&amp;w=2" alt="A &amp; B"><span style="font-family:&#34;Helvetica Neue&#34;,Arial">t</span></p><table background="javascript:alert(1)"><tr><td>ok</td></tr></table>`
 	got := sanitizeEmailEditorHTML(in)
 	if strings.Contains(got, "&amp;amp;") {
@@ -978,6 +989,7 @@ func TestSanitizeEmailEditorHTMLPreservesAttributeEntitiesAndChecksBackgroundURL
 }
 
 func TestPatchRichHTMLWithPlainTextEditLargeInputPerformanceAndBound(t *testing.T) {
+	t.Parallel()
 	// 6,000-line email with 1 edited line must complete quickly via prefix/suffix trim.
 	var htmlBuf, txtBuf strings.Builder
 	for i := 0; i < 6000; i++ {

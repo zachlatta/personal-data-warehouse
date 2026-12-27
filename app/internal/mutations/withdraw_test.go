@@ -14,6 +14,7 @@ import (
 // shape; the Python side is pinned by
 // tests/test_upstream_mutations_postgres.py.
 func TestWithdrawDDLAddsTheColumnsToExistingDatabases(t *testing.T) {
+	t.Parallel()
 	for _, column := range []string{"replaces_request_id", "withdrawn_by", "withdrawn_at"} {
 		var found bool
 		for _, statement := range upstreamMutationSchemaStatements {
@@ -28,6 +29,7 @@ func TestWithdrawDDLAddsTheColumnsToExistingDatabases(t *testing.T) {
 }
 
 func TestValidateWithdrawInputRequiresAReason(t *testing.T) {
+	t.Parallel()
 	if err := validateWithdrawInput("req_1", WithdrawInput{}); err == nil || !strings.Contains(err.Error(), "reason") {
 		t.Fatalf("expected a reason error, got %v", err)
 	}
@@ -48,6 +50,7 @@ func TestValidateWithdrawInputRequiresAReason(t *testing.T) {
 // The stale-version guard: an untouched request needs no version stated; one
 // a reviewer has changed needs the revision the agent read, and it must match.
 func TestCheckPendingRevisionIsTheStaleVersionGuard(t *testing.T) {
+	t.Parallel()
 	untouched := requestLock{ID: "req_1", Status: StatusPendingReview, Revision: 1}
 	if err := checkPendingRevision(untouched, 0, "withdrawn"); err != nil {
 		t.Fatalf("untouched request should withdraw without a stated revision: %v", err)
@@ -72,6 +75,7 @@ func TestCheckPendingRevisionIsTheStaleVersionGuard(t *testing.T) {
 // Every non-pending status refuses, and the refusal says why in terms the
 // agent can act on: an approved or finished request must not be re-proposed.
 func TestRefusalForStatusNamesTheDuplicateHazard(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"approved", "executing", "succeeded", "observed", "rejected", "withdrawn", "failed_terminal"} {
 		err := checkPendingRevision(requestLock{ID: "req_1", Status: status, Revision: 1}, 0, "withdrawn")
 		var stateErr *RequestStateError
@@ -91,6 +95,7 @@ func TestRefusalForStatusNamesTheDuplicateHazard(t *testing.T) {
 }
 
 func TestToolsExposeWithdrawMutation(t *testing.T) {
+	t.Parallel()
 	tools := Tools(NewService(&recordingStore{}, Config{}))
 	names := map[string]bool{}
 	for _, tl := range tools {
@@ -107,6 +112,7 @@ func TestToolsExposeWithdrawMutation(t *testing.T) {
 }
 
 func TestAgentFacingErrorMapsStateConflictsToInvalidInput(t *testing.T) {
+	t.Parallel()
 	var invalid *tool.InvalidInputError
 	if err := agentFacingError(&RequestStateError{Message: "already approved"}); !errors.As(err, &invalid) || invalid.Message != "already approved" {
 		t.Fatalf("state error should become invalid input: %v", err)
@@ -124,6 +130,7 @@ func TestAgentFacingErrorMapsStateConflictsToInvalidInput(t *testing.T) {
 }
 
 func TestMutationHelpDocumentsReplacementAndWithdrawal(t *testing.T) {
+	t.Parallel()
 	doc := MutationHelp()
 	if !strings.Contains(doc.Overview, "withdraw_mutation") || !strings.Contains(doc.Overview, "replaces_request_id") {
 		t.Fatalf("overview does not teach the correction path: %s", doc.Overview)
@@ -157,6 +164,7 @@ func (s *withdrawRecordingStore) WithdrawRequest(_ context.Context, id string, i
 }
 
 func TestWithdrawMutationRequiresAReasonBeforeTheStore(t *testing.T) {
+	t.Parallel()
 	store := &withdrawRecordingStore{}
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test"})
 	_, err := service.WithdrawMutation(context.Background(), WithdrawMutationInput{RequestID: "req_1"})
@@ -170,6 +178,7 @@ func TestWithdrawMutationRequiresAReasonBeforeTheStore(t *testing.T) {
 }
 
 func TestWithdrawMutationPassesTheActorReasonAndRevisionThrough(t *testing.T) {
+	t.Parallel()
 	store := &withdrawRecordingStore{result: Request{ID: "req_1", Status: StatusWithdrawn, SupersededBy: "req_2", Revision: 4}}
 	var hooked []string
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test", RequestWithdrawn: func(_ context.Context, r Request) { hooked = append(hooked, r.ID) }})
@@ -194,6 +203,7 @@ func TestWithdrawMutationPassesTheActorReasonAndRevisionThrough(t *testing.T) {
 }
 
 func TestWithdrawMutationReportsAMissingRequestAsInput(t *testing.T) {
+	t.Parallel()
 	store := &withdrawRecordingStore{withdrawErr: ErrNotFound}
 	service := NewService(store, Config{})
 	_, err := service.WithdrawMutation(context.Background(), WithdrawMutationInput{RequestID: "req_x", Reason: "gone"})
@@ -204,6 +214,7 @@ func TestWithdrawMutationReportsAMissingRequestAsInput(t *testing.T) {
 }
 
 func TestProposeMutationCarriesTheReplacementToTheStore(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req_2", Status: StatusPendingReview, Revision: 1}}
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test"})
 	base := ProposeMutationInput{

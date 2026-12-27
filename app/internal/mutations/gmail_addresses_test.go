@@ -6,6 +6,7 @@ import (
 )
 
 func TestFormatDisplayEmailAddress(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		addr string
@@ -29,6 +30,7 @@ func TestFormatDisplayEmailAddress(t *testing.T) {
 }
 
 func TestSplitEmailAddressListHandlesQuotedCommas(t *testing.T) {
+	t.Parallel()
 	input := "\"Doe, Jane\" <jane@example.test>, Ada Example <ada@example.test>\nbare@example.test, \"Smith, \\\"Bob\\\"\" <bob@example.test>"
 	got := splitEmailAddressList(input)
 	want := []string{
@@ -43,6 +45,7 @@ func TestSplitEmailAddressListHandlesQuotedCommas(t *testing.T) {
 }
 
 func TestApplyGmailEmailDisplayNames(t *testing.T) {
+	t.Parallel()
 	mutations := []storedMutation{{
 		Provider:  "gmail",
 		Operation: GmailSendEmailOperation,
@@ -134,6 +137,7 @@ func TestApplyGmailEmailDisplayNames(t *testing.T) {
 }
 
 func TestGmailEmailViewIncludesFromAndFallsBackToAccount(t *testing.T) {
+	t.Parallel()
 	withFrom := sendEmailFixture().Mutations[0]
 	withFrom.Payload["message"].(map[string]any)["from"] = "Ada Example <zach@example.test>"
 	view := gmailEmailView(withFrom)
@@ -153,6 +157,7 @@ func TestGmailEmailViewIncludesFromAndFallsBackToAccount(t *testing.T) {
 }
 
 func TestResolveConsistentGmailFromDisplayName(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		email   string
@@ -210,6 +215,7 @@ func TestResolveConsistentGmailFromDisplayName(t *testing.T) {
 }
 
 func TestResolveConsistentContactDisplayNames(t *testing.T) {
+	t.Parallel()
 	candidates := []contactDisplayNameRow{
 		// Trivially equivalent (case + extra spaces) -> agrees, keeps newest spelling.
 		{Email: "agree@example.test", DisplayName: "Ada Example"},

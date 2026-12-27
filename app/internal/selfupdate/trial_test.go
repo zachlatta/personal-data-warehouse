@@ -148,14 +148,14 @@ func TestAPlaceThatRunsNothingInstallsAndSaysItWasNotTried(t *testing.T) {
 // Killing only the new binary would leave what it started running for good.
 func TestAHangingTrialIsKilledWithItsChildren(t *testing.T) {
 	prev := TrialTimeout
-	TrialTimeout = time.Second
+	TrialTimeout = 250 * time.Millisecond
 	t.Cleanup(func() { TrialTimeout = prev })
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	target, before := seedTarget(t, oldScript)
 	script := "#!/bin/sh\nsleep 600 &\necho $! > " + pidFile + "\nwait\n"
 	started := time.Now()
 	_, err := ApplyUpdate(target, []byte(script), "v1.0.0-test")
-	if err == nil || !strings.Contains(err.Error(), "did not finish within 1s") {
+	if err == nil || !strings.Contains(err.Error(), "did not finish within 250ms") {
 		t.Fatalf("err = %v", err)
 	}
 	if took := time.Since(started); took > 30*time.Second {
@@ -179,7 +179,7 @@ func TestAHangingTrialIsKilledWithItsChildren(t *testing.T) {
 
 func TestATrialThatPrintsWithoutEndIsBounded(t *testing.T) {
 	prev := TrialTimeout
-	TrialTimeout = time.Second
+	TrialTimeout = 250 * time.Millisecond
 	t.Cleanup(func() { TrialTimeout = prev })
 	target, _ := seedTarget(t, oldScript)
 	if _, err := ApplyUpdate(target, []byte("#!/bin/sh\nwhile :; do echo v1.0.0-test; done\n"), "v1.0.0-test"); err == nil {
@@ -197,6 +197,7 @@ func TestATrialThatPrintsWithoutEndIsBounded(t *testing.T) {
 }
 
 func TestReportedOutputIsPrintableAndShort(t *testing.T) {
+	t.Parallel()
 	var h headBuffer
 	_, _ = h.Write([]byte("\n\x1b[31mpanic:\x00 bad\xff thing " + strings.Repeat("é", 300) + "\nsecond line"))
 	got := h.firstLine()

@@ -79,6 +79,7 @@ func newExampleConnection(t *testing.T) (string, func() []string) {
 // pdw prints a connected tool's result without what its server marks for its
 // card, and neither lists nor calls a tool that is for the card only.
 func TestCLILeavesOutWhatAConnectedServerMarksForItsCard(t *testing.T) {
+	t.Parallel()
 	url, called := newExampleConnection(t)
 
 	for _, args := range [][]string{{"list"}, {"list", "--json"}} {

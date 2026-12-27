@@ -3,6 +3,7 @@ package query
 import "testing"
 
 func TestSQLRejectsSessionAndPrivilegeChanges(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		`SELECT set_config('role','postgres',true), query_to_xml('select 1',true,false,'')`,
 		`SELECT pg_catalog."set_config"('role','postgres',true)`,

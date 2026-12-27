@@ -22,6 +22,7 @@ func embeddingsResponseBody(t *testing.T, vector []float64) []byte {
 }
 
 func TestNewEmbeddingsClientRequiresKeyOrExplicitBaseURL(t *testing.T) {
+	t.Parallel()
 	if client := NewEmbeddingsClient(EmbeddingsOptions{}); client != nil {
 		t.Fatalf("expected nil client with no key and no base URL, got %#v", client)
 	}
@@ -36,6 +37,7 @@ func TestNewEmbeddingsClientRequiresKeyOrExplicitBaseURL(t *testing.T) {
 }
 
 func TestEmbeddingsClientEmbedSendsOpenAICompatibleRequest(t *testing.T) {
+	t.Parallel()
 	var gotPath, gotAuth string
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +76,7 @@ func TestEmbeddingsClientEmbedSendsOpenAICompatibleRequest(t *testing.T) {
 }
 
 func TestEmbeddingsClientReturnsOnlyTheInstructedQueryVector(t *testing.T) {
+	t.Parallel()
 	// Re-measuring after adding live-agent scopes and queries reversed the old
 	// result: the instructed vector alone raised every headline quality metric
 	// while deleting three quarters of the ANN work for sentence queries.
@@ -108,6 +111,7 @@ func TestEmbeddingsClientReturnsOnlyTheInstructedQueryVector(t *testing.T) {
 }
 
 func TestEmbeddingsClientDoesNotFanASentenceOutIntoLegacyExtraVectors(t *testing.T) {
+	t.Parallel()
 	var gotInputs []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -142,6 +146,7 @@ func TestEmbeddingsClientDoesNotFanASentenceOutIntoLegacyExtraVectors(t *testing
 }
 
 func TestEmbeddingsClientOmitsAuthorizationWithoutKey(t *testing.T) {
+	t.Parallel()
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -159,6 +164,7 @@ func TestEmbeddingsClientOmitsAuthorizationWithoutKey(t *testing.T) {
 }
 
 func TestEmbeddingsClientRejectsWrongDimensionCount(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(embeddingsResponseBody(t, []float64{1, 2}))
 	}))
@@ -175,6 +181,7 @@ func TestEmbeddingsClientRejectsWrongDimensionCount(t *testing.T) {
 }
 
 func TestEmbeddingsClientRetriesOnceOnServerError(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
@@ -199,6 +206,7 @@ func TestEmbeddingsClientRetriesOnceOnServerError(t *testing.T) {
 }
 
 func TestEmbeddingsClientRetriesOnceOnRateLimitThenFails(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -216,6 +224,7 @@ func TestEmbeddingsClientRetriesOnceOnRateLimitThenFails(t *testing.T) {
 }
 
 func TestEmbeddingsClientDoesNotRetryClientErrors(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -233,6 +242,7 @@ func TestEmbeddingsClientDoesNotRetryClientErrors(t *testing.T) {
 }
 
 func TestEmbeddingsClientAppliesDefaults(t *testing.T) {
+	t.Parallel()
 	client := NewEmbeddingsClient(EmbeddingsOptions{APIKey: "sk-test"})
 	if client.baseURL != DefaultEmbeddingsBaseURL {
 		t.Fatalf("baseURL = %q", client.baseURL)
@@ -246,6 +256,7 @@ func TestEmbeddingsClientAppliesDefaults(t *testing.T) {
 }
 
 func TestVectorLiteralRendersPgvectorInput(t *testing.T) {
+	t.Parallel()
 	got := VectorLiteral([]float64{0.5, -1.25, 0, 3})
 	if got != "[0.5,-1.25,0,3]" {
 		t.Fatalf("VectorLiteral = %q", got)

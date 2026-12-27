@@ -11,6 +11,7 @@ import (
 // Every AI-conversation events table shares marts_ai_conversations.events'
 // synonyms, so each gives that table's answers under its own name.
 func TestTheAIConversationEventTablesGiveTheSameAnswers(t *testing.T) {
+	t.Parallel()
 	const mart = "marts_ai_conversations.events"
 	columns := []string{"source", "session_id", "event_uuid", "device", "seq", "occurred_at", "text", "tool_input_json", "tool_result_json", "ingested_at"}
 	message := func(relation, missing string) string {
@@ -39,6 +40,7 @@ func TestTheAIConversationEventTablesGiveTheSameAnswers(t *testing.T) {
 // Each of these names one fact its table stores under another name, so the
 // error suggests that column first and the statement runs with it.
 func TestAWrongNameForTheSameFactIsSuggestedAndCorrected(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		relation, missing, want string
 		columns                 []string
@@ -79,6 +81,7 @@ func TestAWrongNameForTheSameFactIsSuggestedAndCorrected(t *testing.T) {
 // mean two columns: it is neither suggested nor corrected, and the error still
 // lists the columns there are.
 func TestALookAlikeOfAnotherFactIsNotSuggested(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		relation, missing string
 		columns           []string

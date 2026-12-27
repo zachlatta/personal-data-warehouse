@@ -72,6 +72,7 @@ func (f credentialFixture) distinctCorpus() []distinctCredentialItem {
 }
 
 func TestGeneratedDistinctCredentialsMaskInPlaceIdenticallyToPython(t *testing.T) {
+	t.Parallel()
 	fixture := loadCredentialFixture(t)
 	items := fixture.distinctCorpus()
 	maskedKinds, lookalikeKinds, secrets := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -105,6 +106,7 @@ func TestGeneratedDistinctCredentialsMaskInPlaceIdenticallyToPython(t *testing.T
 }
 
 func TestGeneratedCredentialsMaskTheSameInsideOneLongInput(t *testing.T) {
+	t.Parallel()
 	values, cleaned := []string{}, []string{}
 	for _, item := range loadCredentialFixture(t).distinctCorpus() {
 		values = append(values, item.input)
@@ -149,6 +151,7 @@ func TestV2PrefixesInsideLongEncodedPayloadsStay(t *testing.T) {
 
 // Mirrors test_only_an_approval_stub_with_its_own_marker_survives_a_second_pass.
 func TestOnlyAnApprovalStubWithItsOwnMarkerSurvivesASecondPass(t *testing.T) {
+	t.Parallel()
 	stub := "pdw" + "at_" + "fakeidfakeid2345" + "_"
 	claimStub := "pdw" + "ac_" + "fakeidfakeid2345" + "_"
 	own := credentialMarker("pdw_approval_token", "x")
@@ -177,6 +180,7 @@ func TestOnlyAnApprovalStubWithItsOwnMarkerSurvivesASecondPass(t *testing.T) {
 // The compressed upload boundary: generated credentials inside tool results
 // are stored with markers only, and lookalikes keep their bytes.
 func TestConversationBatchMasksGeneratedDistinctCredentials(t *testing.T) {
+	t.Parallel()
 	items := loadCredentialFixture(t).distinctCorpus()
 	lines, wants := []string{}, []string{}
 	for _, item := range items {

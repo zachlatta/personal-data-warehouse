@@ -101,6 +101,7 @@ func heatingInput(mode string, mutations ...storedMutation) PolicyInput {
 }
 
 func TestAChangeInsideTheHeatingPolicyIsApprovedOrWouldBe(t *testing.T) {
+	t.Parallel()
 	if eval := evaluate(t, heatingInput(PolicyModeEnforce, thermostatMutation(55, "permanent"))); eval.Decision != PolicyDecisionApproved || eval.PolicyID != "heating-winter" {
 		t.Fatalf("enforce: %+v", eval)
 	}
@@ -114,6 +115,7 @@ func TestAChangeInsideTheHeatingPolicyIsApprovedOrWouldBe(t *testing.T) {
 }
 
 func TestAChangeOutsideThePolicyGoesToReviewSayingWhy(t *testing.T) {
+	t.Parallel()
 	for heat, want := range map[float64]string{74: "74 is above this policy's 72", 52: "52 is below this policy's 55"} {
 		eval := evaluate(t, heatingInput(PolicyModeEnforce, thermostatMutation(heat, "permanent")))
 		if eval.Decision != PolicyDecisionReview || !strings.Contains(strings.Join(eval.Reasons, "; "), want) {
@@ -127,6 +129,7 @@ func TestAChangeOutsideThePolicyGoesToReviewSayingWhy(t *testing.T) {
 }
 
 func TestADenyRuleRefusesAnEnforcedProposalAndADryRunRecordsIt(t *testing.T) {
+	t.Parallel()
 	if eval := evaluate(t, heatingInput(PolicyModeEnforce, thermostatMutation(49, "permanent"))); eval.Decision != PolicyDecisionRefused || !strings.Contains(eval.Reasons[0], "below 50") {
 		t.Fatalf("enforce: %+v", eval)
 	}
@@ -136,6 +139,7 @@ func TestADenyRuleRefusesAnEnforcedProposalAndADryRunRecordsIt(t *testing.T) {
 }
 
 func TestATypeThatIsNotAutoApprovableIsNeverAutoApproved(t *testing.T) {
+	t.Parallel()
 	// Even a policy that matches everything, granted to the proposer, cannot
 	// approve a type the type rules mark not auto-approvable.
 	if TypeRuleFor(GmailSendEmailOperation).AutoApprovable || TypeRuleFor("some.future_type").AutoApprovable {
@@ -159,6 +163,7 @@ func TestATypeThatIsNotAutoApprovableIsNeverAutoApproved(t *testing.T) {
 }
 
 func TestAMixedBatchGoesToReviewWhole(t *testing.T) {
+	t.Parallel()
 	inside := thermostatMutation(68, "permanent")
 	outside := thermostatMutation(75, "permanent")
 	if eval := evaluate(t, heatingInput(PolicyModeEnforce, inside, outside)); eval.Decision != PolicyDecisionReview {
@@ -171,6 +176,7 @@ func TestAMixedBatchGoesToReviewWhole(t *testing.T) {
 }
 
 func TestOnlyTheGrantedTokenIsApprovedNeverAChosenName(t *testing.T) {
+	t.Parallel()
 	in := heatingInput(PolicyModeEnforce, thermostatMutation(68, "permanent"))
 	in.TokenID = "tok_other_agent"
 	if eval := evaluate(t, in); eval.Decision != PolicyDecisionReview || !strings.Contains(eval.Reasons[0], "no active grant") {
@@ -194,6 +200,7 @@ func TestOnlyTheGrantedTokenIsApprovedNeverAChosenName(t *testing.T) {
 }
 
 func TestTheKillSwitchAndTheValidDatesSendEverythingToReview(t *testing.T) {
+	t.Parallel()
 	in := heatingInput(PolicyModeEnforce, thermostatMutation(68, "permanent"))
 	in.AutoApproveEnabled = false
 	if eval := evaluate(t, in); eval.Decision != PolicyDecisionReview || !strings.Contains(eval.Reasons[0], "switched off") {
@@ -211,6 +218,7 @@ func TestTheKillSwitchAndTheValidDatesSendEverythingToReview(t *testing.T) {
 }
 
 func TestLimitsSendAChangeToReview(t *testing.T) {
+	t.Parallel()
 	cases := map[string]*fakeLedger{
 		"per hour":       {approvals: []time.Time{policyNow.Add(-40 * time.Minute)}},
 		"min interval":   {approvals: []time.Time{policyNow.Add(-20 * time.Minute)}},
@@ -238,6 +246,7 @@ func TestLimitsSendAChangeToReview(t *testing.T) {
 }
 
 func TestAPolicyRuleOnAnUnknownFieldNeverMatches(t *testing.T) {
+	t.Parallel()
 	policy := heatingPolicy(PolicyModeEnforce)
 	policy.Match["fan_mode"] = FieldRule{In: []any{"auto"}}
 	in := heatingInput(PolicyModeEnforce, thermostatMutation(68, "permanent"))
@@ -254,6 +263,7 @@ func TestAPolicyRuleOnAnUnknownFieldNeverMatches(t *testing.T) {
 }
 
 func TestPolicyJSONIsParsedStrictly(t *testing.T) {
+	t.Parallel()
 	if _, err := parseFieldRules([]byte(`{"heat_setpoint":{"min":55,"max":72}}`), matchRuleKeys); err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +291,7 @@ func TestPolicyJSONIsParsedStrictly(t *testing.T) {
 // policy, would otherwise pass a one-per-hour limit as one approval; a policy
 // approves one change per request and a batch goes to Zach.
 func TestABatchOfChangesInsideThePolicyGoesToReview(t *testing.T) {
+	t.Parallel()
 	batch := []storedMutation{thermostatMutation(55, "permanent"), thermostatMutation(68, "permanent"), thermostatMutation(56, "permanent"), thermostatMutation(69, "permanent")}
 	eval := evaluate(t, heatingInput(PolicyModeEnforce, batch...))
 	if eval.Decision != PolicyDecisionReview || !strings.Contains(eval.Reasons[0], "one change per request") {

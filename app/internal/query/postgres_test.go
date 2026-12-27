@@ -14,6 +14,7 @@ import (
 )
 
 func TestPostgresPoolIsBoundedAndKeepsConnectionsWarm(t *testing.T) {
+	t.Parallel()
 	db, err := pgpool.Open("postgres://user@127.0.0.1:1/postgres", pgpool.PoolQuery)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -36,6 +37,7 @@ func TestPostgresPoolIsBoundedAndKeepsConnectionsWarm(t *testing.T) {
 }
 
 func TestBeginTxRetriesSQLState53300ThenReturnsAgentReadableError(t *testing.T) {
+	t.Parallel()
 	pgErr := &pgconn.PgError{
 		Severity: "FATAL",
 		Code:     "53300",
@@ -74,6 +76,7 @@ func TestBeginTxRetriesSQLState53300ThenReturnsAgentReadableError(t *testing.T) 
 }
 
 func TestBeginTxRetriesSQLState53300AndSucceedsOnRecovery(t *testing.T) {
+	t.Parallel()
 	pgErr := &pgconn.PgError{Code: "53300", Message: "too many connections"}
 	attempts := 0
 	wantTx := &sql.Tx{}
@@ -97,6 +100,7 @@ func TestBeginTxRetriesSQLState53300AndSucceedsOnRecovery(t *testing.T) {
 }
 
 func TestBeginTxDoesNotRetryNon53300Error(t *testing.T) {
+	t.Parallel()
 	otherErr := &pgconn.PgError{Code: "42P01", Message: "undefined table"}
 	attempts := 0
 	_, err := beginReadOnlyTxWithRetry(

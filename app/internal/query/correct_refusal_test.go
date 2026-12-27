@@ -18,6 +18,7 @@ func regexRepeatError() error {
 // A repeat is split only where the atom it repeats is certain. An E string
 // doubles its backslashes, and a \u or \x escape is longer than one character.
 func TestARegexRepeatWithAnUncertainAtomIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, asked := range []string{
 		`SELECT text ~ E'^\\d{0,300}$'`,
 		`SELECT text ~ e'a{0,300}'`,
@@ -48,6 +49,7 @@ func TestARegexRepeatWithAnUncertainAtomIsRefused(t *testing.T) {
 }
 
 func TestOnlyThePatternArgumentOfARegexCallIsSplit(t *testing.T) {
+	t.Parallel()
 	for asked, want := range map[string]string{
 		`SELECT regexp_replace('see a{300}', 'a{0,300}', 'b{300}')`:              `SELECT regexp_replace('see a{300}', 'a{0,255}a{0,45}', 'b{300}')`,
 		`SELECT regexp_replace(lower('a{300}'), 'a{0,300}', 'b{300}', 'g')`:      `SELECT regexp_replace(lower('a{300}'), 'a{0,255}a{0,45}', 'b{300}', 'g')`,
@@ -66,6 +68,7 @@ func TestOnlyThePatternArgumentOfARegexCallIsSplit(t *testing.T) {
 // A name the SELECT itself defines means that expression, whatever the
 // relation has: thread_ts AS ts ... WHERE ts is about the thread.
 func TestANameTheSelectDefinesIsNeverCorrected(t *testing.T) {
+	t.Parallel()
 	const from = " FROM base_slack.messages WHERE "
 	for name, c := range map[string]struct{ sql, needle string }{
 		"AS":                  {"SELECT to_timestamp(nullif(raw_json,'')::float) AS ts" + from + "ts > now()", "ts > now"},
@@ -108,6 +111,7 @@ func TestANameTheSelectDefinesIsNeverCorrected(t *testing.T) {
 // One instant stored as two types reads differently as text, so there is no
 // one meaning for it there.
 func TestATwoTypedInstantReadAsTextIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, asked := range []string{
 		"SELECT 1 FROM base_slack.messages WHERE ts::text LIKE '17%'",
 		"SELECT 1 FROM base_slack.messages WHERE CAST(ts AS text) LIKE '17%'",
@@ -120,6 +124,7 @@ func TestATwoTypedInstantReadAsTextIsRefused(t *testing.T) {
 }
 
 func TestARelationIsOnlyCorrectedWithinItsOwnDomain(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		// The schema's letters sit inside an unrelated one's.
 		"base_ai.messages", "marts_ai.messages", "base_ai.transactions", "base_chat.events", "base_x.events", "base_mail.voicemails",
@@ -155,6 +160,7 @@ func TestARelationIsOnlyCorrectedWithinItsOwnDomain(t *testing.T) {
 }
 
 func TestADomainIsMatchedByWholeWords(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		a, b string
 		same bool
@@ -174,6 +180,7 @@ func TestADomainIsMatchedByWholeWords(t *testing.T) {
 
 // error is not errors: a plural is often the count of the thing.
 func TestAPluralIsNotTheSameFact(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		ref     tableRef
 		missing string

@@ -18,6 +18,7 @@ func principalGrant() PolicyGrant {
 }
 
 func TestAPrincipalGrantApprovesAnyTokenCarryingThatPrincipal(t *testing.T) {
+	t.Parallel()
 	in := heatingInput(PolicyModeEnforce, thermostatMutation(68, "permanent"))
 	in.Grants = []PolicyGrant{principalGrant()}
 	in.TokenID, in.Principal = "tok_run_1", "workflow:heating"
@@ -31,6 +32,7 @@ func TestAPrincipalGrantApprovesAnyTokenCarryingThatPrincipal(t *testing.T) {
 }
 
 func TestAPrincipalGrantIgnoresEveryoneElse(t *testing.T) {
+	t.Parallel()
 	for name, edit := range map[string]func(*PolicyInput){
 		"no principal":         func(in *PolicyInput) { in.Principal = "" },
 		"another workflow":     func(in *PolicyInput) { in.Principal = "workflow:payroll" },
@@ -60,6 +62,7 @@ func TestAPrincipalGrantIgnoresEveryoneElse(t *testing.T) {
 }
 
 func TestAGrantNamesATokenOrAPrincipalNeverBoth(t *testing.T) {
+	t.Parallel()
 	expires := policyNow.Add(24 * time.Hour).Format(time.RFC3339)
 	good, err := grantFromSpec(map[string]any{"id": "grant-wf", "policy_id": "heating-winter", "principal": "workflow:heating", "label": "wf", "expires_at": expires})
 	if err != nil || good.Principal != "workflow:heating" || good.TokenID != "" {
@@ -84,6 +87,7 @@ func TestAGrantNamesATokenOrAPrincipalNeverBoth(t *testing.T) {
 }
 
 func TestAProposalRecordsTheAssertedPrincipal(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-1", Status: StatusPendingReview}}
 	service := NewService(store, Config{BaseURL: "https://pdw.example"})
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
@@ -103,6 +107,7 @@ func TestAProposalRecordsTheAssertedPrincipal(t *testing.T) {
 // End to end in Postgres: a grant naming the workflow approves a run token
 // carrying it, and the request row keeps the principal.
 func TestAPrincipalGrantApprovesInTheProposalTransaction(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	principal := "workflow:" + strings.ToLower(strings.ReplaceAll(randomSuffix(t), "_", "-"))

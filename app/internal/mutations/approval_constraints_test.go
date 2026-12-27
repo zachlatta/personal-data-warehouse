@@ -31,6 +31,7 @@ func email(to, cc, bcc []any, variants ...map[string]any) map[string]any {
 }
 
 func TestConstraintsAllowOnlyListedTargets(t *testing.T) {
+	t.Parallel()
 	const phone, other = "+15555550123", "+15555550199"
 	texts := AndroidMessagesSendMessageOperation
 	mail := GmailSendEmailOperation
@@ -153,6 +154,7 @@ func TestConstraintsAllowOnlyListedTargets(t *testing.T) {
 }
 
 func TestConstraintsAreValidatedAgainstTheRegistry(t *testing.T) {
+	t.Parallel()
 	texts := AndroidMessagesSendMessageOperation
 	many := make([]string, maxApprovalConstraintValues+1)
 	for i := range many {
@@ -202,6 +204,7 @@ func TestConstraintsAreValidatedAgainstTheRegistry(t *testing.T) {
 // The parity test: an explicit opt-in operation either declares its targets
 // or is listed as deliberately having none, and a new one cannot skip both.
 func TestEveryExplicitOptInOperationDeclaresItsTargetsOrWhyNot(t *testing.T) {
+	t.Parallel()
 	for op, tier := range delegationTiers {
 		_, declared := constrainedOperations[op]
 		why, waived := unconstrainedOptIn[op]
@@ -245,6 +248,7 @@ func TestEveryExplicitOptInOperationDeclaresItsTargetsOrWhyNot(t *testing.T) {
 }
 
 func TestNarrowApprovalGrantKeepsEveryAskedConstraint(t *testing.T) {
+	t.Parallel()
 	const a, b, c = "+15555550123", "+15555550199", "+15555550177"
 	texts, mail := AndroidMessagesSendMessageOperation, GmailSendEmailOperation
 	mailLimit := map[string][]string{"recipient": {"user@example.com"}}
@@ -314,6 +318,7 @@ func TestNarrowApprovalGrantKeepsEveryAskedConstraint(t *testing.T) {
 // Constraints only restrict: a matching target never stands in for the tier
 // rules, the confirmation or the accounts.
 func TestConstraintsNeverReplaceTheOtherRules(t *testing.T) {
+	t.Parallel()
 	texts := AndroidMessagesSendMessageOperation
 	fact := mutationFact{ID: "m", Provider: AndroidMessagesProvider, Operation: texts, Account: "zach@example.test", Payload: map[string]any{"recipient": "+15555550123"}}
 	token := ApprovalToken{ConfirmedHighRisk: true, GrantedSpec: ApprovalTokenSpec{
@@ -337,6 +342,7 @@ func TestConstraintsNeverReplaceTheOtherRules(t *testing.T) {
 }
 
 func TestStoredSpecsRoundTripAndFailClosed(t *testing.T) {
+	t.Parallel()
 	texts := AndroidMessagesSendMessageOperation
 	plain := ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{texts}, MaxMutations: 200}
 	// Exactly the bytes stored before constraints existed.
@@ -403,6 +409,7 @@ type targetLinesFixture struct {
 }
 
 func TestTargetLinesMatchTheSharedFixture(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/target_lines.json")
 	if err != nil {
 		t.Fatal(err)
@@ -430,6 +437,7 @@ func TestTargetLinesMatchTheSharedFixture(t *testing.T) {
 }
 
 func TestThermostatTemperatureRangeConstraints(t *testing.T) {
+	t.Parallel()
 	op := ResideoSetThermostatOperation
 	for _, c := range []struct {
 		name    string

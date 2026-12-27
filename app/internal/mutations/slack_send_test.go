@@ -16,6 +16,7 @@ func slackSendService(store Store) *Service {
 }
 
 func TestProposeMutationSlackSendMessageToAConversationThreadAndPerson(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-slack-send", Status: "pending_review", Mutations: []Mutation{{ID: "mut-1"}, {ID: "mut-2"}, {ID: "mut-3"}}}}
 	service := slackSendService(store)
 
@@ -50,6 +51,7 @@ func TestProposeMutationSlackSendMessageToAConversationThreadAndPerson(t *testin
 }
 
 func TestProposeMutationSlackSendMessageRejectsWhatTheExecutorWouldRefuse(t *testing.T) {
+	t.Parallel()
 	service := slackSendService(&recordingStore{})
 	long := strings.Repeat("x", slackMessageTextMaxLength+1)
 	tests := []struct {
@@ -87,6 +89,7 @@ func TestProposeMutationSlackSendMessageRejectsWhatTheExecutorWouldRefuse(t *tes
 }
 
 func TestNormalizeSlackSendMessageForStorage(t *testing.T) {
+	t.Parallel()
 	stored, err := normalizeForStorage(CreateRequestInput{
 		Reason:  "they asked",
 		Context: map[string]any{"source": "timeline"},
@@ -128,6 +131,7 @@ func TestNormalizeSlackSendMessageForStorage(t *testing.T) {
 }
 
 func TestUpdatedSlackMessagePayloadChangesOnlyTheText(t *testing.T) {
+	t.Parallel()
 	mutation := Mutation{
 		Provider: SlackProvider, Operation: SlackSendMessageOperation, Title: "Reply in Slack thread in #ops",
 		Payload: map[string]any{"conversation_id": "C1", "user_id": "", "text": "Old words", "thread_ts": "1.2", "reply_broadcast": false},
@@ -156,6 +160,7 @@ func TestUpdatedSlackMessagePayloadChangesOnlyTheText(t *testing.T) {
 }
 
 func TestApplySlackSendMessagePreviewDetailsNamesTheRecipientAndWarns(t *testing.T) {
+	t.Parallel()
 	parentAt := time.Date(2026, 9, 24, 14, 0, 0, 0, time.UTC)
 	payload := map[string]any{"conversation_id": "C1", "user_id": "", "text": "On it.", "thread_ts": "1593473566.000200", "reply_broadcast": false}
 	mutations := []storedMutation{
@@ -232,6 +237,7 @@ func TestApplySlackSendMessagePreviewDetailsNamesTheRecipientAndWarns(t *testing
 }
 
 func TestSlackSendPreviewWarningsCoverEveryRefusal(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		detail   slackSendPreviewDetail
@@ -258,6 +264,7 @@ func TestSlackSendPreviewWarningsCoverEveryRefusal(t *testing.T) {
 }
 
 func TestApplySlackSendMessagePreviewLinksHydratesFacesAndLinksOnRead(t *testing.T) {
+	t.Parallel()
 	mutations := []Mutation{{
 		ID: "mut-1", Provider: SlackProvider, Operation: SlackSendMessageOperation, Account: "example",
 		Preview: map[string]any{"slack_message": map[string]any{
@@ -304,6 +311,7 @@ func TestApplySlackSendMessagePreviewLinksHydratesFacesAndLinksOnRead(t *testing
 }
 
 func TestMutationHelpDocumentsSlackSendMessage(t *testing.T) {
+	t.Parallel()
 	var entry MutationHelpType
 	for _, candidate := range MutationHelp().Mutations {
 		if candidate.Type == SlackSendMessageOperation {
@@ -338,6 +346,7 @@ func TestMutationHelpDocumentsSlackSendMessage(t *testing.T) {
 }
 
 func TestAPIUpdateSlackMessageEditsTheTextWithTheAppActor(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(Request{
 		ID: "req-slack", Status: "pending_review", Title: "Reply to Marcus", MutationCount: 1,
 		Mutations: []Mutation{{ID: "mut-slack", RequestID: "req-slack", Provider: SlackProvider, Operation: SlackSendMessageOperation, Account: "zrl", Status: "pending_review",

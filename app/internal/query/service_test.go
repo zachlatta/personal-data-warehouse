@@ -153,6 +153,7 @@ func overviewRunner() *recordingRunner {
 }
 
 func TestSchemaOverviewListsRelationsWithKeysAndTimeColumns(t *testing.T) {
+	t.Parallel()
 	runner := overviewRunner()
 	svc := NewService(runner, Options{MaxRows: 5, MaxFieldChars: 100})
 
@@ -227,6 +228,7 @@ func TestSchemaOverviewListsRelationsWithKeysAndTimeColumns(t *testing.T) {
 // Naming the wrong time column produces a query that runs, returns rows, and
 // answers a different question than the caller asked — worse than an error.
 func TestSchemaOverviewFlagsAmbiguousTimeColumnsInsteadOfGuessing(t *testing.T) {
+	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 
 	csv := svc.SchemaOverview(context.Background()).Results[0].CSV
@@ -242,6 +244,7 @@ func TestSchemaOverviewFlagsAmbiguousTimeColumnsInsteadOfGuessing(t *testing.T) 
 
 // The overview is the required first call, so its size is part of the contract.
 func TestSchemaOverviewFilterListsOneSchemaWithoutThePreamble(t *testing.T) {
+	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 	full := svc.SchemaOverview(context.Background()).Results[0].CSV
 	one := svc.SchemaOverviewFiltered(context.Background(), "marts_inbox").Results[0]
@@ -267,6 +270,7 @@ func TestSchemaOverviewFilterListsOneSchemaWithoutThePreamble(t *testing.T) {
 }
 
 func TestSchemaOverviewStaysCompact(t *testing.T) {
+	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 
 	csv := svc.SchemaOverview(context.Background()).Results[0].CSV
@@ -283,6 +287,7 @@ func TestSchemaOverviewStaysCompact(t *testing.T) {
 }
 
 func TestFormatRowCount(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   int64
 		want string
@@ -305,6 +310,7 @@ func TestFormatRowCount(t *testing.T) {
 }
 
 func TestServiceSchemaOverviewSkipsRowCountWhenLookupFails(t *testing.T) {
+	t.Parallel()
 	rowEstimateSQL := "SELECT n.nspname AS schema, c.relname AS name, c.reltuples::bigint AS row_estimate FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(" + queryableSchemaArraySQL() + ") AND c.relkind IN ('r', 'p', 'm') AND c.reltuples >= 0"
 	runner := overviewRunner()
 	runner.errs = map[string]error{rowEstimateSQL: errors.New("pg_class lookup denied")}
@@ -327,6 +333,7 @@ func TestServiceSchemaOverviewSkipsRowCountWhenLookupFails(t *testing.T) {
 }
 
 func TestServiceExecuteRequiresQuestionPerSQLStatement(t *testing.T) {
+	t.Parallel()
 	runner := &recordingRunner{results: map[string]RawResult{
 		"SELECT 1": {Columns: []string{"1"}, Rows: []map[string]any{{"1": 1}}},
 	}}
@@ -350,6 +357,7 @@ func TestServiceExecuteRequiresQuestionPerSQLStatement(t *testing.T) {
 }
 
 func TestServiceExecuteReportsPerQueryErrors(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{
 		results: map[string]RawResult{"SELECT 1": {Columns: []string{"1"}, Rows: []map[string]any{{"1": 1}}}},
 		errs:    map[string]error{"SELECT broken": errors.New("postgres failed")},
@@ -375,6 +383,7 @@ func TestServiceExecuteReportsPerQueryErrors(t *testing.T) {
 }
 
 func TestSchemaErrorHint(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		message  string
@@ -657,6 +666,7 @@ func TestSchemaErrorHint(t *testing.T) {
 }
 
 func TestServiceExecuteAppendsDatetimeHintToError(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT count(*) FROM whatsapp.messages WHERE message_at > 1700000000"
 	svc := NewService(fakeRunner{
 		errs: map[string]error{sql: errors.New("ERROR: operator does not exist: timestamp with time zone > integer (SQLSTATE 42883)")},
@@ -672,6 +682,7 @@ func TestServiceExecuteAppendsDatetimeHintToError(t *testing.T) {
 }
 
 func TestServiceExecuteFullAppendsMissingColumnHintToError(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT count(*) FROM apple_messages.messages WHERE date_unix > 1700000000"
 	svc := NewService(fakeRunner{
 		errs: map[string]error{sql: errors.New(`ERROR: column "date_unix" does not exist (SQLSTATE 42703)`)},
@@ -684,6 +695,7 @@ func TestServiceExecuteFullAppendsMissingColumnHintToError(t *testing.T) {
 }
 
 func TestServiceExecuteFullAppendsSearchResultContractToError(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT title, body FROM timeline.search_text('invoice', 20)"
 	svc := NewService(fakeRunner{
 		errs: map[string]error{sql: errors.New(`ERROR: column "title" does not exist (SQLSTATE 42703)`)},
@@ -698,6 +710,7 @@ func TestServiceExecuteFullAppendsSearchResultContractToError(t *testing.T) {
 }
 
 func TestServiceExecuteEscapesCSVValues(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{results: map[string]RawResult{
 		"SELECT subject, labels FROM gmail_messages": {
 			Columns: []string{"subject", "labels"},
@@ -715,6 +728,7 @@ func TestServiceExecuteEscapesCSVValues(t *testing.T) {
 }
 
 func TestExecuteFullReturnsFullCSVWithoutCachingOrTruncation(t *testing.T) {
+	t.Parallel()
 	bigBody := strings.Repeat("x", 250000)
 	runner := &recordingRunner{results: map[string]RawResult{
 		"SELECT id, body FROM gmail_messages ORDER BY id": {
@@ -753,6 +767,7 @@ func TestExecuteFullReturnsFullCSVWithoutCachingOrTruncation(t *testing.T) {
 }
 
 func TestExecuteBatchFullIsTheBoundedCompleteMCPFlow(t *testing.T) {
+	t.Parallel()
 	bigBody := strings.Repeat("x", 250000)
 	runner := &recordingRunner{results: map[string]RawResult{
 		"SELECT id, body FROM gmail_messages ORDER BY id": {
@@ -783,6 +798,7 @@ func TestExecuteBatchFullIsTheBoundedCompleteMCPFlow(t *testing.T) {
 }
 
 func TestExecuteBatchFullRejectsResultsPastMCPRowCap(t *testing.T) {
+	t.Parallel()
 	runner := &recordingRunner{results: map[string]RawResult{
 		"SELECT n FROM numbers": {
 			Columns: []string{"n"},
@@ -801,6 +817,7 @@ func TestExecuteBatchFullRejectsResultsPastMCPRowCap(t *testing.T) {
 }
 
 func TestExecuteFullRejectsWriteSQL(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{}, Options{})
 	resp := svc.ExecuteFull(context.Background(), "Delete everything?", "DELETE FROM gmail_messages", "csv")
 	if resp.Error == "" {
@@ -809,6 +826,7 @@ func TestExecuteFullRejectsWriteSQL(t *testing.T) {
 }
 
 func TestExecuteFullRejectsBlankQuestion(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{}, Options{})
 	resp := svc.ExecuteFull(context.Background(), "   ", "SELECT 1", "csv")
 	if !strings.Contains(resp.Error, "question") {
@@ -817,6 +835,7 @@ func TestExecuteFullRejectsBlankQuestion(t *testing.T) {
 }
 
 func TestExecuteFullJSONFormatReturnsRowSlice(t *testing.T) {
+	t.Parallel()
 	runner := &recordingRunner{results: map[string]RawResult{
 		"SELECT id FROM gmail_messages": {
 			Columns: []string{"id"},
@@ -846,6 +865,7 @@ func TestExecuteFullJSONFormatReturnsRowSlice(t *testing.T) {
 }
 
 func TestRawTextScanHintFiresOnlyForRawPatternScansOutsideTheTimeline(t *testing.T) {
+	t.Parallel()
 	// The shape behind every statement timeout in 14 days of agent sessions:
 	// ILIKE over a LARGE raw base_* table with no timeline reference.
 	estimates := map[string]int64{
@@ -880,6 +900,7 @@ func TestRawTextScanHintFiresOnlyForRawPatternScansOutsideTheTimeline(t *testing
 }
 
 func TestGmailBodyHintPointsAtTheCleanColumn(t *testing.T) {
+	t.Parallel()
 	cases := map[string]bool{
 		"SELECT subject, left(body_text, 3000) FROM base_gmail.messages WHERE message_id = 'x'": true,
 		"SELECT body_html FROM base_gmail.messages m WHERE m.thread_id = 't'":                   true,
@@ -898,6 +919,7 @@ func TestGmailBodyHintPointsAtTheCleanColumn(t *testing.T) {
 }
 
 func TestTimelineEventsHintAsksForAnExplicitPriorityDecision(t *testing.T) {
+	t.Parallel()
 	cases := map[string]bool{
 		"SELECT occurred_at, title FROM timeline.events ORDER BY occurred_at DESC LIMIT 20": true,
 		"SELECT count(*) FROM \"timeline\".\"events\"":                                      true,
@@ -921,6 +943,7 @@ func TestTimelineEventsHintAsksForAnExplicitPriorityDecision(t *testing.T) {
 }
 
 func TestExecuteFullReturnsTimelinePriorityHintBeforeRunning(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT occurred_at FROM timeline.events ORDER BY occurred_at DESC LIMIT 5"
 	runner := fakeRunner{results: map[string]RawResult{
 		sql: {Columns: []string{"occurred_at"}, Rows: []map[string]any{}},
@@ -938,6 +961,7 @@ func TestExecuteFullReturnsTimelinePriorityHintBeforeRunning(t *testing.T) {
 // told no schema matches. ops is hidden from discovery, but the relations the
 // query role reads there are named when ops is asked for by name.
 func TestSchemaOverviewFilterOnOpsNamesTheReadableRelations(t *testing.T) {
+	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 	result := svc.SchemaOverviewFiltered(context.Background(), "ops").Results[0]
 	for _, want := range []string{"ops.upstream_mutation_operations", "ops.ai_processing_agent_runs", "pdw columns"} {
@@ -951,6 +975,7 @@ func TestSchemaOverviewFilterOnOpsNamesTheReadableRelations(t *testing.T) {
 }
 
 func TestUndefinedFunctionHintNamesThePostgresSpellingOfAClickHouseFunction(t *testing.T) {
+	t.Parallel()
 	for _, fn := range []string{"toString", "tuple", "countIf", "toStartOfDay", "arrayJoin", "groupArray", "uniq"} {
 		msg := `ERROR: function ` + strings.ToLower(fn) + `(record) does not exist (SQLSTATE 42883)`
 		hint := undefinedFunctionHint(msg)
@@ -963,6 +988,7 @@ func TestUndefinedFunctionHintNamesThePostgresSpellingOfAClickHouseFunction(t *t
 // PostgreSQL caps a regex repeat count at 255; agents write .{0,300} to grab
 // context around a match (3 of 146 eval sessions after 2026-10-14's fixes).
 func TestRegexRepetitionHintNamesThe255Cap(t *testing.T) {
+	t.Parallel()
 	hint := schemaErrorHint(`ERROR: invalid regular expression: invalid repetition count(s) (SQLSTATE 2201B)`, `SELECT substring(t from '.{0,300}x') FROM a.b t`)
 	if !strings.Contains(hint, "255") || !strings.Contains(hint, "substr") {
 		t.Fatalf("hint = %q", hint)
@@ -970,6 +996,7 @@ func TestRegexRepetitionHintNamesThe255Cap(t *testing.T) {
 }
 
 func TestMissingRelationRecoveryUsesCatalogAndBothSurfaces(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ relation, want, absent string }{
 		{"base_slack.channels", "base_slack.conversations", ""},
 		{"base_slack.messags", "base_slack.messages", ""},
@@ -1005,6 +1032,7 @@ func TestMissingRelationRecoveryUsesCatalogAndBothSurfaces(t *testing.T) {
 }
 
 func TestSchemaFilterRecoveryNamesCLICommand(t *testing.T) {
+	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 	for _, filter := range []string{"nope", "ops"} {
 		got := svc.SchemaOverviewFiltered(context.Background(), filter).Results[0].Error
@@ -1015,6 +1043,7 @@ func TestSchemaFilterRecoveryNamesCLICommand(t *testing.T) {
 }
 
 func TestCatalogRelationSuggestionsAreBoundedDeterministicAndExcludeDeniedObjects(t *testing.T) {
+	t.Parallel()
 	message := `ERROR: relation "base_slack.message" does not exist (SQLSTATE 42P01)`
 	first := undefinedTableHint(message)
 	_, suggestions, ok := strings.Cut(first, "suggestion: ")
@@ -1047,6 +1076,7 @@ func TestCatalogRelationSuggestionsAreBoundedDeterministicAndExcludeDeniedObject
 }
 
 func TestAuditSQLHints(t *testing.T) {
+	t.Parallel()
 	if h := undefinedFunctionHint(`ERROR: function round(double precision, integer) does not exist (SQLSTATE 42883)`); !strings.Contains(h, `round(x::numeric, 2)`) {
 		t.Fatal(h)
 	}
@@ -1066,6 +1096,7 @@ func missingRelationHint(rel string) string {
 }
 
 func TestMissingCalendarSchemaNamesTheGoogleCalendarRelations(t *testing.T) {
+	t.Parallel()
 	hint := missingRelationHint("base_calendar.events")
 	for _, want := range []string{"base_google_calendar.events", "marts_calendar.events_with_voice_memos"} {
 		if !strings.Contains(hint, want) {
@@ -1078,24 +1109,28 @@ func TestMissingCalendarSchemaNamesTheGoogleCalendarRelations(t *testing.T) {
 }
 
 func TestMissingSlackMartRelationNamesTheBaseRelation(t *testing.T) {
+	t.Parallel()
 	if hint := missingRelationHint("marts_slack.messages"); !strings.Contains(hint, "base_slack.messages") {
 		t.Fatalf("hint = %q, want it to name base_slack.messages", hint)
 	}
 }
 
 func TestMissingMutationQueueRelationNamesTheOperationsTable(t *testing.T) {
+	t.Parallel()
 	if hint := missingRelationHint("ops.upstream_mutations"); !strings.Contains(hint, "ops.upstream_mutation_operations") {
 		t.Fatalf("hint = %q, want it to name ops.upstream_mutation_operations", hint)
 	}
 }
 
 func TestMissingFeedRelationNamesTheFeedMart(t *testing.T) {
+	t.Parallel()
 	if hint := missingRelationHint("marts_feed.cards"); !strings.Contains(hint, "marts_feed.item_engagement") {
 		t.Fatalf("hint = %q, want it to name marts_feed.item_engagement", hint)
 	}
 }
 
 func TestTheSameRelationNameInAnotherSchemaRanksFirst(t *testing.T) {
+	t.Parallel()
 	hint := missingRelationHint("base_apple_voice_memos.transcript_segments")
 	_, suggestions, ok := strings.Cut(hint, "suggestion: ")
 	if !ok || !strings.HasPrefix(suggestions, "marts_voice_memos.transcript_segments") {
@@ -1105,6 +1140,7 @@ func TestTheSameRelationNameInAnotherSchemaRanksFirst(t *testing.T) {
 
 // A denied ops table is answered with its own read view where one exists.
 func TestOpsPermissionHintNamesTheDeniedTablesReadView(t *testing.T) {
+	t.Parallel()
 	for table, want := range map[string]string{
 		"search_request_timings": "marts_ops.search_request_latency",
 		"uploader_heartbeats":    "marts_ops.pipeline_health",
@@ -1128,6 +1164,7 @@ func TestOpsPermissionHintNamesTheDeniedTablesReadView(t *testing.T) {
 
 // The specific read views are a small map; the catalog keeps it honest.
 func TestOpsReadViewsNameCatalogRelations(t *testing.T) {
+	t.Parallel()
 	relations := map[string]warehouse.CatalogObject{}
 	for _, obj := range warehouse.Objects {
 		if obj.IsRelation() {
@@ -1162,6 +1199,7 @@ func TestOpsReadViewsNameCatalogRelations(t *testing.T) {
 // ordinary one: it gets the general advice, not the old "it aggregates every
 // event" special case that sent agents back to GROUP BY the events themselves.
 func TestStatementTimeoutOnTheSessionsViewGetsTheGeneralHint(t *testing.T) {
+	t.Parallel()
 	message := "ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"
 	hint := schemaErrorHint(message, "SELECT session_id, title FROM marts_ai_conversations.sessions WHERE started_at > now() - interval '7 days'")
 	if strings.Contains(hint, "aggregates every agent event") || !strings.Contains(hint, "statement budget") {
@@ -1170,6 +1208,7 @@ func TestStatementTimeoutOnTheSessionsViewGetsTheGeneralHint(t *testing.T) {
 }
 
 func TestSchemaOverviewRedirectsConnectionToolName(t *testing.T) {
+	t.Parallel()
 	svc := NewService(overviewRunner(), Options{})
 	resp := svc.SchemaOverviewFiltered(context.Background(), "acme_bot__reply_to_message")
 	if len(resp.Results) != 1 || resp.Results[0].Error == "" {

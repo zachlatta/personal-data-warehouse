@@ -102,6 +102,7 @@ func fakeHome(t *testing.T) string {
 }
 
 func TestTimeConversions(t *testing.T) {
+	t.Parallel()
 	if got, ok := ChromiumTime(chromiumMicros(fixtureTime)); !ok || !got.Equal(fixtureTime) {
 		t.Fatalf("chromium = %v %v", got, ok)
 	}
@@ -117,6 +118,7 @@ func TestTimeConversions(t *testing.T) {
 }
 
 func TestChromiumTransition(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw      int64
 		name     string
@@ -138,6 +140,7 @@ func TestChromiumTransition(t *testing.T) {
 }
 
 func TestSearchTermFromURL(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{
 		"https://www.google.com/search?q=hello+world": "hello world",
 		"https://www.google.co.uk/search?q=tea":       "tea",
@@ -157,6 +160,7 @@ func TestSearchTermFromURL(t *testing.T) {
 }
 
 func TestDiscoverProfilesNamesProfilesAndSkipsMachinery(t *testing.T) {
+	t.Parallel()
 	home := fakeHome(t)
 	profiles, _, err := DiscoverProfiles(home, DefaultBrowsers)
 	if err != nil {
@@ -177,6 +181,7 @@ func TestDiscoverProfilesNamesProfilesAndSkipsMachinery(t *testing.T) {
 }
 
 func TestSnapshotReadsVisitsStillInTheWAL(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	live := filepath.Join(dir, "History")
 	writeChromium(t, live, "PRAGMA journal_mode=WAL")
@@ -217,10 +222,15 @@ func TestSnapshotReadsVisitsStillInTheWAL(t *testing.T) {
 	}
 }
 
+func TestMain(m *testing.M) {
+	common.OverrideBeforeUploadCheck = func() string { return "" }
+	code := m.Run()
+	common.OverrideBeforeUploadCheck = nil
+	os.Exit(code)
+}
+
 func runCLI(t *testing.T, args []string, env map[string]string, cfg ingestclient.Config) (int, string, string) {
 	t.Helper()
-	common.OverrideBeforeUploadCheck = func() string { return "" }
-	t.Cleanup(func() { common.OverrideBeforeUploadCheck = nil })
 	var out, errOut bytes.Buffer
 	code := Run(args, strings.NewReader(""), &out, &errOut, func(k string) string { return env[k] }, cfg)
 	return code, out.String(), errOut.String()
@@ -259,6 +269,7 @@ func byKey(records []map[string]any) map[string]map[string]any {
 }
 
 func TestRunUploadsEveryBrowserThenOnlyNewVisits(t *testing.T) {
+	t.Parallel()
 	env, args, home := cliSetup(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
@@ -347,6 +358,7 @@ func TestRunUploadsEveryBrowserThenOnlyNewVisits(t *testing.T) {
 }
 
 func TestRunRespectsLimitAndBrowserFilter(t *testing.T) {
+	t.Parallel()
 	env, args, _ := cliSetup(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
@@ -364,6 +376,7 @@ func TestRunRespectsLimitAndBrowserFilter(t *testing.T) {
 }
 
 func TestUnreadableSafariFailsAfterTheOtherBrowsersUpload(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 file")
 	}
@@ -387,6 +400,7 @@ func TestUnreadableSafariFailsAfterTheOtherBrowsersUpload(t *testing.T) {
 // History.db. That must not stop the other browsers, and the error must say
 // what to grant.
 func TestUnreadableChromeFolderFailsAfterTheOtherBrowsersUpload(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 folder")
 	}
@@ -486,6 +500,7 @@ func wantSent(t *testing.T, step string, got, want []string) {
 // new one uploads whether its ids stop below the mark, at it or past it, and
 // the run after that sends nothing.
 func TestRecreatedHistoryIsReadFromTheStart(t *testing.T) {
+	t.Parallel()
 	later := fixtureTime.Add(24 * time.Hour)
 	for _, browser := range []string{"brave", "safari"} {
 		for name, ids := range map[string][]int64{
@@ -537,6 +552,7 @@ func TestRecreatedHistoryIsReadFromTheStart(t *testing.T) {
 
 // A re-read that --limit cuts short goes on from where it stopped.
 func TestAnInterruptedReReadContinues(t *testing.T) {
+	t.Parallel()
 	env, args, home := cliSetup(t)
 	run := uploadRun(t, env, args, "brave")
 	writeHistory(t, home, "brave", fixtureTime, 1, 2, 3)
@@ -554,6 +570,7 @@ func TestAnInterruptedReReadContinues(t *testing.T) {
 // which history its mark is from: that profile is sent once more in full, so
 // no visit is lost, and later runs send only what is new.
 func TestAStateFileWithoutTheMarksVisitLosesNothing(t *testing.T) {
+	t.Parallel()
 	later := fixtureTime.Add(24 * time.Hour)
 	for name, start := range map[string]time.Time{"same history": fixtureTime, "cleared since": later} {
 		t.Run(name, func(t *testing.T) {
@@ -579,6 +596,7 @@ func TestAStateFileWithoutTheMarksVisitLosesNothing(t *testing.T) {
 // one. When the mark's own visit goes, what is left is sent once more -- the
 // warehouse already holds it -- and the next run sends nothing.
 func TestAnExpiredMarkVisitCostsAtMostOneReSend(t *testing.T) {
+	t.Parallel()
 	all := visitsFrom(fixtureTime, 1, 2, 3, 4)
 	for name, c := range map[string]struct {
 		change string
@@ -604,6 +622,7 @@ func TestAnExpiredMarkVisitCostsAtMostOneReSend(t *testing.T) {
 }
 
 func TestRunHelpAndAccount(t *testing.T) {
+	t.Parallel()
 	code, out, _ := runCLI(t, []string{"--help"}, nil, ingestclient.Config{})
 	if code != 0 || !strings.Contains(out, "pdw ingest browser-history") {
 		t.Fatalf("help: %d %q", code, out)
@@ -616,6 +635,7 @@ func TestRunHelpAndAccount(t *testing.T) {
 }
 
 func TestDryRunSendsNothingAndKeepsNoState(t *testing.T) {
+	t.Parallel()
 	env, args, _ := cliSetup(t)
 	code, out, errOut := runCLI(t, append(args, "--dry-run"), env, ingestclient.Config{})
 	if code != 0 || !strings.Contains(out, "visits=11") || !strings.Contains(out, "dry-run-1") {
@@ -642,6 +662,7 @@ func observations(app *testfixtures.FakeApp) []map[string]any {
 // visit of the others, so the detector cannot read ok over it. A browser that
 // is not installed is not a refusal, and access granted again clears it.
 func TestTheObservationSaysWhatCouldNotBeRead(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 file")
 	}
@@ -744,6 +765,7 @@ func TestTheObservationSaysWhatCouldNotBeRead(t *testing.T) {
 // look that skipped the refused one would clear its refusal, and one that
 // skipped a readable one would report too old a newest visit.
 func TestARunThatStopsEarlyStillLooksAtEveryProfile(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 file")
 	}
@@ -812,6 +834,7 @@ func (*refusingUploader) UploadBrowserHistoryBatch([]byte, string) (ingestclient
 // A batch the app refused fails the run, but the history itself was read: the
 // newest visit is observed, and it has not landed.
 func TestAFailedUploadIsNotReportedAsAFailedRead(t *testing.T) {
+	t.Parallel()
 	var observed []ingestclient.SourceObservation
 	_, err := (&Runner{
 		Account: "owner@example.com", Device: "testmac", Home: fakeHome(t), Client: &refusingUploader{},

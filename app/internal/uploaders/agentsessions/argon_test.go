@@ -16,6 +16,7 @@ import (
 // metadata (workspace_uris, title, parent_conversation_id for subagents) lives
 // outside the JSONL lines in conversation_summaries.db and annotations/<id>.pbtxt.
 func TestDiscoverArgonFindsFullTranscriptsAndReadsSessionMeta(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	brain := filepath.Join(root, "brain")
 	mainLogs := filepath.Join(brain, "sess-main", ".system_generated", "logs")
@@ -93,6 +94,7 @@ func TestDiscoverArgonFindsFullTranscriptsAndReadsSessionMeta(t *testing.T) {
 }
 
 func TestDirsFromEnvArgonDefaultsAndOverrides(t *testing.T) {
+	t.Parallel()
 	env := func(values map[string]string) func(string) string {
 		return func(name string) string { return values[name] }
 	}

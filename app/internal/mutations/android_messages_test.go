@@ -27,6 +27,7 @@ func androidMessagesService(t *testing.T) (*Service, *recordingStore) {
 }
 
 func TestNormalizeAppleMessagesRecipient(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"+1 (310) 555-0123":    "+13105550123",
 		"310-555-0123":         "+13105550123",
@@ -49,6 +50,7 @@ func TestNormalizeAppleMessagesRecipient(t *testing.T) {
 }
 
 func TestProposeAndroidMessagesSendStoresTheExactRecipientAndText(t *testing.T) {
+	t.Parallel()
 	service, store := androidMessagesService(t)
 	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title:  "Tell them I'm late",
@@ -98,6 +100,7 @@ func TestProposeAndroidMessagesSendStoresTheExactRecipientAndText(t *testing.T) 
 }
 
 func TestProposeAndroidMessagesSendRefusesWhatTheExecutorCannotDo(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		payload map[string]any
@@ -132,6 +135,7 @@ func TestProposeAndroidMessagesSendRefusesWhatTheExecutorCannotDo(t *testing.T) 
 }
 
 func TestProposeAppleMessagesSendIsRetired(t *testing.T) {
+	t.Parallel()
 	service, store := androidMessagesService(t)
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "t", Reason: "r", Mutations: []map[string]any{{
@@ -147,6 +151,7 @@ func TestProposeAppleMessagesSendIsRetired(t *testing.T) {
 }
 
 func TestTextMessageRecipientInfoNamesThePersonAndWarnsOnAStranger(t *testing.T) {
+	t.Parallel()
 	known := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Account: "you@example.com",
 		Payload: map[string]any{"recipient": "+13105550123", "text": "edited words"},
 		Preview: map[string]any{"text_message": map[string]any{"recipient": "+13105550123", "text": "original words"}}}
@@ -173,6 +178,7 @@ func TestTextMessageRecipientInfoNamesThePersonAndWarnsOnAStranger(t *testing.T)
 }
 
 func TestUpdatedTextMessagePayloadChangesOnlyTheWords(t *testing.T) {
+	t.Parallel()
 	mutation := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Title: "Text +13105550123",
 		Payload: map[string]any{"recipient": "+13105550123", "text": "Draft words."},
 		Preview: map[string]any{"text_message": map[string]any{"recipient": "+13105550123", "text": "Draft words."}}}
@@ -198,6 +204,7 @@ func TestUpdatedTextMessagePayloadChangesOnlyTheWords(t *testing.T) {
 }
 
 func TestMutationHelpDocumentsAndroidMessagesSend(t *testing.T) {
+	t.Parallel()
 	help, err := MutationHelpFor(ProposeMutationHelpInput{Type: AndroidMessagesSendMessageOperation})
 	if err != nil {
 		t.Fatalf("MutationHelpFor: %v", err)
@@ -245,6 +252,7 @@ func proposeOneText(t *testing.T, entry map[string]any) (storedMutation, error) 
 }
 
 func TestProposeAndroidMessagesGroupTextStoresEveryMemberAndOneText(t *testing.T) {
+	t.Parallel()
 	mutation, err := proposeOneText(t, map[string]any{
 		"recipients": []any{"(310) 555-0123", "+1 310 555 0199"},
 		"text":       "Meet each other!  \n",
@@ -284,6 +292,7 @@ func TestProposeAndroidMessagesGroupTextStoresEveryMemberAndOneText(t *testing.T
 }
 
 func TestProposeAndroidMessagesGroupTextRefusesAnAmbiguousGroup(t *testing.T) {
+	t.Parallel()
 	many := []any{}
 	for index := 0; index <= androidMessagesGroupLimit; index++ {
 		many = append(many, fmt.Sprintf("+1310555%04d", index))
@@ -313,6 +322,7 @@ func TestProposeAndroidMessagesGroupTextRefusesAnAmbiguousGroup(t *testing.T) {
 }
 
 func TestTextMessageGroupInfoNamesEveryMemberAndWarnsOnANewGroup(t *testing.T) {
+	t.Parallel()
 	group := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Account: "you@example.com",
 		Payload: map[string]any{"recipients": []any{"+13105550123", "+13105550199"}, "text": "edited words"},
 		Preview: map[string]any{"text_message": map[string]any{"recipients": []any{"+13105550123", "+13105550199"}, "group": true, "text": "original words"}}}
@@ -362,6 +372,7 @@ func TestTextMessageGroupInfoNamesEveryMemberAndWarnsOnANewGroup(t *testing.T) {
 }
 
 func TestUpdatedTextMessagePayloadKeepsAGroupsMembers(t *testing.T) {
+	t.Parallel()
 	members := []any{"+13105550123", "+13105550199"}
 	mutation := Mutation{Provider: AndroidMessagesProvider, Operation: AndroidMessagesSendMessageOperation, Title: "Group text +13105550123, +13105550199",
 		Payload: map[string]any{"recipients": members, "text": "Draft."},
@@ -380,6 +391,7 @@ func TestUpdatedTextMessagePayloadKeepsAGroupsMembers(t *testing.T) {
 }
 
 func TestProposeAndroidMessagesWithVideoAndPhotoAttachments(t *testing.T) {
+	t.Parallel()
 	videoBytes := []byte("fake-mp4-video-payload")
 	videoB64 := base64.StdEncoding.EncodeToString(videoBytes)
 	videoSum := sha256.Sum256(videoBytes)
@@ -475,6 +487,7 @@ func TestProposeAndroidMessagesWithVideoAndPhotoAttachments(t *testing.T) {
 }
 
 func TestProposeAndroidMessagesRefusesInvalidAttachments(t *testing.T) {
+	t.Parallel()
 	validAtt := map[string]any{
 		"filename":     "a.jpg",
 		"content_type": "image/jpeg",
@@ -508,6 +521,7 @@ func TestProposeAndroidMessagesRefusesInvalidAttachments(t *testing.T) {
 }
 
 func TestUpdatedTextMessageAllowsClearingCaptionWhenAttachmentPresent(t *testing.T) {
+	t.Parallel()
 	att := map[string]any{
 		"filename":     "clip.mp4",
 		"content_type": "video/mp4",
@@ -539,6 +553,7 @@ func TestUpdatedTextMessageAllowsClearingCaptionWhenAttachmentPresent(t *testing
 }
 
 func TestTextMessageAttachmentFromPayloadAndHTTPHeaders(t *testing.T) {
+	t.Parallel()
 	raw := []byte("hello-video")
 	sum := sha256.Sum256(raw)
 	payload := map[string]any{
@@ -576,6 +591,7 @@ func TestTextMessageAttachmentFromPayloadAndHTTPHeaders(t *testing.T) {
 // What a reviewer opens from a pending text is a file: only passive types show
 // in the browser, and every reply is sandboxed.
 func TestTextMessageAttachmentsAreServedAsFiles(t *testing.T) {
+	t.Parallel()
 	document := []byte(`<html xmlns="http://www.w3.org/1999/xhtml"><head><title>sample</title></head><body><script>document.title = "ran"</script></body></html>`)
 	sum := sha256.Sum256(document)
 	for _, c := range []struct{ contentType, filename, served, name, disposition string }{

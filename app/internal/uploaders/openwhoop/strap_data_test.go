@@ -59,6 +59,7 @@ func recordTimes(envelopes []map[string]any, column string) []int64 {
 }
 
 func TestRawFramesAndStrapEventsFirstRunSendsEverythingThenOnlyTheOverlap(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchemaV4)
 	start := now.Add(-2 * time.Hour)
 	addFrames(t, db, start, 120, time.Minute)
@@ -110,6 +111,7 @@ func TestRawFramesAndStrapEventsFirstRunSendsEverythingThenOnlyTheOverlap(t *tes
 }
 
 func TestFramesSharingAMillisecondAreAllSentAcrossPages(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchemaV4)
 	// A history pull can land many frames in one batched write.
 	at := now.Add(-time.Minute)
@@ -134,6 +136,7 @@ func TestFramesSharingAMillisecondAreAllSentAcrossPages(t *testing.T) {
 }
 
 func TestRawFrameRecordSendsThePayloadHexAsIsAndUnknownColumnsInRawJSON(t *testing.T) {
+	t.Parallel()
 	schema := strings.Replace(roomSchemaV4, "payloadHex TEXT NOT NULL);", "payloadHex TEXT NOT NULL, rssi INTEGER);", 1)
 	path, db := openWhoopDB(t, schema)
 	at := now.Add(-time.Minute).UnixMilli()
@@ -166,6 +169,7 @@ func TestRawFrameRecordSendsThePayloadHexAsIsAndUnknownColumnsInRawJSON(t *testi
 }
 
 func TestAnInterruptedFrameUploadResumesFromTheLastBatchSent(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchemaV4)
 	start := now.Add(-5 * time.Hour)
 	addFrames(t, db, start, 250, time.Minute)
@@ -192,6 +196,7 @@ func TestAnInterruptedFrameUploadResumesFromTheLastBatchSent(t *testing.T) {
 }
 
 func TestADryRunReadsFramesButKeepsNoCursor(t *testing.T) {
+	t.Parallel()
 	path, db := openWhoopDB(t, roomSchemaV4)
 	addFrames(t, db, now.Add(-time.Hour), 3, time.Second)
 	statePath := filepath.Join(t.TempDir(), "s.json")

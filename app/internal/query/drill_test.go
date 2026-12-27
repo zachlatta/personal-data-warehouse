@@ -7,6 +7,7 @@ import (
 )
 
 func TestDrillSQLNamesTheRealRelationAndKeyOfAHit(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		sourceTable string
@@ -54,6 +55,7 @@ func TestDrillSQLNamesTheRealRelationAndKeyOfAHit(t *testing.T) {
 }
 
 func TestDrillSQLIsEmptyWhenTheHitCannotBeResolved(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		table string
 		pk    any
@@ -72,6 +74,7 @@ func TestDrillSQLIsEmptyWhenTheHitCannotBeResolved(t *testing.T) {
 }
 
 func TestEveryTimelineSourceTableResolvesToACatalogRelation(t *testing.T) {
+	t.Parallel()
 	// The source_table values timeline adapters write (measured from
 	// production 2026-10-13). Each must resolve, or its hits print no drill
 	// and the agent goes back to guessing a relation name from the id.
@@ -91,6 +94,7 @@ func TestEveryTimelineSourceTableResolvesToACatalogRelation(t *testing.T) {
 }
 
 func TestSearchHitsCarryADrillStatement(t *testing.T) {
+	t.Parallel()
 	hit := RawResult{
 		Columns: []string{"source", "ref", "text", "source_table", "source_pk", "priority"},
 		Rows: []map[string]any{{

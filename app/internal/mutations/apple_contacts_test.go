@@ -20,6 +20,7 @@ func appleContactsService(t *testing.T) (*Service, *recordingStore) {
 }
 
 func TestProposeAppleContactsCreateStoresNormalizedContact(t *testing.T) {
+	t.Parallel()
 	service, store := appleContactsService(t)
 
 	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -69,6 +70,7 @@ func TestProposeAppleContactsCreateStoresNormalizedContact(t *testing.T) {
 }
 
 func TestAppleContactsCreateRejectsWhatTheExecutorCouldNotRecoverFrom(t *testing.T) {
+	t.Parallel()
 	service, _ := appleContactsService(t)
 	cases := map[string]map[string]any{
 		"no name or org":     {"note": "hi"},
@@ -90,6 +92,7 @@ func TestAppleContactsCreateRejectsWhatTheExecutorCouldNotRecoverFrom(t *testing
 }
 
 func TestAppleContactsUpdateNeedsACardIDAndAChange(t *testing.T) {
+	t.Parallel()
 	service, _ := appleContactsService(t)
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "t", Reason: "r",
@@ -108,6 +111,7 @@ func TestAppleContactsUpdateNeedsACardIDAndAChange(t *testing.T) {
 }
 
 func TestAppleContactsUpdatePreviewNamesRemovalsAsDestructive(t *testing.T) {
+	t.Parallel()
 	stored, err := normalizeForStorage(CreateRequestInput{
 		Title: "t", Reason: "r",
 		Mutations: []MutationInput{{
@@ -131,6 +135,7 @@ func TestAppleContactsUpdatePreviewNamesRemovalsAsDestructive(t *testing.T) {
 }
 
 func TestAppleContactsMergeValidation(t *testing.T) {
+	t.Parallel()
 	service, _ := appleContactsService(t)
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "t", Reason: "r",
@@ -167,6 +172,7 @@ func TestAppleContactsMergeValidation(t *testing.T) {
 }
 
 func TestAppleContactsRequiresAConfiguredAccount(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-1"}}
 	service := NewService(store, Config{BaseURL: "https://example.test", AppleContactsAccounts: []string{"someone-else@example.com"}})
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -187,6 +193,7 @@ func syntheticCardRow(id, given, family string, emails, phones string) appleCont
 }
 
 func TestAWarehouseCardRowBecomesTheMergeRulesCard(t *testing.T) {
+	t.Parallel()
 	row := syntheticCardRow(testMergeCard, "Test", "Person", `[{"label":"work","value":"test.person@example.com"}]`, `[{"label":"mobile","value":"+1 802 555 0100","canonicalForm":"+18025550100"}]`)
 	row.MiddleName, row.Department, row.Organization = "Q", "Testing", "Example Org"
 	row.Nicknames = `[{"value":"Tester"}]`
@@ -215,6 +222,7 @@ func syntheticCards() map[string]appleContactsCard {
 }
 
 func TestTheMergeCheckRefusesANameMatchAndAMissingCard(t *testing.T) {
+	t.Parallel()
 	payload := map[string]any{"keep_card_id": testKeepCard, "merge_card_ids": []any{testMergeCard}}
 	check, err := appleContactsMergeCheck(payload, syntheticCards(), nil)
 	if err != nil || !check.OK() || strings.Join(check.Cards[0].Shared.Emails, ",") != "Test.Person@example.com" {
@@ -235,6 +243,7 @@ func TestTheMergeCheckRefusesANameMatchAndAMissingCard(t *testing.T) {
 }
 
 func TestApplyAppleContactsCardRowsOrdersKeptCardFirstAndMarksMissing(t *testing.T) {
+	t.Parallel()
 	mutations := []Mutation{{
 		Provider:  AppleContactsProvider,
 		Operation: AppleContactsMergeContactsOperation,
@@ -258,6 +267,7 @@ func TestApplyAppleContactsCardRowsOrdersKeptCardFirstAndMarksMissing(t *testing
 }
 
 func TestTheReviewReappliesTheRuleAgainstTheRecordedEvidence(t *testing.T) {
+	t.Parallel()
 	merge := func(evidence any) []Mutation {
 		return []Mutation{{
 			Provider: AppleContactsProvider, Operation: AppleContactsMergeContactsOperation,
@@ -297,6 +307,7 @@ func TestTheReviewReappliesTheRuleAgainstTheRecordedEvidence(t *testing.T) {
 }
 
 func TestAWarehouseCardCarriesNamePartsAndPronunciationsIntoTheMergeCheck(t *testing.T) {
+	t.Parallel()
 	keep := syntheticCardRow(testKeepCard, "Test", "Person", `[{"value":"test.person@example.com"}]`, "[]")
 	keep.NameSuffix = "Jr."
 	other := syntheticCardRow(testMergeCard, "Test", "Person", `[{"value":"test.person@example.com"}]`, "[]")

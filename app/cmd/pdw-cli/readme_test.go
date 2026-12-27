@@ -20,6 +20,7 @@ func runUnconfigured(t *testing.T, args ...string) (stdout, stderr string, code 
 }
 
 func TestBarePdwPrintsTheGuideWithoutAServerOrToken(t *testing.T) {
+	t.Parallel()
 	stdout, stderr, code := runUnconfigured(t)
 	if code != 0 {
 		t.Fatalf("bare pdw exit = %d (stderr=%s)", code, stderr)
@@ -39,6 +40,7 @@ func TestBarePdwPrintsTheGuideWithoutAServerOrToken(t *testing.T) {
 }
 
 func TestReadmeTopicsRenderAndUnknownTopicListsThem(t *testing.T) {
+	t.Parallel()
 	for _, topic := range guide.Topics(guide.SurfaceCLI) {
 		stdout, stderr, code := runUnconfigured(t, "readme", topic.Name)
 		if code != 0 || strings.TrimSpace(stdout) == "" {
@@ -58,6 +60,7 @@ func TestReadmeTopicsRenderAndUnknownTopicListsThem(t *testing.T) {
 }
 
 func TestReadmeHelpListsEveryTopic(t *testing.T) {
+	t.Parallel()
 	stdout, _, code := runUnconfigured(t, "readme", "--help")
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -73,6 +76,7 @@ func TestReadmeHelpListsEveryTopic(t *testing.T) {
 }
 
 func TestSchemaIsNoLongerTheDefaultCommand(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("bare pdw must not call the server")
 	})
@@ -83,6 +87,7 @@ func TestSchemaIsNoLongerTheDefaultCommand(t *testing.T) {
 }
 
 func TestCallAndDescribeRedirectReadmeToTheCommand(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) {
 		t.Fatal("call readme must not reach the server")
 	})
@@ -99,6 +104,7 @@ func TestCallAndDescribeRedirectReadmeToTheCommand(t *testing.T) {
 }
 
 func TestUsageAndGuideAgreeOnTheTopicList(t *testing.T) {
+	t.Parallel()
 	for _, topic := range guide.Topics(guide.SurfaceCLI) {
 		if !strings.Contains(usage, topic.Name) {
 			t.Fatalf("global usage omits readme topic %q", topic.Name)

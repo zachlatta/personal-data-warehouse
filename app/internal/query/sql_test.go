@@ -6,6 +6,7 @@ import (
 )
 
 func TestValidateReadOnlySQLAllowsReadOnlyStatements(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"SELECT * FROM gmail_messages LIMIT 1",
 		"WITH recent AS (SELECT 1) SELECT * FROM recent",
@@ -22,6 +23,7 @@ func TestValidateReadOnlySQLAllowsReadOnlyStatements(t *testing.T) {
 }
 
 func TestValidateReadOnlySQLRejectsMutationsAndMultipleStatements(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"INSERT INTO gmail_messages SELECT * FROM other",
 		"DELETE FROM gmail_messages WHERE 1",
@@ -46,6 +48,7 @@ func TestValidateReadOnlySQLRejectsMutationsAndMultipleStatements(t *testing.T) 
 // and a comment that said "update the cursor" was refused as an UPDATE.
 // Found 2026-10-01 running the agent-usage aggregate through pdw sql.
 func TestValidateReadOnlySQLUnderstandsCommentsAndDollarQuotes(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"SELECT 1 AS a -- Zach's note\n, ';' AS b",
 		"SELECT 1 -- update the cursor, then drop the temp rows\n",
@@ -83,6 +86,7 @@ func TestValidateReadOnlySQLUnderstandsCommentsAndDollarQuotes(t *testing.T) {
 // statements are not allowed", which reads as a permissions problem; the
 // answer is that this is PostgreSQL and where the catalog is.
 func TestValidateReadOnlySQLAnswersAClickHouseCatalogReadWithThePostgresWay(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"SELECT name FROM system.tables WHERE name ILIKE '%mutation%'",
 		"select database, name from System.Columns limit 5",
@@ -111,6 +115,7 @@ func TestValidateReadOnlySQLAnswersAClickHouseCatalogReadWithThePostgresWay(t *t
 // only Postgres statement spelled with SYSTEM is ALTER SYSTEM, which ALTER
 // already refuses.
 func TestValidateReadOnlySQLAllowsTablesampleSystem(t *testing.T) {
+	t.Parallel()
 	if err := ValidateReadOnlySQL("SELECT count(*) FROM timeline.events TABLESAMPLE SYSTEM (0.01)"); err != nil {
 		t.Fatalf("TABLESAMPLE SYSTEM is read-only: %v", err)
 	}
@@ -124,6 +129,7 @@ func TestValidateReadOnlySQLAllowsTablesampleSystem(t *testing.T) {
 // revoke or a worker claim needs. The query login has no EXECUTE on the lock
 // functions (postgres.py); the guard refuses them before they reach it.
 func TestValidateReadOnlySQLRejectsAdvisoryLockFunctions(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"SELECT pg_advisory_lock(1)",
 		"select PG_ADVISORY_LOCK(1, 2)",
@@ -153,6 +159,7 @@ func TestValidateReadOnlySQLRejectsAdvisoryLockFunctions(t *testing.T) {
 }
 
 func TestValidateReadOnlySQLAllowsAdvisoryLockWordsOutsideCode(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"SELECT 'pg_advisory_lock(1)' AS text",
 		"SELECT $$pg_try_advisory_xact_lock$$ AS text",

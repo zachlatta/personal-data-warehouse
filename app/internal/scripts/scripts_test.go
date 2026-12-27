@@ -18,6 +18,7 @@ func testService() *Service {
 }
 
 func TestClientNamesDivideSharedCredentialCapacity(t *testing.T) {
+	t.Parallel()
 	started, release := make(chan struct{}, 2), make(chan struct{})
 	s := newTestService(func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
 		started <- struct{}{}
@@ -62,19 +63,29 @@ func TestClientNamesDivideSharedCredentialCapacity(t *testing.T) {
 }
 
 func TestRealClockAndCatchableStackLimit(t *testing.T) {
-	r := testService().Run(context.Background(), Input{Code: `return Date.now();`})
-	var now int64
-	if r.Error != nil || json.Unmarshal(r.Value, &now) != nil || time.Since(time.UnixMilli(now)).Abs() > 5*time.Second {
-		t.Fatalf("clock: %+v", r)
-	}
-	r = testService().Run(context.Background(), Input{Code: `try { function f(){return f()}; f(); } catch(e) {return e.name+':'+e.message;}`})
-	if r.Error != nil || string(r.Value) != `"InternalError:stack overflow"` {
-		t.Fatalf("stack: %+v", r)
-	}
-	r = testService().Run(context.Background(), Input{Code: `function f(){return f()}; f();`})
-	if r.Error == nil || r.Error.Code != "stack_limit" {
-		t.Fatalf("uncaught stack: %+v", r)
-	}
+	t.Parallel()
+	t.Run("clock", func(t *testing.T) {
+		t.Parallel()
+		r := testService().Run(context.Background(), Input{Code: `return Date.now();`})
+		var now int64
+		if r.Error != nil || json.Unmarshal(r.Value, &now) != nil || time.Since(time.UnixMilli(now)).Abs() > 5*time.Second {
+			t.Fatalf("clock: %+v", r)
+		}
+	})
+	t.Run("catchable stack overflow", func(t *testing.T) {
+		t.Parallel()
+		r := testService().Run(context.Background(), Input{Code: `try { function f(){return f()}; f(); } catch(e) {return e.name+':'+e.message;}`})
+		if r.Error != nil || string(r.Value) != `"InternalError:stack overflow"` {
+			t.Fatalf("stack: %+v", r)
+		}
+	})
+	t.Run("uncaught stack overflow", func(t *testing.T) {
+		t.Parallel()
+		r := testService().Run(context.Background(), Input{Code: `function f(){return f()}; f();`})
+		if r.Error == nil || r.Error.Code != "stack_limit" {
+			t.Fatalf("uncaught stack: %+v", r)
+		}
+	})
 }
 
 // Race instrumentation needs its shadow heap; use a plain production worker
@@ -88,6 +99,7 @@ func newTestService(invoke Invoke, role bool, record Recorder) *Service {
 }
 
 func TestCompositionAndCitations(t *testing.T) {
+	t.Parallel()
 	s := testService()
 	r := s.Run(context.Background(), Input{Code: `const a=await pdw.search({query:"anchor",priorities:["self"]}); await pdw.context({ref:a.rows[0].ref}); return a.rows[0].large;`})
 	if r.Error != nil || string(r.Value) != `"9007199254740993"` || len(r.Operations) != 2 || len(r.Sources) != 1 {
@@ -96,6 +108,7 @@ func TestCompositionAndCitations(t *testing.T) {
 }
 
 func TestHostileScripts(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{
 		`while(true){}`, `return new ArrayBuffer(1000000000);`,
 		`async function storm(){await Promise.resolve();return storm()}; await storm();`,
@@ -104,6 +117,7 @@ func TestHostileScripts(t *testing.T) {
 		`return await pdw.sql({sql:"DELETE FROM timeline.events"});`,
 	} {
 		t.Run(code[:min(24, len(code))], func(t *testing.T) {
+			t.Parallel()
 			r := testService().Run(context.Background(), Input{Code: code, TimeoutMS: 250})
 			if r.Error == nil {
 				t.Fatalf("hostile script succeeded: %s", r.Value)
@@ -113,6 +127,7 @@ func TestHostileScripts(t *testing.T) {
 }
 
 func TestFreshStateAndNoAmbientCapabilities(t *testing.T) {
+	t.Parallel()
 	s := testService()
 	r := s.Run(context.Background(), Input{Code: `globalThis.leak=42; return Object.isFrozen(pdw);`})
 	if r.Error != nil || string(r.Value) != "true" {
@@ -125,6 +140,7 @@ func TestFreshStateAndNoAmbientCapabilities(t *testing.T) {
 }
 
 func TestMissingRoleAndCancellation(t *testing.T) {
+	t.Parallel()
 	s := newTestService(nil, false, nil)
 	if r := s.Run(context.Background(), Input{Code: `return 1;`}); r.Error == nil || r.Error.Code != "query_role_required" {
 		t.Fatalf("%+v", r)
@@ -142,6 +158,7 @@ func TestMissingRoleAndCancellation(t *testing.T) {
 }
 
 func TestBridgeRejectsForgedMethodsAndBudgets(t *testing.T) {
+	t.Parallel()
 	r := testService().Run(context.Background(), Input{Code: `await Promise.all(Array.from({length:20},()=>pdw.search({query:"x"})));`})
 	if r.Error == nil {
 		t.Fatal("operation budget bypass")

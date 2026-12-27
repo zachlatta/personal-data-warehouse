@@ -13,6 +13,7 @@ import (
 // `update_person_fields`, the Go proposer stored it verbatim, and the Python
 // executor sent `updatePersonFields=` with no `person.etag` — People API 400.
 func TestNormalizeContactOperationsDerivesUpdateFieldsAndCarriesEtag(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{
 		{
 			"op":            "update_contact",
@@ -56,6 +57,7 @@ func TestNormalizeContactOperationsDerivesUpdateFieldsAndCarriesEtag(t *testing.
 }
 
 func TestNormalizeContactOperationsRejectsUpdateWithoutEtag(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{
 		{
 			"op":            "update_contact",
@@ -69,6 +71,7 @@ func TestNormalizeContactOperationsRejectsUpdateWithoutEtag(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsRejectsUpdateWithoutPerson(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{
 		{"op": "update_contact", "resource_name": "people/1", "etag": "etag-1"},
 	})
@@ -78,6 +81,7 @@ func TestNormalizeContactOperationsRejectsUpdateWithoutPerson(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsRejectsUpdateWithoutResourceName(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{
 		{"op": "update_contact", "etag": "etag-1", "person": map[string]any{"names": []any{map[string]any{"givenName": "Ada"}}}},
 	})
@@ -89,6 +93,7 @@ func TestNormalizeContactOperationsRejectsUpdateWithoutResourceName(t *testing.T
 // A person body carrying only unmodifiable fields yields an empty field mask,
 // which is exactly the `updatePersonFields=` request that failed in prod.
 func TestNormalizeContactOperationsRejectsPersonWithNoUpdatableFields(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{
 		{
 			"op":            "update_contact",
@@ -106,6 +111,7 @@ func TestNormalizeContactOperationsRejectsPersonWithNoUpdatableFields(t *testing
 // Google Contacts. That is legal but destructive, so it must be surfaced to the
 // reviewer rather than hidden inside the raw payload.
 func TestNormalizeContactOperationsRecordsExplicitFieldClears(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{
 		{
 			"op":                   "update_contact",
@@ -124,6 +130,7 @@ func TestNormalizeContactOperationsRecordsExplicitFieldClears(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsRejectsUnsupportedUpdateField(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{
 		{
 			"op":                   "update_contact",
@@ -139,6 +146,7 @@ func TestNormalizeContactOperationsRejectsUnsupportedUpdateField(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsAcceptsAfterAsPersonAlias(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{
 		{
 			"op":            "update",
@@ -159,6 +167,7 @@ func TestNormalizeContactOperationsAcceptsAfterAsPersonAlias(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsCreateRejectsResourceName(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{
 		{"op": "create_contact", "person": map[string]any{"resourceName": "people/1", "names": []any{map[string]any{"givenName": "Ada"}}}},
 	})
@@ -168,6 +177,7 @@ func TestNormalizeContactOperationsCreateRejectsResourceName(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsCreateRequiresPerson(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{{"op": "create_contact"}})
 	if err == nil || !strings.Contains(err.Error(), "person") {
 		t.Fatalf("error = %v, want a person complaint", err)
@@ -176,6 +186,7 @@ func TestNormalizeContactOperationsCreateRequiresPerson(t *testing.T) {
 
 // Deletes are irreversible, so the reviewer must be approving a known state.
 func TestNormalizeContactOperationsDeleteRequiresEtag(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{
 		{"op": "delete_contact", "resource_name": "people/1"},
 	})
@@ -185,6 +196,7 @@ func TestNormalizeContactOperationsDeleteRequiresEtag(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsRejectsUnknownOp(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeContactOperations([]map[string]any{{"op": "merge_contact"}})
 	if err == nil || !strings.Contains(err.Error(), "merge_contact") {
 		t.Fatalf("error = %v", err)
@@ -192,6 +204,7 @@ func TestNormalizeContactOperationsRejectsUnknownOp(t *testing.T) {
 }
 
 func TestNormalizeContactOperationsAssignsClientOpIDs(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{
 		{"op": "create_contact", "person": map[string]any{"names": []any{map[string]any{"givenName": "Ada"}}}},
 		{"op": "create_contact", "client_op_id": "explicit", "person": map[string]any{"names": []any{map[string]any{"givenName": "Bob"}}}},
@@ -207,6 +220,7 @@ func TestNormalizeContactOperationsAssignsClientOpIDs(t *testing.T) {
 // The stored payload is what the Python executor reads, so it must be JSON
 // round-trippable into exactly the contract that executor expects.
 func TestNormalizeForStorageStoresExecutorReadyContactOperations(t *testing.T) {
+	t.Parallel()
 	mutations, err := normalizeForStorage(CreateRequestInput{
 		Title:  "Update a contact",
 		Reason: "roster sync",
@@ -263,6 +277,7 @@ func TestNormalizeForStorageStoresExecutorReadyContactOperations(t *testing.T) {
 // update rendered "No explicit update fields were provided" and a human
 // approved a blank diff.
 func TestContactOperationPreviewCarriesDiffFields(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{{
 		"op":            "update_contact",
 		"etag":          "etag-live",
@@ -286,6 +301,7 @@ func TestContactOperationPreviewCarriesDiffFields(t *testing.T) {
 }
 
 func TestApplyContactCardRowsFillsPreviewBefore(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{{
 		"op":            "update_contact",
 		"etag":          "etag-live",
@@ -328,6 +344,7 @@ func TestApplyContactCardRowsFillsPreviewBefore(t *testing.T) {
 // A proposal built on a stale etag would be rejected at execution time. Say so
 // in the review UI instead of letting the reviewer approve a doomed change.
 func TestApplyContactCardRowsFlagsStaleEtag(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{{
 		"op":            "update_contact",
 		"etag":          "etag-old",
@@ -361,6 +378,7 @@ func TestApplyContactCardRowsFlagsStaleEtag(t *testing.T) {
 }
 
 func TestContactCardKeysForMutationsCollectsUpdateAndDeleteTargets(t *testing.T) {
+	t.Parallel()
 	operations, err := normalizeContactOperations([]map[string]any{
 		{"op": "update_contact", "resource_name": "people/1", "etag": "e1", "person": map[string]any{"names": []any{map[string]any{"givenName": "A"}}}},
 		{"op": "delete_contact", "resource_name": "people/2", "etag": "e2"},
@@ -391,6 +409,7 @@ func TestContactCardKeysForMutationsCollectsUpdateAndDeleteTargets(t *testing.T)
 const contactContractPath = "../../../tests/contracts/google_contacts_mutation_operations.json"
 
 func TestNormalizeContactOperationsMatchesTheSharedContract(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(contactContractPath)
 	if err != nil {
 		t.Fatalf("read contract: %v", err)

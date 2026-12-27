@@ -40,6 +40,7 @@ func layoutManifestFixture(t *testing.T) string {
 }
 
 func TestMuseManifestCountsTheRowsTheWarehouseKeeps(t *testing.T) {
+	t.Parallel()
 	agents := layoutManifestFixture(t)
 	entries, _ := MuseManifest(agents, nil)
 	if len(entries) != 1 {
@@ -64,6 +65,7 @@ func TestMuseManifestCountsTheRowsTheWarehouseKeeps(t *testing.T) {
 }
 
 func TestMuseManifestListsExactlyTheSessionsTheUploaderShips(t *testing.T) {
+	t.Parallel()
 	agents := layoutManifestFixture(t)
 	uploads := &fakeUploads{}
 	runner := newRunner(t, "", uploads, nil)
@@ -93,6 +95,7 @@ func TestMuseManifestListsExactlyTheSessionsTheUploaderShips(t *testing.T) {
 }
 
 func TestMuseManifestIsEmptyWithoutAnAgentsDirectory(t *testing.T) {
+	t.Parallel()
 	if entries, _ := MuseManifest(filepath.Join(t.TempDir(), "missing"), nil); len(entries) != 0 {
 		t.Fatalf("entries = %+v", entries)
 	}
@@ -102,6 +105,7 @@ func TestMuseManifestIsEmptyWithoutAnAgentsDirectory(t *testing.T) {
 }
 
 func TestPythonIntMatchesTheWarehouse(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   any
 		want int64
@@ -196,6 +200,7 @@ func TestMuseManifestReadsOnlyTranscriptsThatChanged(t *testing.T) {
 }
 
 func TestMuseManifestCountsASessionSplitAcrossFilesOverItsUnion(t *testing.T) {
+	t.Parallel()
 	agents := t.TempDir()
 	id := "0b5e8c1a-1111-4a2b-9c3d-000000000003"
 	for i, agent := range []string{"a", "b"} {
@@ -217,6 +222,7 @@ func TestMuseManifestCountsASessionSplitAcrossFilesOverItsUnion(t *testing.T) {
 }
 
 func TestMuseManifestTakesTheNewestTimestampOfASplitSession(t *testing.T) {
+	t.Parallel()
 	agents := t.TempDir()
 	id := "0b5e8c1a-1111-4a2b-9c3d-000000000004"
 	// agent-a sorts first in the walk but holds the newer line (epoch
@@ -237,6 +243,7 @@ func TestMuseManifestTakesTheNewestTimestampOfASplitSession(t *testing.T) {
 }
 
 func TestMuseStampAfterComparesTimesNotText(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		stamp, current string
 		want           bool

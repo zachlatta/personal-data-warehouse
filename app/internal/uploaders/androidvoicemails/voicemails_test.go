@@ -143,6 +143,7 @@ func assertPrivate(t *testing.T, text string) {
 // This fixture is consumed by Python's row-mapping test; compare it with the
 // real reader and BuildMetadata so the two sides cannot drift apart.
 func TestVoicemailMetadataFixture(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	p.voicemail(900, leftAtMS, "voicemail1000000000000000001", "#!AMR\nexample", nil)
 	voicemails, invalid, err := ReadVoicemails(p.dir, t.TempDir())
@@ -179,6 +180,7 @@ func TestVoicemailMetadataFixture(t *testing.T) {
 }
 
 func TestReadsVoicemailsFromACopyAndParsesTheCallLogRow(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	p.voicemail(900, leftAtMS, "voicemail1", "#!AMR\none", nil)
 	p.voicemail(901, leftAtMS+3_600_000, "voicemail2", "#!AMR\ntwo", map[string]any{"name": nil, "is_read": 0, "new": 1})
@@ -221,6 +223,7 @@ func TestReadsVoicemailsFromACopyAndParsesTheCallLogRow(t *testing.T) {
 }
 
 func TestWithheldCallerHasNoNumberAndUnknownTitle(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	p.voicemail(1, leftAtMS, "voicemail1", "#!AMR\none", map[string]any{"presentation": 2, "number": "", "name": nil})
 	voicemails, _, err := ReadVoicemails(p.dir, t.TempDir())
@@ -233,6 +236,7 @@ func TestWithheldCallerHasNoNumberAndUnknownTitle(t *testing.T) {
 }
 
 func TestUploadsOnceThenOnlyANewSidecarWhenTheRowChanges(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	p.voicemail(900, leftAtMS, "voicemail1", "#!AMR\none", map[string]any{"is_read": 0})
 	client := &fakeUpload{}
@@ -270,6 +274,7 @@ func TestUploadsOnceThenOnlyANewSidecarWhenTheRowChanges(t *testing.T) {
 }
 
 func TestNotYetDownloadedMissingAndUnsettledAudioWait(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	p.voicemail(1, leftAtMS, "voicemail1", "", map[string]any{"has_content": 0})
 	p.voicemail(2, leftAtMS+1, "voicemail2", "", nil)
@@ -291,6 +296,7 @@ func TestNotYetDownloadedMissingAndUnsettledAudioWait(t *testing.T) {
 }
 
 func TestUnknownAudioTypeIsInvalidAndDoesNotBlockOthers(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	p.voicemail(1, leftAtMS, "voicemail1", "bytes", map[string]any{"mime_type": "application/x-private"})
 	p.voicemail(2, leftAtMS+1, "voicemail2", "#!AMR\ntwo", nil)
@@ -303,6 +309,7 @@ func TestUnknownAudioTypeIsInvalidAndDoesNotBlockOthers(t *testing.T) {
 }
 
 func TestAMidWriteJournalIsRetriedAndThenFails(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	p.voicemail(1, leftAtMS, "voicemail1", "#!AMR\none", nil)
 	if err := os.WriteFile(filepath.Join(p.dir, "databases", databaseName+"-journal"), []byte("hot"), 0o600); err != nil {
@@ -320,12 +327,14 @@ func TestAMidWriteJournalIsRetriedAndThenFails(t *testing.T) {
 }
 
 func TestMissingDatabaseNamesTheProblem(t *testing.T) {
+	t.Parallel()
 	if _, _, err := ReadVoicemails(t.TempDir(), t.TempDir()); err == nil || !strings.Contains(err.Error(), "call log database is not at") {
 		t.Fatalf("missing database: %v", err)
 	}
 }
 
 func TestFailureStopsSerialUploadsAndNeverLeaksIdentity(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"audio", "metadata"} {
 		t.Run(failure, func(t *testing.T) {
 			p := newProvider(t)
@@ -346,6 +355,7 @@ func TestFailureStopsSerialUploadsAndNeverLeaksIdentity(t *testing.T) {
 }
 
 func TestDryRunCLINeverLeaksIdentityAndHonoursTheLimit(t *testing.T) {
+	t.Parallel()
 	p := newProvider(t)
 	for i := int64(1); i <= 3; i++ {
 		p.voicemail(i, leftAtMS+i, fmt.Sprintf("voicemail-private%d", i), fmt.Sprintf("#!AMR\n%d", i), nil)

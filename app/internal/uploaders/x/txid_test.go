@@ -36,6 +36,7 @@ func syntheticTxHTML() string {
 }
 
 func TestTransactionGeneratorMatchesReferenceAlgorithm(t *testing.T) {
+	t.Parallel()
 	html := syntheticTxHTML()
 	cases := []struct {
 		name     string
@@ -74,6 +75,7 @@ func TestTransactionGeneratorMatchesReferenceAlgorithm(t *testing.T) {
 }
 
 func TestParseOndemandScriptURL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		html    string
@@ -121,6 +123,7 @@ func TestParseOndemandScriptURL(t *testing.T) {
 }
 
 func TestClientSendsTransactionIDWhenDiscovered(t *testing.T) {
+	t.Parallel()
 	var gotTxID string
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +165,7 @@ func TestClientSendsTransactionIDWhenDiscovered(t *testing.T) {
 }
 
 func TestClientDiscoversOndemandFromMainBundle(t *testing.T) {
+	t.Parallel()
 	var gotTxID string
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

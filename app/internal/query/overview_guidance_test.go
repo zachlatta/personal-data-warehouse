@@ -30,6 +30,7 @@ func renderTestOverview(t *testing.T) string {
 }
 
 func TestOverviewMarksTheEntryPointAndNotItsDrillDowns(t *testing.T) {
+	t.Parallel()
 	// The distinction this marker exists to draw. marts_photos.files is named
 	// by the schema comment too, but as a description, not a nomination —
 	// marking it would erase the signal.
@@ -69,6 +70,7 @@ func TestOverviewMarksTheEntryPointAndNotItsDrillDowns(t *testing.T) {
 }
 
 func TestOverviewRendersSchemaAndRelationGuidance(t *testing.T) {
+	t.Parallel()
 	overview := renderTestOverview(t)
 	// The schema's own headline, naming where to start.
 	if !strings.Contains(overview, "Start with marts_photos.photos") {
@@ -90,6 +92,7 @@ func TestOverviewRendersSchemaAndRelationGuidance(t *testing.T) {
 }
 
 func TestOverviewSkipsBoilerplateSchemaHeadlines(t *testing.T) {
+	t.Parallel()
 	// The 21 base_* and 6 generic derived_* comments are one templated
 	// sentence with the source name substituted. The preamble's layer table
 	// already says it; printing it 27 more times costs ~3.2KB to say nothing.
@@ -114,6 +117,7 @@ func TestOverviewSkipsBoilerplateSchemaHeadlines(t *testing.T) {
 // agent pays for it; the previous full-column dump was ~61KB and callers lost
 // it. Guidance is worth real tokens, but not unbounded ones.
 func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
+	t.Parallel()
 	overview := renderTestOverview(t)
 	guidance := 0
 	for _, line := range strings.Split(overview, "\n") {
@@ -362,6 +366,7 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 // where the rest lives. Without it the truncation would be a loss rather than a
 // pointer — and before this change the catalog's prose was rendered by neither.
 func TestDescribeTableCarriesTheFullRelationComment(t *testing.T) {
+	t.Parallel()
 	const relation = "marts_photos.canonical_renditions"
 	comment := relationHeadlines[relation]
 	if comment == "" {
@@ -396,6 +401,7 @@ func TestDescribeTableCarriesTheFullRelationComment(t *testing.T) {
 }
 
 func TestOverviewRelationCommentIsCappedAndPointsAtDescribeTable(t *testing.T) {
+	t.Parallel()
 	// Truncation here is only safe because describe_table prints the rest, so
 	// the cut is marked and the full text has somewhere to live.
 	long := "Exactly one enrichable still per logical photo (the 1280px thumbnail), shaped for the shared file-enrichment runner. Not a general photo listing."
@@ -423,6 +429,7 @@ func TestOverviewRelationCommentIsCappedAndPointsAtDescribeTable(t *testing.T) {
 // said that sort order "is also the order to reach for them" — base first, the
 // opposite of the brief, the MCP instructions and the START HERE comments.
 func TestOverviewLayerListGivesTheTimelineFirstReadingOrder(t *testing.T) {
+	t.Parallel()
 	overview := renderTestOverview(t)
 	start := strings.Index(overview, "SCHEMA LAYERS")
 	end := strings.Index(overview, "HOW TO USE THIS")

@@ -280,6 +280,7 @@ func (f credentialFixture) conversationCorpus() []string {
 }
 
 func TestGeneratedConversationTextMasksIdenticallyToPythonAndOnlyOnce(t *testing.T) {
+	t.Parallel()
 	fixture := loadCredentialFixture(t)
 	corpus := fixture.conversationCorpus()
 	masked := make([]string, len(corpus))
@@ -340,6 +341,7 @@ func (f credentialFixture) wideGapCorpus() []credentialCorpusItem {
 }
 
 func TestDigitGroupsFarApartNeedALabelAndNothingElse(t *testing.T) {
+	t.Parallel()
 	masked := 0
 	checks := newPropertyChecks()
 	for _, item := range loadCredentialFixture(t).wideGapCorpus() {
@@ -369,6 +371,7 @@ func TestDigitGroupsFarApartNeedALabelAndNothingElse(t *testing.T) {
 }
 
 func TestAFieldHoldingOnlyANumberFarApartIsNamedByItsKey(t *testing.T) {
+	t.Parallel()
 	for _, gap := range loadCredentialFixture(t).WideGaps.Gaps {
 		number := testJSONQuote("512" + gap.text + "34" + gap.text + "5678")
 		if got := redactCredentials(`{"ssn":` + number + `}`); got != `{"ssn":"`+taxIDMarker+`"}` {
@@ -400,24 +403,28 @@ func TestLongRunsOfSeparatorsAndDigitsAreLinear(t *testing.T) {
 		"escaped spaces":                  func(n int) string { return "512" + strings.Repeat(`\u0020`, n/6) },
 		"escaped tabs":                    func(n int) string { return "512" + strings.Repeat(`\t`, n/2) },
 	} {
-		seconds := func(n int) float64 {
-			value, best := "SSN "+build(n), math.Inf(1)
-			for range 3 {
-				started := time.Now()
-				textTaxIDEdits(value, nil)
-				best = min(best, time.Since(started).Seconds())
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			seconds := func(n int) float64 {
+				value, best := "SSN "+build(n), math.Inf(1)
+				for range 3 {
+					started := time.Now()
+					textTaxIDEdits(value, nil)
+					best = min(best, time.Since(started).Seconds())
+				}
+				return best
 			}
-			return best
-		}
-		small, large := seconds(40_000), seconds(320_000)
-		// Eight times the text: about 8 times the work, 64 if any part were quadratic.
-		if large > 1 || large > 24*max(small, 0.004) {
-			t.Errorf("%s: %.4fs, then %.4fs for eight times the text", name, small, large)
-		}
+			small, large := seconds(40_000), seconds(320_000)
+			// Eight times the text: about 8 times the work, 64 if any part were quadratic.
+			if large > 1 || large > 24*max(small, 0.004) {
+				t.Errorf("%s: %.4fs, then %.4fs for eight times the text", name, small, large)
+			}
+		})
 	}
 }
 
 func TestJSONFieldsHoldingOnlyATaxID(t *testing.T) {
+	t.Parallel()
 	fixture := loadCredentialFixture(t)
 	number := fixture.expand("<<taxrun>>")
 	for value, want := range map[string]string{
@@ -435,6 +442,7 @@ func TestJSONFieldsHoldingOnlyATaxID(t *testing.T) {
 }
 
 func TestCredentialCorpusMatchesThePythonCorpus(t *testing.T) {
+	t.Parallel()
 	fixture := loadCredentialFixture(t)
 	digest := sha256.New()
 	for _, item := range fixture.corpus() {
@@ -447,6 +455,7 @@ func TestCredentialCorpusMatchesThePythonCorpus(t *testing.T) {
 }
 
 func TestEachCredentialShapeMasksOnlyTheSecret(t *testing.T) {
+	t.Parallel()
 	fixture := loadCredentialFixture(t)
 	for _, c := range fixture.Cases {
 		value := fixture.expand(c.Input)
@@ -468,6 +477,7 @@ func TestEachCredentialShapeMasksOnlyTheSecret(t *testing.T) {
 }
 
 func TestGeneratedCredentialWrappersMaskIdentically(t *testing.T) {
+	t.Parallel()
 	checks := newPropertyChecks()
 	for _, item := range loadCredentialFixture(t).corpus() {
 		checks.add(func() error {
@@ -484,6 +494,7 @@ func TestGeneratedCredentialWrappersMaskIdentically(t *testing.T) {
 }
 
 func TestCardAndCredentialBoundariesCompose(t *testing.T) {
+	t.Parallel()
 	fixture := loadCredentialFixture(t)
 	slack := fixture.expand("<<slack>>")
 	value := `{"text":"card: 4111111111111111 CVV: 987 ` + slack + `"}`
@@ -501,6 +512,7 @@ func TestCardAndCredentialBoundariesCompose(t *testing.T) {
 // The upload boundary: every fixture shape inside a JSONL batch is stored
 // with markers only.
 func TestConversationBatchMasksEveryCredentialShape(t *testing.T) {
+	t.Parallel()
 	fixture := loadCredentialFixture(t)
 	lines := []string{}
 	wants := []string{}

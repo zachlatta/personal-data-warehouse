@@ -65,6 +65,7 @@ func eventRecords(uploads *fakeUploads) []map[string]any {
 // it, so every Codex session reached the warehouse untitled.
 // The newest line for an id is the name.
 func TestCodexSessionTitleIsTheNewestThreadNameInTheSessionIndex(t *testing.T) {
+	t.Parallel()
 	dirs, _ := codexTitleFixture(t,
 		`{"id":"`+codexTitledID+`","thread_name":"First name","updated_at":"2026-11-08T17:05:00Z"}`+"\n"+
 			`{"id":"`+codexTitledID+`","thread_name":"Renamed thread","updated_at":"2026-11-08T18:00:00Z"}`+"\n"+
@@ -98,6 +99,7 @@ func TestCodexSessionTitleIsTheNewestThreadNameInTheSessionIndex(t *testing.T) {
 // A rename touches only the index, never the rollout, so a watcher that
 // passes over an unchanged rollout must still ship the new name, once.
 func TestCodexRenameShipsTheNewTitleWithoutRereadingTheRollout(t *testing.T) {
+	t.Parallel()
 	dirs, root := codexTitleFixture(t,
 		`{"id":"`+codexTitledID+`","thread_name":"First name","updated_at":"2026-11-08T17:05:00Z"}`+"\n")
 	state, err := OpenState(filepath.Join(t.TempDir(), "state.sqlite"), "z@x")
@@ -144,6 +146,7 @@ func TestCodexRenameShipsTheNewTitleWithoutRereadingTheRollout(t *testing.T) {
 // Sessions shipped before titles were read are fully uploaded already; the
 // first pass after the upgrade still names every one of them.
 func TestCodexSessionsUploadedBeforeTitlesGetTheirTitleOnTheNextPass(t *testing.T) {
+	t.Parallel()
 	dirs, _ := codexTitleFixture(t, "")
 	state, err := OpenState(filepath.Join(t.TempDir(), "state.sqlite"), "z@x")
 	if err != nil {

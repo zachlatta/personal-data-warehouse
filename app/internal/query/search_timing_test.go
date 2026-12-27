@@ -65,6 +65,7 @@ func TestEverySearchHandsItsTimingsToTheRecorderWithoutTheQueryText(t *testing.T
 }
 
 func TestAFailedSearchIsRecordedAsAnErrorWithItsDuration(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		argsErrs: map[string]error{searchTextSQL: errors.New("canceling statement due to statement timeout")},
 		delays:   map[string]time.Duration{searchTextSQL: 15 * time.Millisecond},
@@ -88,6 +89,7 @@ func TestAFailedSearchIsRecordedAsAnErrorWithItsDuration(t *testing.T) {
 // An exact or keyword search is one leg: its duration is that leg's timing,
 // so a slow one is not "unmeasured" in search_request_latency's leg mix.
 func TestASingleLegSearchRecordsItsLegTiming(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		argsResults: map[string]RawResult{searchExactSQL: searchHit(), searchTextSQL: searchHit()},
 		delays:      map[string]time.Duration{searchExactSQL: 15 * time.Millisecond, searchTextSQL: 15 * time.Millisecond},
@@ -110,6 +112,7 @@ func TestASingleLegSearchRecordsItsLegTiming(t *testing.T) {
 }
 
 func TestARejectedRequestRanNoSearchAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	recorder := &capturingRecorder{}
 	svc := NewService(&fakeSearchRunner{}, Options{TimingRecorder: recorder})
 	svc.Search(context.Background(), SearchRequest{Query: "  "})
@@ -120,6 +123,7 @@ func TestARejectedRequestRanNoSearchAndRecordsNothing(t *testing.T) {
 }
 
 func TestAPanickingRecorderNeverFailsTheSearch(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: searchHit()}}
 	svc := NewService(runner, Options{TimingRecorder: panickingRecorder{}})
 
@@ -130,6 +134,7 @@ func TestAPanickingRecorderNeverFailsTheSearch(t *testing.T) {
 }
 
 func TestSampleHostPressureMarksUnreadableGaugesUnmeasured(t *testing.T) {
+	t.Parallel()
 	read := func(path string) ([]byte, error) {
 		switch path {
 		case "/proc/pressure/io":

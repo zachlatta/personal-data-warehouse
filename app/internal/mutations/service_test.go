@@ -58,6 +58,7 @@ func (s *recordingStore) WithdrawRequest(context.Context, string, WithdrawInput)
 }
 
 func TestProposeMutationGmailArchiveThreads(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:     "req-123",
 		Status: "pending_review",
@@ -116,6 +117,7 @@ func TestProposeMutationGmailArchiveThreads(t *testing.T) {
 }
 
 func TestProposeMutationRejectsEmptyGmailThreadIDsBeforeStore(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test"})
 
@@ -140,6 +142,7 @@ func TestProposeMutationRejectsEmptyGmailThreadIDsBeforeStore(t *testing.T) {
 }
 
 func TestProposeMutationReportsEveryMissingTopLevelFieldAtOnce(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test"})
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -159,6 +162,7 @@ func TestProposeMutationReportsEveryMissingTopLevelFieldAtOnce(t *testing.T) {
 }
 
 func TestProposeMutationGmailModifyThreadLabels(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-labels", Status: "pending_review"}}
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test"})
 
@@ -200,6 +204,7 @@ func TestProposeMutationGmailModifyThreadLabels(t *testing.T) {
 }
 
 func TestProposeMutationRejectsInvalidGmailLabelChangesBeforeStore(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		add          []any
@@ -239,6 +244,7 @@ func TestProposeMutationRejectsInvalidGmailLabelChangesBeforeStore(t *testing.T)
 }
 
 func TestProposeMutationGmailSendEmail(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:     "req-email",
 		Status: "pending_review",
@@ -288,6 +294,7 @@ func TestProposeMutationGmailSendEmail(t *testing.T) {
 }
 
 func TestProposeMutationGmailSendEmailAcceptsTitledVariants(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-email", Status: "pending_review"}}
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test"})
 
@@ -323,6 +330,7 @@ func TestProposeMutationGmailSendEmailAcceptsTitledVariants(t *testing.T) {
 }
 
 func TestProposeMutationRejectsGmailVariantWithoutTwoWordTitle(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{BaseURL: "https://mcp.example.test"})
 
@@ -351,6 +359,7 @@ func TestProposeMutationRejectsGmailVariantWithoutTwoWordTitle(t *testing.T) {
 }
 
 func TestProposeMutationContactMutations(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:     "req-contact",
 		Status: "pending_review",
@@ -385,6 +394,7 @@ func TestProposeMutationContactMutations(t *testing.T) {
 }
 
 func TestProposeMutationAcceptsOperationAliasAndContactBatchOperation(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:     "req-contact",
 		Status: "pending_review",
@@ -419,6 +429,7 @@ func TestProposeMutationAcceptsOperationAliasAndContactBatchOperation(t *testing
 }
 
 func TestMutationHelpDocumentsSupportedMutationTypes(t *testing.T) {
+	t.Parallel()
 	help := MutationHelp()
 	types := map[string]bool{}
 	for _, mutationType := range help.Mutations {

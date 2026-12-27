@@ -18,6 +18,7 @@ import (
 // withholding the column list costs the most. Naming one side's columns would
 // have been misleading; naming both sides' is not.
 func TestUndefinedColumnErrorListsEveryJoinedRelationsColumns(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT e.text_content FROM timeline.events e JOIN base_gmail.messages m ON m.message_id = e.source_pk"
 	runner := fakeRunner{
 		results: map[string]RawResult{
@@ -55,6 +56,7 @@ func TestUndefinedColumnErrorListsEveryJoinedRelationsColumns(t *testing.T) {
 // Beyond a handful of relations the list stops being a hint and becomes a wall
 // of text, so it is bounded rather than unbounded.
 func TestUndefinedColumnErrorSkipsColumnListForManyRelations(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT ts FROM a.one JOIN b.two ON true JOIN c.three ON true JOIN d.four ON true"
 	runner := fakeRunner{errs: map[string]error{sql: errors.New(`ERROR: column "ts" does not exist (SQLSTATE 42703)`)}}
 	svc := NewService(runner, Options{MaxRows: 5, MaxFieldChars: 200})
@@ -71,6 +73,7 @@ func TestUndefinedColumnErrorSkipsColumnListForManyRelations(t *testing.T) {
 // hit and `snippet` on the table. The generic advice ("column names differ
 // per source") does not say that.
 func TestTimelineEventsColumnHintDistinguishesTheSearchFunctionShape(t *testing.T) {
+	t.Parallel()
 	for _, column := range []string{"text", "score"} {
 		hint := schemaErrorHint(
 			`ERROR: column "`+column+`" does not exist (SQLSTATE 42703)`,
@@ -87,6 +90,7 @@ func TestTimelineEventsColumnHintDistinguishesTheSearchFunctionShape(t *testing.
 // The remaps answer the specific wrong names that recur across sessions, where
 // the real column is not guessable from the wrong one.
 func TestRecurringWrongColumnNamesAreRemapped(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		column string
 		sql    string
@@ -120,6 +124,7 @@ func TestRecurringWrongColumnNamesAreRemapped(t *testing.T) {
 // inventing "ts", and it produces the same dead end. Deriving the guess list
 // from the per-source time map means a new source cannot be forgotten here.
 func TestOneSourcesTimeColumnUsedOnAnotherNamesTheRightColumn(t *testing.T) {
+	t.Parallel()
 	hint := schemaErrorHint(
 		`ERROR: column "message_datetime" does not exist (SQLSTATE 42703)`,
 		"SELECT message_datetime FROM base_gmail.messages LIMIT 1",
@@ -134,6 +139,7 @@ func TestOneSourcesTimeColumnUsedOnAnotherNamesTheRightColumn(t *testing.T) {
 // table slack_sync_state"). The hint has to fire on that alone, because the
 // caller may well have reached the table through a view or a quoted name.
 func TestOpsPermissionHintFiresOnTheDeniedRelationName(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"SELECT * FROM ops.slack_sync_state LIMIT 1",
 		`SELECT * FROM "ops"."slack_sync_state" LIMIT 1`,
@@ -149,6 +155,7 @@ func TestOpsPermissionHintFiresOnTheDeniedRelationName(t *testing.T) {
 // A denial on something that is not an ops table must not be answered with
 // pipeline-freshness advice.
 func TestOpsPermissionHintDoesNotFireOnUnrelatedDenials(t *testing.T) {
+	t.Parallel()
 	hint := schemaErrorHint(
 		"ERROR: permission denied for table plaid_item_tokens (SQLSTATE 42501)",
 		"SELECT * FROM private.plaid_item_tokens LIMIT 1",
@@ -162,6 +169,7 @@ func TestOpsPermissionHintDoesNotFireOnUnrelatedDenials(t *testing.T) {
 // name the four that exist, priorities included, or the next attempt invents
 // another one.
 func TestWrongNamedParameterOnSearchTextNamesTheRealOnes(t *testing.T) {
+	t.Parallel()
 	hint := schemaErrorHint(
 		"ERROR: function timeline.search_text(unknown, limit_rows => integer) does not exist (SQLSTATE 42883)",
 		"SELECT * FROM timeline.search_text('offer letter', limit_rows => 20)",
@@ -176,6 +184,7 @@ func TestWrongNamedParameterOnSearchTextNamesTheRealOnes(t *testing.T) {
 // The same has to hold for the exact and hybrid entry points, which share the
 // parameter set.
 func TestWrongNamedParameterOnEverySearchFunctionNamesPriorities(t *testing.T) {
+	t.Parallel()
 	for _, function := range []string{"search_text", "search_text_exact", "search_hybrid"} {
 		hint := schemaErrorHint(
 			"ERROR: function timeline."+function+"(unknown, limit_rows => integer) does not exist (SQLSTATE 42883)",
@@ -191,6 +200,7 @@ func TestWrongNamedParameterOnEverySearchFunctionNamesPriorities(t *testing.T) {
 // stopped classifying) but it is a fail-loud sentinel, not a sixth tier. The
 // error listed it beside the five real tiers with nothing to say otherwise.
 func TestUnknownPriorityErrorSeparatesTheSentinelFromTheTiers(t *testing.T) {
+	t.Parallel()
 	err := validateSearchPriorities([]string{"urgent"})
 	if err == nil {
 		t.Fatal("an unknown tier must error")
@@ -214,6 +224,7 @@ func TestUnknownPriorityErrorSeparatesTheSentinelFromTheTiers(t *testing.T) {
 // or, for event_ts on the agent-session events, because its guess (event_type)
 // is actively wrong.
 func TestWeekToOctoberTenthWrongColumnsAreAnswered(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		column  string
 		message string
@@ -242,6 +253,7 @@ func TestWeekToOctoberTenthWrongColumnsAreAnswered(t *testing.T) {
 // Four sessions in a week invented agent_sessions.turns (with turn_index); no
 // catalog id is spelled like it, so it got the bare "no such relation".
 func TestInventedAgentSessionRelationsPointAtTheMart(t *testing.T) {
+	t.Parallel()
 	for _, rel := range []string{"agent_sessions.turns", "base_agent_sessions.turns", "agent_sessions.events", "agent_session_turns"} {
 		hint := schemaErrorHint(`ERROR: relation "`+rel+`" does not exist (SQLSTATE 42P01)`, "SELECT * FROM "+rel+" LIMIT 1")
 		for _, want := range []string{"marts_ai_conversations.events", "seq", "marts_ai_conversations.sessions"} {
@@ -257,6 +269,7 @@ func TestInventedAgentSessionRelationsPointAtTheMart(t *testing.T) {
 // only bigint missed the second most common pdw sql error, e.g.
 // `WHERE impressions >= 3 AND NOT engaged`, 52 times in the week to 2026-10-25.
 func TestIntegerFlagUsedAsBooleanSaysWriteEqualsOne(t *testing.T) {
+	t.Parallel()
 	for _, message := range []string{
 		`ERROR: argument of NOT must be type boolean, not type integer (SQLSTATE 42804)`,
 		`ERROR: argument of AND must be type boolean, not type integer (SQLSTATE 42804)`,
@@ -294,6 +307,7 @@ func TestIntegerFlagUsedAsBooleanSaysWriteEqualsOne(t *testing.T) {
 // text[] column, was told to schema-qualify warehouse functions -- advice for
 // a different mistake entirely.
 func TestTypeMismatchOnJSONAndArrayColumnsSaysHowToCast(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		message string
 		want    []string
@@ -323,6 +337,7 @@ func TestTypeMismatchOnJSONAndArrayColumnsSaysHowToCast(t *testing.T) {
 // 2026-10-19 (13 calls, mostly base_gmail.messages and base_slack.users),
 // and the key column is named for the relation.
 func TestABareIDGuessNamesTheRelationsOwnKeyColumn(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		relation string
 		columns  []string
@@ -341,6 +356,7 @@ func TestABareIDGuessNamesTheRelationsOwnKeyColumn(t *testing.T) {
 }
 
 func TestUndefinedColumnErrorNamesColumnsThatShareItsWords(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		missing string
 		columns []string
@@ -381,6 +397,7 @@ func TestUndefinedColumnErrorNamesColumnsThatShareItsWords(t *testing.T) {
 }
 
 func TestUndefinedColumnErrorLeadsWithTheSimilarColumns(t *testing.T) {
+	t.Parallel()
 	const sql = "SELECT operation_type FROM ops.upstream_mutation_operations LIMIT 1"
 	runner := fakeRunner{
 		results: map[string]RawResult{
@@ -402,6 +419,7 @@ func TestUndefinedColumnErrorLeadsWithTheSimilarColumns(t *testing.T) {
 }
 
 func TestDidYouMeanUsesListedSynonymsAndScopesQualifiedAliases(t *testing.T) {
+	t.Parallel()
 	// Listed synonym (request_id -> id) must win over word-overlap columns
 	// like superseded_by_request_id.
 	reqSQL := "SELECT request_id FROM ops.upstream_mutation_requests LIMIT 1"
@@ -503,6 +521,7 @@ func TestDidYouMeanUsesListedSynonymsAndScopesQualifiedAliases(t *testing.T) {
 // Gmail, each seen in two or more sessions in the week to 2026-10-12, got the
 // bare "no such relation" from both `pdw sql` and `pdw columns`.
 func TestInventedQueueAndMailRelationsNameTheRealOnes(t *testing.T) {
+	t.Parallel()
 	for rel, want := range map[string]string{
 		"mutations.requests":            "ops.upstream_mutation_requests",
 		"mutation_requests":             "ops.upstream_mutation_requests",
@@ -527,6 +546,7 @@ func TestInventedQueueAndMailRelationsNameTheRealOnes(t *testing.T) {
 // transcripts, notes and habit keep typing it. The hint names the rename on
 // every relation, not just the table.
 func TestTheRenamedEventTsColumnPointsAtOccurredAt(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"SELECT event_ts FROM timeline.events ORDER BY event_ts DESC LIMIT 5",
 		"SELECT event_ts FROM derived_search.chunks LIMIT 5",

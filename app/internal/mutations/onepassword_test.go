@@ -13,6 +13,7 @@ import (
 )
 
 func TestOnePasswordCredentialIsNeverAutoApprovableOrRawProposable(t *testing.T) {
+	t.Parallel()
 	rule := TypeRuleFor(OnePasswordGetCredentialOperation)
 	if rule.AgentProposable {
 		t.Fatal("onepassword.get_credential must not be directly proposable via propose_mutation")
@@ -39,6 +40,7 @@ func TestOnePasswordCredentialIsNeverAutoApprovableOrRawProposable(t *testing.T)
 }
 
 func TestOnePasswordPayloadAndPreviewContainMetadataOnly(t *testing.T) {
+	t.Parallel()
 	payload, preview, err := onePasswordPayloadAndPreview(MutationInput{
 		Raw: map[string]any{
 			"connection":  "personal",
@@ -65,6 +67,7 @@ func TestOnePasswordPayloadAndPreviewContainMetadataOnly(t *testing.T) {
 }
 
 func TestOnePasswordApprovalLifecycleIntegration(t *testing.T) {
+	t.Parallel()
 	store := testStore(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	svc := NewService(store, Config{

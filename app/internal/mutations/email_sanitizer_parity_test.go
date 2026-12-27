@@ -14,6 +14,7 @@ import (
 // or attribute added to one and not the others is kept on one surface and
 // stripped on the next save from another, so the three sets must stay equal.
 func TestEmailEditorAllowListsMatchOnServerWebAndPhone(t *testing.T) {
+	t.Parallel()
 	keys := func(set map[string]bool) []string {
 		out := make([]string, 0, len(set))
 		for key := range set {

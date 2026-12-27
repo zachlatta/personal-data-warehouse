@@ -11,6 +11,7 @@ import (
 )
 
 func TestWorkerDeath(t *testing.T) {
+	t.Parallel()
 	s := testService()
 	s.executable = "/bin/false"
 	r := s.Run(context.Background(), Input{Code: `return 1;`})
@@ -19,6 +20,7 @@ func TestWorkerDeath(t *testing.T) {
 	}
 }
 func TestCaughtErrorsRemainObservableAndNoResultsAreRecorded(t *testing.T) {
+	t.Parallel()
 	var recorded Record
 	s := newTestService(func(context.Context, string, json.RawMessage) (any, error) {
 		return nil, fault("bad_read", "private example")
@@ -29,6 +31,7 @@ func TestCaughtErrorsRemainObservableAndNoResultsAreRecorded(t *testing.T) {
 	}
 }
 func TestExclusionsApplyBeforeProjection(t *testing.T) {
+	t.Parallel()
 	s := testService()
 	ctx := WithExclusions(context.Background(), Exclusions{Refs: []string{"test:1"}})
 	r := s.Run(ctx, Input{Code: `const a=await pdw.search({query:'anchor'});return a.rows.length;`})
@@ -37,6 +40,7 @@ func TestExclusionsApplyBeforeProjection(t *testing.T) {
 	}
 }
 func TestTimeoutCancelsOutstandingBrokerWork(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	cancelled := make(chan struct{})
 	s := newTestService(func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
@@ -70,12 +74,14 @@ func TestTimeoutCancelsOutstandingBrokerWork(t *testing.T) {
 	}
 }
 func TestPlaceholdersAreLiteralData(t *testing.T) {
+	t.Parallel()
 	r := testService().Run(context.Background(), Input{Code: `return "__ARGS__ __CODE__";`, Args: json.RawMessage(`{"value":"__CODE__"}`)})
 	if r.Error != nil || string(r.Value) != `"__ARGS__ __CODE__"` {
 		t.Fatalf("%+v", r)
 	}
 }
 func TestEngineHasPinnedHash(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("engine.sha256")
 	if err != nil || len(b) != 65 {
 		t.Fatal("missing artifact hash")
@@ -83,6 +89,7 @@ func TestEngineHasPinnedHash(t *testing.T) {
 }
 
 func TestForgedWorkerRequestNeverReachesBroker(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "forged-worker")
 	if e := os.WriteFile(path, []byte("#!/bin/sh\nread input\nprintf '%s\\n' '{\"calls\":[{\"id\":1,\"method\":\"connection_call\",\"input\":{}}],\"done\":false}'\n"), 0700); e != nil {
 		t.Fatal(e)
@@ -97,6 +104,7 @@ func TestForgedWorkerRequestNeverReachesBroker(t *testing.T) {
 }
 
 func TestGuestErrorsCannotPersistPrivateOutcomeCategories(t *testing.T) {
+	t.Parallel()
 	var record Record
 	s := newTestService(nil, true, func(_ context.Context, r Record) error { record = r; return nil })
 	r := s.Run(context.Background(), Input{Code: `throw {code:"private data",message:"example"};`})
@@ -106,6 +114,7 @@ func TestGuestErrorsCannotPersistPrivateOutcomeCategories(t *testing.T) {
 }
 
 func TestLargeBoundedOperationCanBeReducedInWorker(t *testing.T) {
+	t.Parallel()
 	s := newTestService(func(context.Context, string, json.RawMessage) (any, error) {
 		return map[string]any{"rows": []any{map[string]any{"text": strings.Repeat("x", 200000)}}}, nil
 	}, true, nil)

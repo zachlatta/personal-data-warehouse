@@ -50,6 +50,7 @@ func accesstokensMux(svc *accesstokens.Service, authSvc *pdwauth.Service, baseUR
 }
 
 func TestLoginBootstrapRedeemsACodeAndSavesAShortLivedToken(t *testing.T) {
+	t.Parallel()
 	srv, svc := tokenServer(t)
 	code, err := svc.CreateBootstrap(context.Background(), accesstokens.BootstrapRequest{ClientName: "cowork", CreatedBy: "claude"})
 	if err != nil {
@@ -94,6 +95,7 @@ func TestLoginBootstrapRedeemsACodeAndSavesAShortLivedToken(t *testing.T) {
 }
 
 func TestLoginBootstrapWillNotReplaceALongLivedLogin(t *testing.T) {
+	t.Parallel()
 	srv, svc := tokenServer(t)
 	home := t.TempDir()
 	path := configPathFor(t, home)
@@ -122,6 +124,7 @@ func TestLoginBootstrapWillNotReplaceALongLivedLogin(t *testing.T) {
 }
 
 func TestTokenCommandsIssueListAndRevoke(t *testing.T) {
+	t.Parallel()
 	srv, _ := tokenServer(t)
 	env := envWithHome(t.TempDir(), map[string]string{"PDW_API_URL": srv.URL, "PDW_SECRET_TOKEN": cliTestMaster, "PDW_CLIENT_NAME": "codex"})
 	var stdout, stderr bytes.Buffer
@@ -180,6 +183,7 @@ func TestTokenCommandsIssueListAndRevoke(t *testing.T) {
 }
 
 func TestTokenCommandRejectsUnknownSubcommands(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	env := envWithHome(t.TempDir(), map[string]string{"PDW_API_URL": "http://127.0.0.1:1", "PDW_SECRET_TOKEN": cliTestMaster})
 	if exit := run([]string{"token", "mint"}, strings.NewReader(""), &stdout, &stderr, env); exit != 2 {
@@ -190,6 +194,7 @@ func TestTokenCommandRejectsUnknownSubcommands(t *testing.T) {
 // The delegated issuer is created and narrowed only with the master secret
 // (docs/agents/access-tokens.md, "Delegated issuer").
 func TestTokenCommandsCreateAnIssuerAndSetItsPrincipals(t *testing.T) {
+	t.Parallel()
 	srv, svc := tokenServer(t)
 	env := envWithHome(t.TempDir(), map[string]string{"PDW_API_URL": srv.URL, "PDW_SECRET_TOKEN": cliTestMaster, "PDW_CLIENT_NAME": "zach"})
 	var stdout, stderr bytes.Buffer
@@ -227,6 +232,7 @@ func TestTokenCommandsCreateAnIssuerAndSetItsPrincipals(t *testing.T) {
 
 // The Kindle's token (docs/agents/access-tokens.md, "The Kindle's feed_shelf token").
 func TestTokenCreateIssuesAFeedShelfTokenForTheKindle(t *testing.T) {
+	t.Parallel()
 	srv, svc := tokenServer(t)
 	env := envWithHome(t.TempDir(), map[string]string{"PDW_API_URL": srv.URL, "PDW_SECRET_TOKEN": cliTestMaster, "PDW_CLIENT_NAME": "zach"})
 	var stdout, stderr bytes.Buffer

@@ -12,6 +12,7 @@ import (
 )
 
 func TestCallMCPErrorPreservesEnvelopeAndFails(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"json", "text", "structured"} {
 		t.Run(format, func(t *testing.T) {
 			calls := 0
@@ -52,6 +53,7 @@ func TestCallMCPErrorPreservesEnvelopeAndFails(t *testing.T) {
 }
 
 func TestCallMCPErrorWithoutArgumentWordingDoesNotDiscover(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -67,6 +69,7 @@ func TestCallMCPErrorWithoutArgumentWordingDoesNotDiscover(t *testing.T) {
 }
 
 func TestCallOutputFormats(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body, format, want, diagnostic string
 		code                                 int
@@ -99,6 +102,7 @@ func TestCallOutputFormats(t *testing.T) {
 }
 
 func TestCallRejectsUnsupportedInputBeforeRequest(t *testing.T) {
+	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing.json")
 	bad := filepath.Join(t.TempDir(), "bad.json")
 	if err := os.WriteFile(bad, []byte("not json"), 0o600); err != nil {
@@ -125,6 +129,7 @@ func TestCallRejectsUnsupportedInputBeforeRequest(t *testing.T) {
 // week to 2026-10-12 the old rejection cost 17 retries. Zach approved
 // accepting it on 2026-10-13.
 func TestCallReadsDataFromAtFileAndAtStdin(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "input.json")
 	if err := os.WriteFile(path, []byte(`{"from":"file"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -154,6 +159,7 @@ func TestCallReadsDataFromAtFileAndAtStdin(t *testing.T) {
 }
 
 func TestCallValidationHTTPErrorHintsWithoutDiscoveryOrRetry(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -170,6 +176,7 @@ func TestCallValidationHTTPErrorHintsWithoutDiscoveryOrRetry(t *testing.T) {
 }
 
 func TestCallDefaultJSONPreservesSuccessfulMCPResult(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":{"isError":false,"content":[{"type":"image","data":"image-data"}],"structuredContent":{"x":1}}}`)
 	})
@@ -180,6 +187,7 @@ func TestCallDefaultJSONPreservesSuccessfulMCPResult(t *testing.T) {
 }
 
 func TestCallOutputFlagBeforeToolName(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":{"content":[{"type":"text","text":"hello"}]}}`)
 	})
@@ -190,6 +198,7 @@ func TestCallOutputFlagBeforeToolName(t *testing.T) {
 }
 
 func TestCallHTTPFailureDoesNotSuggestSchemaForOtherErrors(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{"unauthorized", "upstream_error", "internal_error"} {
 		t.Run(code, func(t *testing.T) {
 			srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -210,6 +219,7 @@ func TestCallHTTPFailureDoesNotSuggestSchemaForOtherErrors(t *testing.T) {
 // content[0].text — which a resource block does not have (KeyError 'text' in
 // five sessions in the week to 2026-10-10).
 func TestCallOutputTextPrintsEmbeddedTextResources(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":{"content":[{"type":"resource","resource":{"uri":"skills://file/x/1/a.md","mimeType":"text/markdown","text":"# A file"}},{"type":"resource","resource":{"uri":"skills://file/x/1/b.bin","blob":"AAAA"}}]}}`)
 	})
@@ -223,6 +233,7 @@ func TestCallOutputTextPrintsEmbeddedTextResources(t *testing.T) {
 }
 
 func TestCallJSONErrorCombinedStreamsAreOneDocument(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":{"isError":true,"content":[{"type":"text","text":"Error: x"}]}}`)
 	})

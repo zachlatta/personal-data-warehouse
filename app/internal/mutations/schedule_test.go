@@ -11,6 +11,7 @@ import (
 )
 
 func TestScheduleKeysAreLiftedOffBeforeTheTypeParsesTheEntry(t *testing.T) {
+	t.Parallel()
 	input, err := mutationInputFromMap(map[string]any{
 		"type": ResideoSetThermostatOperation, "device_id": "DEV1", "heat_setpoint": 55, "hold": "permanent", "reason": "trip",
 		"not_before": "2026-12-04T07:30:00-05:00", "not_after": "2026-12-04T09:30:00-05:00",
@@ -32,6 +33,7 @@ func TestScheduleKeysAreLiftedOffBeforeTheTypeParsesTheEntry(t *testing.T) {
 }
 
 func TestScheduleValidation(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ok := []MutationSchedule{
 		{},
@@ -62,6 +64,7 @@ func TestScheduleValidation(t *testing.T) {
 }
 
 func TestAScheduledStepIsStoredAndCanBeCancelledByItsProposerOnly(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	at := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
@@ -112,6 +115,7 @@ func TestAScheduledStepIsStoredAndCanBeCancelledByItsProposerOnly(t *testing.T) 
 }
 
 func TestARunningStepCannotBeCancelled(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 60)
@@ -134,6 +138,7 @@ func TestARunningStepCannotBeCancelled(t *testing.T) {
 // never check one, so a precondition on any other type is refused at
 // proposal rather than silently ignored when the step runs.
 func TestAPreconditionIsRefusedOnATypeWhoseWorkerDoesNotCheckIt(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{AppleNotesAccounts: []string{"zach@example.test"}})
 	precondition := map[string]any{"kind": "not_home", "within_minutes": 120}
@@ -158,6 +163,7 @@ func TestAPreconditionIsRefusedOnATypeWhoseWorkerDoesNotCheckIt(t *testing.T) {
 // leaves a failed request, not one stuck "approved" with nothing to run, and
 // the request's mutation_statuses say what each step ended as.
 func TestCancellingRollsTheRequestUpWithTheSharedLadder(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	at := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
@@ -196,6 +202,7 @@ func TestCancellingRollsTheRequestUpWithTheSharedLadder(t *testing.T) {
 // the request has no "Runs at" (it would claim a later start than the truth),
 // and it has a deadline only when every step has one.
 func TestRequestLevelTimesAreSetOnlyWhenEveryStepHasOne(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	step := func(notBefore, notAfter time.Time) storedMutation {
 		return storedMutation{Schedule: MutationSchedule{NotBefore: notBefore, NotAfter: notAfter}}
@@ -221,6 +228,7 @@ func TestRequestLevelTimesAreSetOnlyWhenEveryStepHasOne(t *testing.T) {
 // then updates the request when it sends one back). Overlapping, the cancel
 // waits instead of deadlocking.
 func TestCancelAndAClaimSendingBackDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 60)
@@ -272,6 +280,7 @@ func expandForTest(statement string) string { return warehouse.ExpandRelations(s
 // a deny overlapping a transaction that holds the request's mutations and
 // then updates the request waits, and neither deadlocks.
 func TestARequestDecisionTakesTheWorkersLockOrder(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 61)

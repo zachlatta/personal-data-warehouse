@@ -284,6 +284,7 @@ func saveFile(t *testing.T, dir, name, content string) string {
 }
 
 func TestApprovalTokenRequestSavesTheClaimSecretPrivatelyAndNeverPrintsIt(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	reasonFile := filepath.Join(t.TempDir(), "reason.txt")
@@ -344,6 +345,7 @@ func TestApprovalTokenRequestSavesTheClaimSecretPrivatelyAndNeverPrintsIt(t *tes
 }
 
 func TestApprovalTokenRequestRefusesMissingInputsBeforeTheServer(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	for name, args := range map[string][]string{
@@ -383,6 +385,7 @@ func TestApprovalTokenRequestWaitClaimsOnceZachApproves(t *testing.T) {
 }
 
 func TestApprovalTokenRequestReadsTheReasonFromStdin(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	if _, errOut, code := runApproval(t, env, "triage from stdin\n", "request", "--scope", "all_standard", "--actions", "trim", "--reason", "-"); code != 0 {
@@ -432,6 +435,7 @@ func TestApprovalTokenClaimWaitPollsThenSavesTheTokenPrivately(t *testing.T) {
 }
 
 func TestApprovalTokenClaimJSONOmitsTheToken(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	saveFile(t, atDir(env), atID+".claim", atClaim)
@@ -449,6 +453,7 @@ func TestApprovalTokenClaimJSONOmitsTheToken(t *testing.T) {
 }
 
 func TestApprovalTokenClaimWhilePendingExitsThreeAndKeepsTheSecret(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	fake.pending = 5
 	env := approvalEnv(t, fake.srv.URL)
@@ -463,6 +468,7 @@ func TestApprovalTokenClaimWhilePendingExitsThreeAndKeepsTheSecret(t *testing.T)
 }
 
 func TestApprovalTokenClaimDropsTheSecretOnATerminalRefusal(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		status   int
 		message  string
@@ -490,6 +496,7 @@ func TestApprovalTokenClaimDropsTheSecretOnATerminalRefusal(t *testing.T) {
 }
 
 func TestApprovalTokenClaimNamesTheSavedClaims(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	saveFile(t, atDir(env), atID+".claim", atClaim)
@@ -503,6 +510,7 @@ func TestApprovalTokenClaimNamesTheSavedClaims(t *testing.T) {
 }
 
 func TestApprovalTokenResolution(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	tokenAuth := "Bearer " + atClient + ":" + atToken
 	otherAuth := "Bearer " + atClient + ":" + atOtherTok
@@ -572,6 +580,7 @@ func TestApprovalTokenResolution(t *testing.T) {
 }
 
 func TestApprovalTokenSurfaceCommands(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	tokenPath := saveFile(t, atDir(env), atID+".token", atToken)
@@ -670,6 +679,7 @@ func TestApprovalTokenSurfaceCommands(t *testing.T) {
 }
 
 func TestApprovalTokenRefusedTokenSaysSo(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	env["PDW_APPROVAL_TOKEN"] = "pdwat_" + atID + "_" + strings.Repeat("9", 64)
@@ -683,6 +693,7 @@ func TestApprovalTokenRefusedTokenSaysSo(t *testing.T) {
 }
 
 func TestApprovalTokenAdminUsesTheLogin(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	static := "Bearer " + atClient + ":" + cliTestToken
@@ -707,6 +718,7 @@ func TestApprovalTokenAdminUsesTheLogin(t *testing.T) {
 }
 
 func TestApprovalTokenUsage(t *testing.T) {
+	t.Parallel()
 	out, _, code := runApproval(t, map[string]string{}, "", "--help")
 	if code != 0 || !strings.HasPrefix(out, "usage: pdw approval-token") {
 		t.Fatalf("--help: code=%d out=%.80q", code, out)
@@ -720,6 +732,7 @@ func TestApprovalTokenUsage(t *testing.T) {
 }
 
 func TestEnsurePrivateDirRefusesSymlinks(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	real := filepath.Join(base, "elsewhere")
 	if err := os.Mkdir(real, 0o755); err != nil {
@@ -748,6 +761,7 @@ func TestEnsurePrivateDirRefusesSymlinks(t *testing.T) {
 }
 
 func TestReasonFileMustBeSmallText(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(name string, data []byte) string {
 		path := filepath.Join(dir, name)
@@ -771,6 +785,7 @@ func TestReasonFileMustBeSmallText(t *testing.T) {
 }
 
 func TestApprovalTokenRequestAsksForAutoApproveAndEscalatedPayloads(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	out, errOut, code := runApproval(t, env, "", "request",
@@ -801,6 +816,7 @@ func TestApprovalTokenRequestAsksForAutoApproveAndEscalatedPayloads(t *testing.T
 }
 
 func TestApprovalTokenStatusShowsAutoApproveAndEscalatedPayloads(t *testing.T) {
+	t.Parallel()
 	var w strings.Builder
 	token := approvalTokenView{ID: atID, EffectiveStatus: "active", DecidedAt: new(string), Granted: approvalGrantView{
 		Spec:        approvalSpecView{Scope: "operations", Operations: []string{"calendar.create_event"}, HighRiskOperations: []string{"calendar.create_event"}},
@@ -817,6 +833,7 @@ func TestApprovalTokenStatusShowsAutoApproveAndEscalatedPayloads(t *testing.T) {
 }
 
 func TestApprovalTokenRequestLimitsTargets(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	ask := []string{"request", "--operation", "gmail.send_email", "--actions", "auto_approve", "--reason", "one person"}
@@ -855,6 +872,7 @@ func TestApprovalTokenRequestLimitsTargets(t *testing.T) {
 }
 
 func TestApprovalTokenStatusShowsItsTargets(t *testing.T) {
+	t.Parallel()
 	var w strings.Builder
 	printApprovalToken(&w, approvalTokenView{ID: atID, EffectiveStatus: "active", DecidedAt: new(string), Granted: approvalGrantView{
 		Spec:        approvalSpecView{Scope: "operations", Operations: []string{"android_messages.send_message"}},
@@ -875,6 +893,7 @@ func stringsOf(v any) []string {
 }
 
 func TestApprovalTokenWithdrawRemovesClaimAndValidatesReason(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	dir := filepath.Join(env["XDG_CONFIG_HOME"], "pdw", "approval-tokens")
@@ -907,6 +926,7 @@ func TestApprovalTokenWithdrawRemovesClaimAndValidatesReason(t *testing.T) {
 }
 
 func TestApprovalTokenRequestReplacesSendsFieldsAndCleansOldClaim(t *testing.T) {
+	t.Parallel()
 	fake := newApprovalFake(t)
 	env := approvalEnv(t, fake.srv.URL)
 	dir := filepath.Join(env["XDG_CONFIG_HOME"], "pdw", "approval-tokens")

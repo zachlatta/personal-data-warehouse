@@ -18,6 +18,7 @@ func decoded(t *testing.T, payload map[string]any) map[string]any {
 }
 
 func TestDelegationTierForMutationEscalatesExternalAndDestructivePayloads(t *testing.T) {
+	t.Parallel()
 	attendees := []any{map[string]any{"email": "alice@example.com"}}
 	for _, c := range []struct {
 		name    string
@@ -69,6 +70,7 @@ func TestDelegationTierForMutationEscalatesExternalAndDestructivePayloads(t *tes
 }
 
 func TestEveryEscalatableOperationIsStandardAndHasAProvider(t *testing.T) {
+	t.Parallel()
 	for op := range delegationTiers {
 		if delegationEscalates(op) && DelegationTierFor(op) != DelegationStandard {
 			t.Errorf("%s escalates but is not standard", op)
@@ -80,6 +82,7 @@ func TestEveryEscalatableOperationIsStandardAndHasAProvider(t *testing.T) {
 }
 
 func TestProvidersAskNarrowsToItsOwnStandardOperationsOnly(t *testing.T) {
+	t.Parallel()
 	token := ApprovalToken{
 		RequestedByTokenID: "agent_a",
 		RequestedSpec:      ApprovalTokenSpec{Scope: ApprovalScopeProviders, Providers: []string{"gmail"}},
@@ -100,6 +103,7 @@ func TestProvidersAskNarrowsToItsOwnStandardOperationsOnly(t *testing.T) {
 }
 
 func TestExcludeSelfMatchesTheRequesterItsWorkflowAndItsIssuerChain(t *testing.T) {
+	t.Parallel()
 	token := ApprovalToken{RequestedByTokenID: "agent_a", RequestedByPrincipal: "workflow:triage", RequesterParentTokenID: "issuer_1"}
 	for name, c := range map[string]struct {
 		facts requestFacts
@@ -124,6 +128,7 @@ func TestExcludeSelfMatchesTheRequesterItsWorkflowAndItsIssuerChain(t *testing.T
 }
 
 func TestApprovalTokenRequesterLabelIsTheAuthenticatedIdentity(t *testing.T) {
+	t.Parallel()
 	for want, token := range map[string]ApprovalToken{
 		"[workflow:triage]":          {RequestedByTokenID: "agent_abcdefghijklmnop", RequestedByPrincipal: "workflow:triage", RequestedByClient: "spoofed"},
 		"[agent token agent_abcdef]": {RequestedByTokenID: "agent_abcdefghijklmnop", RequestedByClient: "root"},

@@ -48,6 +48,7 @@ func get(t *testing.T, url string) (*http.Response, string) {
 // the browser router decides what to show, and a review URL pushed to the
 // phone or returned to an agent must open directly.
 func TestEveryRouteServesTheShellWithoutAuth(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	for _, route := range []string{"/connections", "/timeline", "/timeline/gmail_email/abc", "/mutation-review", "/mutation-review/requests/req-1", "/search", "/feed"} {
 		resp, body := get(t, srv.URL+route)
@@ -84,6 +85,7 @@ func shellAssets(t *testing.T, shell string) []string {
 // content changes and is asked for under that one address: a module that
 // imports another by a name the shell did not use downloads it twice, uncached.
 func TestShellNamesEveryScriptThePageRunsOnce(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	imported := regexp.MustCompile(`(?:import|from)\s*"(\./[^"]+)"`)
 	for _, route := range slices.Concat(Routes, SubRoutes) {
@@ -114,6 +116,7 @@ func TestShellNamesEveryScriptThePageRunsOnce(t *testing.T) {
 
 // A page does not wait for another page's code.
 func TestAPagePreloadsOnlyItsOwnView(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	for route, others := range map[string][]string{
 		"/mutation-review/requests/req-1": {"mutation_editor-", "feed-", "timeline-", "approval_tokens-", "search-", "connections-"},
@@ -134,6 +137,7 @@ func TestAPagePreloadsOnlyItsOwnView(t *testing.T) {
 // a round trip) shows within three seconds only while everything before it
 // stays this small. Measured gzipped; Cloudflare's compression is a little worse.
 func TestAMutationRequestOpensWithinItsByteBudget(t *testing.T) {
+	t.Parallel()
 	const budget = 60 << 10
 	srv := newServer(t)
 	page := srv.URL + "/mutation-review/requests/req-1"
@@ -166,6 +170,7 @@ func prefixed(prefix string, items []string) []string {
 // and alerts link, so those must revalidate. A bundle a deploy replaced is gone,
 // and no cache on the way may remember that.
 func TestUnhashedAndMissingAssetsAreNotPinned(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	for _, name := range []string{"app.css", "notification-sw.js"} {
 		resp, _ := get(t, srv.URL+AssetPrefix+name)
@@ -184,6 +189,7 @@ func TestUnhashedAndMissingAssetsAreNotPinned(t *testing.T) {
 // Every ES module the shell loads must import only modules that exist: a
 // typo in an import path is a blank page in production, not a build error.
 func TestModuleImportsResolve(t *testing.T) {
+	t.Parallel()
 	loaded := regexp.MustCompile(`\bimport\("([^"]+)"\)`)
 	sub, _ := fs.Sub(staticFS, "static")
 	err := fs.WalkDir(sub, ".", func(name string, entry fs.DirEntry, err error) error {
@@ -224,6 +230,7 @@ func TestModuleImportsResolve(t *testing.T) {
 // against a local build with the tightest CSP, and a CDN outage must not take
 // the review UI with it.
 func TestShellLoadsNoExternalAssets(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	_, shell := get(t, srv.URL+"/timeline")
 	for _, needle := range []string{"https://", "http://", "//cdn", "esm.sh"} {
@@ -237,6 +244,7 @@ func TestShellLoadsNoExternalAssets(t *testing.T) {
 // phone layout intentional instead of relying on a squeezed desktop table and
 // 25px controls that happen to fit inside the viewport.
 func TestMutationReviewCSSIncludesPhoneLayoutAndTouchTargets(t *testing.T) {
+	t.Parallel()
 	css, err := fs.ReadFile(staticFS, "static/mutations.css")
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +277,7 @@ func TestMutationReviewCSSIncludesPhoneLayoutAndTouchTargets(t *testing.T) {
 // does not: broad discovery remains all-tier until the reader chooses chips,
 // matching CLI and MCP. Keep that cross-surface difference explicit.
 func TestSearchWebDefaultsToAllTiers(t *testing.T) {
+	t.Parallel()
 	source, err := fs.ReadFile(staticFS, "static/search.js")
 	if err != nil {
 		t.Fatal(err)
@@ -288,6 +297,7 @@ func TestSearchWebDefaultsToAllTiers(t *testing.T) {
 // time formatting) has its own node tests. They run here when node is
 // available so `go test ./...` is still the one verification command.
 func TestJavaScriptUnitTests(t *testing.T) {
+	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed; JS unit tests skipped")
@@ -300,26 +310,34 @@ func TestJavaScriptUnitTests(t *testing.T) {
 	if len(tests) == 0 {
 		t.Fatal("no JS unit tests found under static/tests")
 	}
-	cmd := exec.Command(node, append([]string{"--test"}, tests...)...)
-	cmd.Dir = filepath.Join(dir, "static")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("node --test failed: %v\n%s", err, out)
-	}
-	// Syntax-check every script without executing browser/service-worker globals.
-	entries, _ := filepath.Glob(filepath.Join(dir, "static", "*.js"))
-	for _, entry := range entries {
-		check := exec.Command(node, "--check", entry)
-		check.Dir = filepath.Join(dir, "static")
-		if out, err := check.CombinedOutput(); err != nil {
-			t.Fatalf("%s does not parse: %v\n%s", filepath.Base(entry), err, out)
+	staticDir := filepath.Join(dir, "static")
+	t.Run("unit tests", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(node, append([]string{"--test"}, tests...)...)
+		cmd.Dir = staticDir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node --test failed: %v\n%s", err, out)
 		}
+	})
+	// Syntax-check every script without executing browser/service-worker globals.
+	entries, _ := filepath.Glob(filepath.Join(staticDir, "*.js"))
+	for _, entry := range entries {
+		t.Run("check/"+filepath.Base(entry), func(t *testing.T) {
+			t.Parallel()
+			check := exec.Command(node, "--check", entry)
+			check.Dir = staticDir
+			if out, err := check.CombinedOutput(); err != nil {
+				t.Fatalf("%s does not parse: %v\n%s", filepath.Base(entry), err, out)
+			}
+		})
 	}
 }
 
 // Android opens PDW links in the phone app only if this file, fetched without
 // auth, names the app's package and a signing key in the documented shape.
 func TestAssetLinksNameTheAndroidApp(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	resp, body := get(t, srv.URL+AssetLinksPath)
 	if resp.StatusCode != http.StatusOK {
@@ -357,6 +375,7 @@ func TestAssetLinksNameTheAndroidApp(t *testing.T) {
 // declare its own palette, and every token a stylesheet or script reads must
 // be one app.css defines (or one a script sets on an element itself).
 func TestDesignTokensAreDefinedOnceInAppCSS(t *testing.T) {
+	t.Parallel()
 	appCSS, err := fs.ReadFile(staticFS, "static/app.css")
 	if err != nil {
 		t.Fatal(err)
@@ -411,6 +430,7 @@ func TestDesignTokensAreDefinedOnceInAppCSS(t *testing.T) {
 
 // Every page carries the same header: the brand and one tab per top-level page.
 func TestShellHeaderLinksEveryPage(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	_, shell := get(t, srv.URL+"/timeline")
 	for _, route := range append(append([]string{}, Routes...), "/pipelines") {
@@ -479,6 +499,7 @@ func contrast(a, b string) float64 {
 // sits on, in both themes. Muted text and status pills are where a calm palette
 // drifts below it, so they are listed explicitly.
 func TestDesignTokensMeetWCAGAAContrast(t *testing.T) {
+	t.Parallel()
 	light, dark := themeTokens(t)
 	pairs := [][2]string{
 		{"--text", "--bg"}, {"--text", "--surface"}, {"--text-2", "--bg"}, {"--text-2", "--surface-3"},
@@ -509,6 +530,7 @@ func TestDesignTokensMeetWCAGAAContrast(t *testing.T) {
 // reason: the per-source identity dots, and the frame that shows a sender's own
 // HTML email on white the way a mail client does.
 func TestNoColourLiteralsOutsideAppCSS(t *testing.T) {
+	t.Parallel()
 	allowed := map[string]bool{"format.js": true, "mutation_view.js": true}
 	sub, _ := fs.Sub(staticFS, "static")
 	literal := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d`)
@@ -531,6 +553,7 @@ func TestNoColourLiteralsOutsideAppCSS(t *testing.T) {
 // be allowed to shrink: an auto grid track sized to the 440px card pushed a
 // 390px page 66px sideways.
 func TestConsentPageFitsAPhone(t *testing.T) {
+	t.Parallel()
 	data, _ := fs.ReadFile(staticFS, "static/app.css")
 	css := string(data)
 	rule := func(selector string) string {
@@ -552,6 +575,7 @@ func TestConsentPageFitsAPhone(t *testing.T) {
 // actions, each pipeline's first measured column (its last data), and a
 // timeline row's context. Hidden on a phone, they are simply gone.
 func TestPhoneLayoutKeepsWhatPhonesShowed(t *testing.T) {
+	t.Parallel()
 	data, _ := fs.ReadFile(staticFS, "static/app.css")
 	css := string(data)
 	var phone strings.Builder
@@ -586,6 +610,7 @@ func TestPhoneLayoutKeepsWhatPhonesShowed(t *testing.T) {
 }
 
 func TestInlineMutationReviewBundleExecutesInNode(t *testing.T) {
+	t.Parallel()
 	css, js, err := InlineMutationReviewBundle()
 	if err != nil {
 		t.Fatal(err)
@@ -625,6 +650,7 @@ for (const fn of ["renderGmailEmail", "renderSlackSendMessage", "renderTextMessa
 // a token's page (the route a token request's push alert opens), preloads the
 // view's modules, and routes it with the Review tab highlighted.
 func TestApprovalTokenPagesServeTheShellUnderReview(t *testing.T) {
+	t.Parallel()
 	srv := newServer(t)
 	for _, path := range []string{"/approval-tokens", "/approval-tokens/", "/approval-tokens/abcdefgh23456712"} {
 		resp, body := get(t, srv.URL+path)
@@ -648,6 +674,7 @@ func TestApprovalTokenPagesServeTheShellUnderReview(t *testing.T) {
 // The approval token inline frame runs the SPA's own modules: the bundle
 // carries the form and the rules it shares with /approval-tokens.
 func TestInlineApprovalTokenBundleCarriesTheSharedModules(t *testing.T) {
+	t.Parallel()
 	css, js, err := InlineApprovalTokenBundle()
 	if err != nil {
 		t.Fatal(err)

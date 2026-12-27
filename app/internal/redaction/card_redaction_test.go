@@ -9,10 +9,12 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func TestSharedAdversarialCardCases(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../../tests/fixtures/card_redaction_cases.json")
 	if err != nil {
 		t.Fatal(err)
@@ -30,6 +32,7 @@ func TestSharedAdversarialCardCases(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
 			if c.CardCount != nil && cardCount(c.Input) != *c.CardCount {
 				t.Fatal("decoded card count differs")
 			}
@@ -70,6 +73,7 @@ func TestSharedAdversarialCardCases(t *testing.T) {
 }
 
 func TestSharedIssuerAndIdentifierCases(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../../tests/fixtures/card_issuer_cases.json")
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +90,7 @@ func TestSharedIssuerAndIdentifierCases(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
 			stem := (c.Prefix + strings.Repeat("1", c.Length))[:c.Length-1]
 			pan := ""
 			for i := 0; i < 10; i++ {
@@ -130,6 +135,7 @@ func TestSharedIssuerAndIdentifierCases(t *testing.T) {
 }
 
 func TestPaymentLabelsAcrossPunctuation(t *testing.T) {
+	t.Parallel()
 	for _, spec := range []struct {
 		prefix string
 		length int
@@ -173,6 +179,7 @@ func TestPaymentLabelsAcrossPunctuation(t *testing.T) {
 }
 
 func TestSecurityCodeJSONKeys(t *testing.T) {
+	t.Parallel()
 	for _, label := range []string{"CVV2", "CVC2", "CID", "CSC", "security code", "card code"} {
 		raw, _ := json.Marshal(map[string]any{"number": "4111111111111111", label: json.Number("987")})
 		var result map[string]any
@@ -186,6 +193,7 @@ func TestSecurityCodeJSONKeys(t *testing.T) {
 }
 
 func TestJSONFidelityThroughConversationBatch(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../../tests/fixtures/card_redaction_cases.json")
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +209,7 @@ func TestJSONFidelityThroughConversationBatch(t *testing.T) {
 			continue
 		}
 		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
 			body := conversationTestBatch(c.Input)
 			cleaned, err := ConversationBatch(body, 100000)
 			if err != nil {
@@ -223,6 +232,7 @@ func TestJSONFidelityThroughConversationBatch(t *testing.T) {
 }
 
 func TestJSONScalarConversationBatchRemainsValid(t *testing.T) {
+	t.Parallel()
 	body, err := ConversationBatch(conversationTestBatch("4111111111111111\n"), 10000)
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +249,7 @@ func TestJSONScalarConversationBatchRemainsValid(t *testing.T) {
 }
 
 func TestAllCardLengthsWithAdjacentCode(t *testing.T) {
+	t.Parallel()
 	for length := 13; length <= 19; length++ {
 		issuer := "6"
 		if length == 13 || length == 16 || length == 19 {
@@ -268,15 +279,45 @@ func TestAllCardLengthsWithAdjacentCode(t *testing.T) {
 	}
 }
 
+var testGzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+var testGzipReaderPool = sync.Pool{}
+
 func conversationTestBatch(s string) []byte {
 	var out bytes.Buffer
-	w := gzip.NewWriter(&out)
+	w := testGzipWriterPool.Get().(*gzip.Writer)
+	w.Reset(&out)
 	_, _ = w.Write([]byte(s))
 	_ = w.Close()
+	testGzipWriterPool.Put(w)
 	return out.Bytes()
 }
 
+func gunzipTestBatch(data []byte) ([]byte, error) {
+	r, _ := testGzipReaderPool.Get().(*gzip.Reader)
+	if r == nil {
+		var err error
+		r, err = gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+	} else if err := r.Reset(bytes.NewReader(data)); err != nil {
+		testGzipReaderPool.Put(r)
+		return nil, err
+	}
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	testGzipReaderPool.Put(r)
+	return out, err
+}
+
 func TestConversationCardBoundary(t *testing.T) {
+	t.Parallel()
 	for _, number := range []string{"4111111111111111", "4111-1111-1111-1111", "4111 1111 1111 1111", `\u0034` + strings.Repeat("1", 15)} {
 		body := conversationTestBatch(`{"line":{"text":"` + number + `", "cvv":987,"id":"4111111111111112"}}`)
 		cleaned, err := ConversationBatch(body, 100000)
@@ -293,6 +334,7 @@ func TestConversationCardBoundary(t *testing.T) {
 }
 
 func TestConversationCardBoundaryRejectsInvalidAndOversize(t *testing.T) {
+	t.Parallel()
 	if _, err := ConversationBatch([]byte("bad"), 100); err == nil {
 		t.Fatal("accepted invalid gzip")
 	}
@@ -302,6 +344,7 @@ func TestConversationCardBoundaryRejectsInvalidAndOversize(t *testing.T) {
 }
 
 func TestNestedEscapedConversationJSON(t *testing.T) {
+	t.Parallel()
 	inner := strings.ReplaceAll(`{"number":"4111111111111111","cvv":"987"}`, "1", `\u0031`)
 	line, _ := json.Marshal(map[string]any{"result": inner})
 	cleaned, err := ConversationBatch(conversationTestBatch(string(line)), 100000)
@@ -324,6 +367,7 @@ func TestNestedEscapedConversationJSON(t *testing.T) {
 // An adjacent-code edit used to overlap the next card reading, which made
 // applyCardEdits slice behind its cursor and panic every upload that held it.
 func TestOverlappingCodeAndCardEditsMergeWithoutLeaking(t *testing.T) {
+	t.Parallel()
 	line := `{"text":"4111 1111 1111 1111 - 012 0000 004242 4242 4242 4242 done"}` + "\n"
 	edits := cardRedactionEdits(line, true)
 	for i := 1; i < len(edits); i++ {
@@ -350,6 +394,7 @@ func TestOverlappingCodeAndCardEditsMergeWithoutLeaking(t *testing.T) {
 }
 
 func TestAdjacentCodeChainFollowedByIssuerValidCard(t *testing.T) {
+	t.Parallel()
 	// Published sandbox Visa recipes, constructed at runtime.
 	first := "4" + strings.Repeat("1", 15)
 	second := strings.Repeat("42", 8)
@@ -373,6 +418,7 @@ func TestAdjacentCodeChainFollowedByIssuerValidCard(t *testing.T) {
 }
 
 func TestPDWTokenRedaction(t *testing.T) {
+	t.Parallel()
 	token := `pdw_` + strings.Repeat(`a`, 16) + `_` + strings.Repeat(`B`, 40)
 	want := `pdw_` + strings.Repeat(`a`, 16) + `_` + credentialMarker("pdw_token", strings.Repeat(`B`, 40))
 	for _, value := range []string{token, `{"text":"` + token + `"}`} {

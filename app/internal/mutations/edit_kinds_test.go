@@ -181,6 +181,7 @@ func refusal(t *testing.T, err error) (int, string) {
 }
 
 func TestLabelContactNoteAndDriveEditsAreStoredByTheirRules(t *testing.T) {
+	t.Parallel()
 	seen := map[string]bool{}
 	for _, k := range organizedKinds() {
 		seen[k.kind] = true
@@ -253,6 +254,7 @@ func TestLabelContactNoteAndDriveEditsAreStoredByTheirRules(t *testing.T) {
 // What a form offers follows what was proposed: how a note is written, a
 // contact that is deleted, the people a file is shared with.
 func TestAFormOffersOnlyWhatTheChangeHolds(t *testing.T) {
+	t.Parallel()
 	paths := func(kind string, raw map[string]any) []string {
 		out := []string{}
 		descriptor := editDescriptor(storedKind(t, kind, raw))
@@ -307,6 +309,7 @@ func TestAFormOffersOnlyWhatTheChangeHolds(t *testing.T) {
 // from the contact, and the form says so. Only a field left wholly blank stays
 // the contact's own.
 func TestAContactsFormSaysWhatABlankPartDoes(t *testing.T) {
+	t.Parallel()
 	person := map[string]any{"names": rows(map[string]any{"givenName": "Alex", "middleName": "Q", "familyName": "Rivera"}), "organizations": rows(map[string]any{"name": "Example Co", "title": "Lead"}),
 		"emailAddresses": rows(map[string]any{"value": "alex@example.com", "type": "work"}), "biographies": rows(map[string]any{"value": "Example"})}
 	before := storedKind(t, GooglePeopleContactsOperation, map[string]any{"account": kindsAccount, "operations": rows(map[string]any{"op": "update_contact", "resource_name": "people/example", "etag": "etag-1", "person": person})})
@@ -347,6 +350,7 @@ func TestAContactsFormSaysWhatABlankPartDoes(t *testing.T) {
 // A row goes back as it is stored, with only its columns changed: a key no form
 // shows is not saved, even an empty one.
 func TestAnEditedRowKeepsOnlyWhatIsStoredAndItsColumns(t *testing.T) {
+	t.Parallel()
 	field := editField{Path: "emails", Label: "Emails", Add: true, Columns: typedColumns("Email")}
 	metadata := map[string]any{"primary": true}
 	stored := rows(map[string]any{"value": "alex@example.com", "metadata": metadata}, map[string]any{"value": "sam@example.com"})
@@ -372,6 +376,7 @@ func TestAnEditedRowKeepsOnlyWhatIsStoredAndItsColumns(t *testing.T) {
 // The database cannot hold a NUL, so an edit with one is refused as wrong
 // rather than failing as it is saved.
 func TestATextWithANULIsRefused(t *testing.T) {
+	t.Parallel()
 	note := storedKind(t, AppleNotesCreateNoteOperation, map[string]any{"account": kindsAccount, "body": "Example"})
 	labels := storedKind(t, GmailModifyThreadLabelsOperation, map[string]any{"account": kindsAccount, "thread_ids": []any{"thread-1"}, "add_labels": []any{"Example Label"}})
 	for path, tc := range map[string]struct {
@@ -392,6 +397,7 @@ func TestATextWithANULIsRefused(t *testing.T) {
 // A label or filter is judged with the rest of its request: nothing it leaves
 // behind may name a label that no longer arrives, and the refusal says which.
 func TestALabelOrFilterEditIsCheckedAgainstTheRestOfItsRequest(t *testing.T) {
+	t.Parallel()
 	mailbox := gmailMailbox{labels: []gmailLabelRow{{ID: "Label_7", Name: "Example Label", Type: "user"}}}
 	change := func(kind, title string, payload map[string]any) Mutation {
 		return Mutation{Operation: kind, Provider: "gmail", Account: kindsAccount, Title: title, Payload: payload}

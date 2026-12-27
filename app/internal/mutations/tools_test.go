@@ -9,6 +9,7 @@ import (
 // the update shape. The 2026-08-15 gap-year cohort request guessed one that
 // stored fine and then failed at execution with a People API 400.
 func TestMutationHelpDocumentsContactUpdateAndDeleteShapes(t *testing.T) {
+	t.Parallel()
 	var contacts MutationHelpType
 	for _, entry := range MutationHelp().Mutations {
 		if entry.Type == GooglePeopleContactsOperation {
@@ -51,6 +52,7 @@ func TestMutationHelpDocumentsContactUpdateAndDeleteShapes(t *testing.T) {
 }
 
 func TestMutationHelpDocumentsGmailThreadLabelChanges(t *testing.T) {
+	t.Parallel()
 	var labels MutationHelpType
 	for _, entry := range MutationHelp().Mutations {
 		if entry.Type == GmailModifyThreadLabelsOperation {
@@ -76,6 +78,7 @@ func TestMutationHelpDocumentsGmailThreadLabelChanges(t *testing.T) {
 }
 
 func TestMutationHelpForNarrowsToOneTypeOrTheList(t *testing.T) {
+	t.Parallel()
 	one, err := MutationHelpFor(ProposeMutationHelpInput{Type: GmailSendEmailOperation})
 	if err != nil || len(one.Mutations) != 1 || one.Mutations[0].Type != GmailSendEmailOperation || len(one.Mutations[0].Fields) == 0 {
 		t.Fatalf("one type: %#v err=%v", one.Mutations, err)
@@ -97,6 +100,7 @@ func TestMutationHelpForNarrowsToOneTypeOrTheList(t *testing.T) {
 // The help is what an agent reads before replying; it must name the field that
 // picks the parent and not teach the hand-built headers proposals now refuse.
 func TestMutationHelpTeachesReplyToMessageID(t *testing.T) {
+	t.Parallel()
 	one, err := MutationHelpFor(ProposeMutationHelpInput{Type: GmailSendEmailOperation})
 	if err != nil {
 		t.Fatal(err)

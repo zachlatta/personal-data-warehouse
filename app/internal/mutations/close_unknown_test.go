@@ -14,6 +14,7 @@ import (
 )
 
 func TestAClaimOlderThanFifteenMinutesReadsAsUnknown(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
 	for name, c := range map[string]struct {
 		mutation Mutation
@@ -65,6 +66,7 @@ func claimAgo(t *testing.T, f policyFixture, requestID string, age time.Duration
 }
 
 func TestOnlyAReviewerClosesAnUnknownOutcomeAndClosingRunsNothing(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 60)
@@ -146,6 +148,7 @@ func TestOnlyAReviewerClosesAnUnknownOutcomeAndClosingRunsNothing(t *testing.T) 
 // tests/test_lost_answers.py runs every Google and Slack executor against a
 // service whose answer is lost, then this reads what the review shows for each.
 func TestLostAnswersReadAsUnknown(t *testing.T) {
+	t.Parallel()
 	url := os.Getenv("PDW_LOST_ANSWERS_TEST_URL")
 	if url == "" {
 		t.Skip("PDW_LOST_ANSWERS_TEST_URL is not set; tests/test_lost_answers.py runs this")

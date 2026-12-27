@@ -13,6 +13,7 @@ import (
 )
 
 func TestHomeInventoryNamesLayoutsAndNeverCredentialsOrContent(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	outside := t.TempDir()
 	write(t, outside, "elsewhere.db", []byte("x"))
@@ -54,6 +55,7 @@ func TestHomeInventoryNamesLayoutsAndNeverCredentialsOrContent(t *testing.T) {
 }
 
 func TestCredentialNamesAreWithheldAndSessionNamesAreNot(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		"auth.json", "auth-profiles.json", "claude_auth.db", "id_dsa", "id_ed25519.pub", ".pypirc", "service-account.json",
 		"service_account_prod.json", "authorized_keys", "known_hosts", "credentials", "creds.yml", "gcp-key.json", "keys.db",
@@ -75,6 +77,7 @@ func TestCredentialNamesAreWithheldAndSessionNamesAreNot(t *testing.T) {
 }
 
 func TestInventoryIsPublishedOnlyWhileTranscriptsAreMissing(t *testing.T) {
+	t.Parallel()
 	home := museHome(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}

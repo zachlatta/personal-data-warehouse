@@ -18,6 +18,7 @@ import (
 // A resident watcher passes every couple of seconds over thousands of
 // transcripts; only the ones that grew may cost a state lookup and a read.
 func TestRunnerSkipsTranscriptsWhoseSizeAndMtimeDidNotMove(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "6f1a2b3c-1111-2222-3333-444444444444.jsonl")
 	os.WriteFile(transcript, []byte("{\"a\":1}\n"), 0o644)
@@ -49,6 +50,7 @@ func TestRunnerSkipsTranscriptsWhoseSizeAndMtimeDidNotMove(t *testing.T) {
 }
 
 func TestRunnerRereadsAFileWhoseUploadFailed(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.jsonl"), []byte("{\"a\":1}\n"), 0o644)
 	state, _ := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
@@ -74,6 +76,7 @@ func TestRunnerRereadsAFileWhoseUploadFailed(t *testing.T) {
 }
 
 func TestRunnerRereadsAFileItDeferredAtTheLimit(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.jsonl"), []byte("{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"), 0o644)
 	state, _ := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
@@ -90,6 +93,7 @@ func TestRunnerRereadsAFileItDeferredAtTheLimit(t *testing.T) {
 }
 
 func TestRunnerSkipsAnUnchangedOpenClawStore(t *testing.T) {
+	t.Parallel()
 	db, dirs := newOpenClawStore(t, t.TempDir())
 	addEvent(t, db, "sess-1", 0, `{"type":"message","n":0}`)
 	addEvent(t, db, "sess-1", 1, `{"type":"message","n":1}`)
@@ -113,6 +117,7 @@ func TestRunnerSkipsAnUnchangedOpenClawStore(t *testing.T) {
 }
 
 func TestRunnerWatchQuietWhenIdle(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.jsonl"), []byte("{\"a\":1}\n"), 0o644)
 	logger := &common.RecordingLogger{}
@@ -128,6 +133,7 @@ func TestRunnerWatchQuietWhenIdle(t *testing.T) {
 }
 
 func TestRunWatchShipsLinesAppendedDuringTheWindowThenExits(t *testing.T) {
+	t.Parallel()
 	env, root := cliEnv(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
@@ -158,6 +164,7 @@ func TestRunWatchShipsLinesAppendedDuringTheWindowThenExits(t *testing.T) {
 }
 
 func TestRunWatchFailsLoudlyWhenTheAppRefuses(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		env, root := cliEnv(t)
 		args := append([]string{"--watch", "10m", "--interval", "20ms"}, stateArgs(root)...)
@@ -175,6 +182,7 @@ func TestRunWatchFailsLoudlyWhenTheAppRefuses(t *testing.T) {
 }
 
 func TestRunWatchRejectsANonPositiveInterval(t *testing.T) {
+	t.Parallel()
 	env, root := cliEnv(t)
 	code, _, _ := runCLI(t, append([]string{"--watch", "1s", "--interval", "0s"}, stateArgs(root)...), env, ingestclient.Config{BaseURL: "http://x", Token: "t"})
 	if code != 2 {
@@ -183,6 +191,7 @@ func TestRunWatchRejectsANonPositiveInterval(t *testing.T) {
 }
 
 func TestRunWatchRejectsANonPositiveMaxInterval(t *testing.T) {
+	t.Parallel()
 	env, root := cliEnv(t)
 	code, _, _ := runCLI(t, append([]string{"--watch", "1s", "--max-interval", "0s"}, stateArgs(root)...), env, ingestclient.Config{BaseURL: "http://x", Token: "t"})
 	if code != 2 {
@@ -191,6 +200,7 @@ func TestRunWatchRejectsANonPositiveMaxInterval(t *testing.T) {
 }
 
 func TestRunnerReuploadsTruncatedFile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "trunc.jsonl")
 	os.WriteFile(transcript, []byte("{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n"), 0o644)
@@ -217,6 +227,7 @@ func TestRunnerReuploadsTruncatedFile(t *testing.T) {
 // ships nothing, in a running watcher and after a restart; a later append
 // ships only the new line.
 func TestRunnerMtimeOnlyChangeShipsNothingThenAppendShipsTail(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "torn.jsonl")
 	t1 := time.Date(2026, 5, 20, 12, 0, 0, 0, time.UTC)
@@ -286,6 +297,7 @@ func TestRunnerMtimeOnlyChangeShipsNothingThenAppendShipsTail(t *testing.T) {
 // Inside the settle window a source is re-checked rather than remembered, so a
 // store write in the same mtime tick as the read is not missed.
 func TestRunnerDoesNotRememberAnUnsettledSource(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "recent.jsonl")
 	now := time.Date(2026, 5, 21, 12, 0, 10, 0, time.UTC)
@@ -321,6 +333,7 @@ func TestRunnerDoesNotRememberAnUnsettledSource(t *testing.T) {
 }
 
 func TestRunnerDoesNotReuploadAfterARestart(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "persist.jsonl")
 	oldTime := time.Date(2026, 5, 20, 12, 0, 0, 0, time.UTC)
@@ -358,6 +371,7 @@ func TestRunnerDoesNotReuploadAfterARestart(t *testing.T) {
 }
 
 func TestRunWatchBacksOffFromPassOneWhenAlreadyIdle(t *testing.T) {
+	t.Parallel()
 	env, root := cliEnv(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
@@ -394,6 +408,7 @@ func TestRunWatchBacksOffFromPassOneWhenAlreadyIdle(t *testing.T) {
 // interval. The bubble's clock moves only while every goroutine sleeps, so each
 // landing time is exact however slow the machine is.
 func TestRunWatchResetsToBaseIntervalAfterBackoffOnActivity(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const (
 			interval    = 2 * time.Second
@@ -469,6 +484,7 @@ func TestRunWatchResetsToBaseIntervalAfterBackoffOnActivity(t *testing.T) {
 // Empty directories back off from pass 1, and far-future mtimes are ignored
 // when computing LatestModTime so they cannot defeat backoff.
 func TestRunWatchBacksOffWithNoFilesAndIgnoresFutureMtimes(t *testing.T) {
+	t.Parallel()
 	// 1) Zero files: backs off immediately from pass 1.
 	env, root := cliEnv(t)
 	if err := os.Remove(filepath.Join(root, "claude", "project-a", "11111111-2222-3333-4444-555555555555.jsonl")); err != nil {
@@ -523,6 +539,7 @@ func parseWatchPasses(t *testing.T, out string) int {
 // A transcript modified seconds ago (< idle-after) and already uploaded
 // must keep runWatch at the base interval across multiple idle passes.
 func TestRunWatchStaysAtBaseIntervalForRecentlyModifiedTranscript(t *testing.T) {
+	t.Parallel()
 	env, root := cliEnv(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
@@ -554,9 +571,11 @@ func TestRunWatchStaysAtBaseIntervalForRecentlyModifiedTranscript(t *testing.T) 
 // and transcripts have been idle past --idle-after; the same host without a
 // store backs off from pass 1.
 func TestRunWatchNeverBacksOffWhenOpenClawStorePresent(t *testing.T) {
+	t.Parallel()
 	old := time.Now().Add(-20 * time.Minute)
 
 	t.Run("with_idle_store_stays_at_base_interval", func(t *testing.T) {
+		t.Parallel()
 		root := t.TempDir()
 		db, dirs := newOpenClawStore(t, root)
 		if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
@@ -612,6 +631,7 @@ func TestRunWatchNeverBacksOffWhenOpenClawStorePresent(t *testing.T) {
 	})
 
 	t.Run("without_store_backs_off", func(t *testing.T) {
+		t.Parallel()
 		env, root := cliEnv(t)
 		transcript := filepath.Join(root, "claude", "project-a", "11111111-2222-3333-4444-555555555555.jsonl")
 		if err := os.Chtimes(transcript, old, old); err != nil {
@@ -637,6 +657,7 @@ func TestRunWatchNeverBacksOffWhenOpenClawStorePresent(t *testing.T) {
 // An OpenClaw store with a live WAL file must be skipped under the 2s settle window
 // (signatureOf combines db + wal mtimes; isSettled must check real max mtime, not hash).
 func TestRunnerSkipsOpenClawStoreWithWALUnderSettleWindow(t *testing.T) {
+	t.Parallel()
 	db, dirs := newOpenClawStore(t, t.TempDir())
 	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		t.Fatal(err)
@@ -680,6 +701,7 @@ func TestRunnerSkipsOpenClawStoreWithWALUnderSettleWindow(t *testing.T) {
 
 // argonMetaCache must not cache a failed SQLite read.
 func TestArgonMetaCacheDoesNotCacheFailedSQLiteRead(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "conversation_summaries.db")
 	// Write a corrupt/unreadable SQLite file so the first read fails.
@@ -697,6 +719,7 @@ func TestArgonMetaCacheDoesNotCacheFailedSQLiteRead(t *testing.T) {
 
 // Symlinked .jsonl files must be skipped (matching lstat semantics).
 func TestDiscoverSkipsSymlinkedJSONL(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	realFile := filepath.Join(t.TempDir(), "real.jsonl")
 	os.WriteFile(realFile, []byte("{\"n\":1}\n"), 0o644)
@@ -715,6 +738,7 @@ func TestDiscoverSkipsSymlinkedJSONL(t *testing.T) {
 }
 
 func TestRunnerStateLossReuploadsCleanly(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "loss.jsonl"), []byte("{\"a\":1}\n{\"a\":2}\n"), 0o644)
 	statePath := filepath.Join(t.TempDir(), "s.sqlite")
@@ -747,6 +771,7 @@ func TestRunnerStateLossReuploadsCleanly(t *testing.T) {
 // A state file with or without the last_mtime_ns/last_inode columns an
 // earlier release added ships nothing on upgrade and commits later appends.
 func TestOpenStateAcceptsFileStateWithOrWithoutSignatureColumns(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		createSQL string
@@ -830,6 +855,7 @@ func TestOpenStateAcceptsFileStateWithOrWithoutSignatureColumns(t *testing.T) {
 }
 
 func TestRunnerAttachesArgonSessionMetaLazilyOnChangedTranscript(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	brain := filepath.Join(root, "brain")
 	logs := filepath.Join(brain, "sess-1", ".system_generated", "logs")

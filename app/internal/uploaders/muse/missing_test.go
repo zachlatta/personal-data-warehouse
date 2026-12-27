@@ -18,8 +18,6 @@ const missingSessionID = "9a000000-0000-4000-8000-000000000001"
 // the hook does, and returns the last line: what the heartbeat reports.
 func runMuseLastLine(t *testing.T, args []string, home string, cfg ingestclient.Config) (int, string) {
 	t.Helper()
-	common.OverrideBeforeUploadCheck = func() string { return "" }
-	t.Cleanup(func() { common.OverrideBeforeUploadCheck = nil })
 	env := museEnv(home)
 	var out bytes.Buffer
 	code := Run(args, strings.NewReader(""), &out, &out, func(k string) string { return env[k] }, cfg)
@@ -56,6 +54,7 @@ func rename(t *testing.T, from, to string) {
 }
 
 func TestVanishedTranscriptsFailTheRunAndKeepTheManifest(t *testing.T) {
+	t.Parallel()
 	sessions := filepath.Join("agents", "agent-"+missingSessionID, "sessions")
 	cases := map[string]struct {
 		change func(t *testing.T, home string)
@@ -122,6 +121,7 @@ func TestVanishedTranscriptsFailTheRunAndKeepTheManifest(t *testing.T) {
 }
 
 func TestTheRunRecoversWhenTranscriptsReturn(t *testing.T) {
+	t.Parallel()
 	home := museHome(t)
 	app := testfixtures.NewFakeApp(t)
 	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "secret"}
@@ -140,6 +140,7 @@ func TestTheRunRecoversWhenTranscriptsReturn(t *testing.T) {
 // Each half remembers on its own: the transcript offsets alone (a manifest an
 // older uploader already deleted), or the manifest alone (--no-transcripts).
 func TestEitherStateAloneRemembersTheTranscripts(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		first, then []string
 		want        string
@@ -171,6 +172,7 @@ func TestEitherStateAloneRemembersTheTranscripts(t *testing.T) {
 }
 
 func TestAMuseThatNeverHadTranscriptsIsNotAFailure(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, "MEMORY.md", []byte("# MEMORY\n"))
 	app := testfixtures.NewFakeApp(t)
@@ -183,6 +185,7 @@ func TestAMuseThatNeverHadTranscriptsIsNotAFailure(t *testing.T) {
 }
 
 func TestLayoutNamesOnlyTheCommonestShapes(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	for _, path := range []string{"a/1.db", "a/2.db", "b.txt", "c.txt", "d.txt", "e.txt"} {
 		write(t, home, "agents/"+path, []byte("x"))

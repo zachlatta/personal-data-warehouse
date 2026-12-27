@@ -25,6 +25,7 @@ import (
 // --- version compare -------------------------------------------------------
 
 func TestShouldUpdate(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		current, latest string
 		want            bool
@@ -72,6 +73,7 @@ func TestShouldUpdate(t *testing.T) {
 // release (internal/clirelease), never from api.github.com: GitHub refuses
 // many datacenter and agent-sandbox IPs.
 func TestLatestReleaseReadsTheAppsReleaseProxy(t *testing.T) {
+	t.Parallel()
 	var gotPath string
 	var gotUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +109,7 @@ func TestLatestReleaseReadsTheAppsReleaseProxy(t *testing.T) {
 }
 
 func TestLatestReleaseSurfacesProxyErrors(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -122,6 +125,7 @@ func TestLatestReleaseSurfacesProxyErrors(t *testing.T) {
 // --- AssetFor --------------------------------------------------------------
 
 func TestReleaseAssetForPicksMatchingPlatform(t *testing.T) {
+	t.Parallel()
 	rel := selfupdate.Release{
 		Version: "v1.0.0",
 		Assets: []selfupdate.Asset{
@@ -156,6 +160,7 @@ func TestReleaseAssetForPicksMatchingPlatform(t *testing.T) {
 }
 
 func TestReleaseAssetForUnknownPlatformReturnsFalse(t *testing.T) {
+	t.Parallel()
 	rel := selfupdate.Release{Assets: []selfupdate.Asset{{Name: "pdw-cli_v1.0.0_linux_amd64.tar.gz"}}}
 	if _, ok := rel.AssetFor("windows", "386"); ok {
 		t.Fatal("expected no asset for windows/386")
@@ -163,6 +168,7 @@ func TestReleaseAssetForUnknownPlatformReturnsFalse(t *testing.T) {
 }
 
 func TestReleaseChecksumAsset(t *testing.T) {
+	t.Parallel()
 	rel := selfupdate.Release{Assets: []selfupdate.Asset{
 		{Name: "pdw-cli_v1.0.0_linux_amd64.tar.gz"},
 		{Name: "SHA256SUMS", DownloadURL: "https://x/sums"},
@@ -176,6 +182,7 @@ func TestReleaseChecksumAsset(t *testing.T) {
 // --- DownloadAndVerify -----------------------------------------------------
 
 func TestDownloadAndVerifyExtractsBinaryFromTarGz(t *testing.T) {
+	t.Parallel()
 	bin := []byte("#!/bin/echo pretend binary\nbody bytes\n")
 	tgz := tarGzFile(t, "pdw-cli", bin)
 	sum := sha256.Sum256(tgz)
@@ -213,6 +220,7 @@ func TestDownloadAndVerifyExtractsBinaryFromTarGz(t *testing.T) {
 }
 
 func TestDownloadAndVerifyFailsOnChecksumMismatch(t *testing.T) {
+	t.Parallel()
 	bin := []byte("real bytes")
 	tgz := tarGzFile(t, "pdw-cli", bin)
 	assetName := "pdw-cli_v1.0.0_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
@@ -246,6 +254,7 @@ func TestDownloadAndVerifyFailsOnChecksumMismatch(t *testing.T) {
 }
 
 func TestDownloadAndVerifyRequiresChecksumAsset(t *testing.T) {
+	t.Parallel()
 	assetName := "pdw-cli_v1.0.0_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
 	rel := selfupdate.Release{
 		Version: "v1.0.0",
@@ -258,6 +267,7 @@ func TestDownloadAndVerifyRequiresChecksumAsset(t *testing.T) {
 }
 
 func TestDownloadAndVerifyRequiresPlatformAsset(t *testing.T) {
+	t.Parallel()
 	rel := selfupdate.Release{
 		Version: "v1.0.0",
 		Assets:  []selfupdate.Asset{{Name: "SHA256SUMS", DownloadURL: "http://x"}},
@@ -271,6 +281,7 @@ func TestDownloadAndVerifyRequiresPlatformAsset(t *testing.T) {
 // --- ApplyUpdate -----------------------------------------------------------
 
 func TestApplyUpdateReplacesFileAtomically(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	current := filepath.Join(dir, "pdw-cli")
 	if err := os.WriteFile(current, []byte("OLD"), 0o755); err != nil {
@@ -304,12 +315,14 @@ func TestApplyUpdateReplacesFileAtomically(t *testing.T) {
 }
 
 func TestApplyUpdateRefusesEmptyPath(t *testing.T) {
+	t.Parallel()
 	if _, err := selfupdate.ApplyUpdate("", []byte("x"), "v1.0.0-test"); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestApplyUpdateRefusesEmptyBinary(t *testing.T) {
+	t.Parallel()
 	if _, err := selfupdate.ApplyUpdate(filepath.Join(t.TempDir(), "pdw-cli"), nil, "v1.0.0-test"); err == nil {
 		t.Fatal("expected error")
 	}
@@ -318,6 +331,7 @@ func TestApplyUpdateRefusesEmptyBinary(t *testing.T) {
 // --- AssetName helper ------------------------------------------------------
 
 func TestAssetNameForFormat(t *testing.T) {
+	t.Parallel()
 	got := selfupdate.AssetName("v1.2.3", "linux", "arm64")
 	if got != "pdw-cli_v1.2.3_linux_arm64.tar.gz" {
 		t.Fatalf("AssetName = %q", got)

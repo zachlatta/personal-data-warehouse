@@ -43,6 +43,7 @@ func readWorkflow(t *testing.T) string {
 }
 
 func TestWorkflowExistsAndIsNonEmpty(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	if strings.TrimSpace(body) == "" {
 		t.Fatal("workflow file is empty")
@@ -50,6 +51,7 @@ func TestWorkflowExistsAndIsNonEmpty(t *testing.T) {
 }
 
 func TestWorkflowBuildsAllSupportedPlatforms(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	for _, p := range supportedPlatforms {
 		// The matrix entries appear as two adjacent lines:
@@ -67,6 +69,7 @@ func TestWorkflowBuildsAllSupportedPlatforms(t *testing.T) {
 }
 
 func TestWorkflowAssetNamingMatchesSelfupdate(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// AssetName("${VERSION}", "${GOOS}", "${GOARCH}") expansion in the
 	// workflow's `tar -czf` line. We assert the template is present so the
@@ -85,6 +88,7 @@ func TestWorkflowAssetNamingMatchesSelfupdate(t *testing.T) {
 }
 
 func TestWorkflowPublishesSHA256SUMS(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	if !strings.Contains(body, "SHA256SUMS") {
 		t.Fatal("workflow must publish a SHA256SUMS asset")
@@ -100,6 +104,7 @@ func TestWorkflowPublishesSHA256SUMS(t *testing.T) {
 }
 
 func TestWorkflowInjectsVersionLDFlag(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// Without this, `pdw-cli version` always reports "dev" even from
 	// release artifacts and `pdw-cli update` would loop on every run.
@@ -109,6 +114,7 @@ func TestWorkflowInjectsVersionLDFlag(t *testing.T) {
 }
 
 func TestWorkflowReleasesOnEveryMainCommit(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// Every push to main that touches the app must produce a release so
 	// `pdw-cli update` picks up new versions without waiting for a tag.
@@ -121,6 +127,7 @@ func TestWorkflowReleasesOnEveryMainCommit(t *testing.T) {
 }
 
 func TestWorkflowRunsWhenAnyAppCodeChanges(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	const appPath = `"app/**"`
 	if strings.Count(body, appPath) != 2 {
@@ -132,6 +139,7 @@ func TestWorkflowRunsWhenAnyAppCodeChanges(t *testing.T) {
 }
 
 func TestWorkflowRoutesEveryTrustedJobToRotom(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	for _, label := range []string{
 		"rotom-builder-pdw-cli-test",
@@ -152,6 +160,7 @@ func TestWorkflowRoutesEveryTrustedJobToRotom(t *testing.T) {
 }
 
 func TestWorkflowAlsoReleasesOnPDWCLITags(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// Manually-cut tagged releases keep working alongside per-commit ones.
 	if !strings.Contains(body, "refs/tags/pdw-cli/v") {
@@ -163,6 +172,7 @@ func TestWorkflowAlsoReleasesOnPDWCLITags(t *testing.T) {
 }
 
 func TestWorkflowSkipsReleaseOnPullRequests(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// Fork PRs don't have write perms and we don't want PR builds to clobber
 	// the "latest" release for self-update users. The release job must
@@ -173,6 +183,7 @@ func TestWorkflowSkipsReleaseOnPullRequests(t *testing.T) {
 }
 
 func TestWorkflowForcesReleaseToBeLatest(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// Per-commit versions look like v0.0.<count>-sha.<short>. The "-sha..."
 	// suffix is a semver pre-release identifier, so GitHub would normally
@@ -184,6 +195,7 @@ func TestWorkflowForcesReleaseToBeLatest(t *testing.T) {
 }
 
 func TestWorkflowAssignsMonotonicVersionPerCommit(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// To keep `pdw-cli update` working between untagged commits, the
 	// per-commit version must include a monotonically increasing component
@@ -194,6 +206,7 @@ func TestWorkflowAssignsMonotonicVersionPerCommit(t *testing.T) {
 }
 
 func TestWorkflowSignsDarwinBinariesWithStableIdentity(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// macOS TCC keys Full Disk Access to the binary's code-signing designated
 	// requirement. Unsigned (ad-hoc) darwin release binaries carry a per-build
@@ -214,6 +227,7 @@ func TestWorkflowSignsDarwinBinariesWithStableIdentity(t *testing.T) {
 }
 
 func TestWorkflowSignsBeforePackaging(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// SHA256SUMS is computed from the packaged tarballs, and selfupdate
 	// verifies downloads against it. Signing must therefore happen before the
@@ -229,6 +243,7 @@ func TestWorkflowSignsBeforePackaging(t *testing.T) {
 }
 
 func TestWorkflowPinsRcodesignBySha256(t *testing.T) {
+	t.Parallel()
 	body := readWorkflow(t)
 	// The signer is downloaded at release time; a pinned checksum keeps a
 	// hijacked or moved download from silently signing (or not) our binaries.
@@ -242,6 +257,7 @@ func TestWorkflowPinsRcodesignBySha256(t *testing.T) {
 
 // Local sanity: the platform we're testing on is one selfupdate can install.
 func TestCurrentPlatformIsSupported(t *testing.T) {
+	t.Parallel()
 	for _, p := range supportedPlatforms {
 		if p.GOOS == runtime.GOOS && p.GOARCH == runtime.GOARCH {
 			return

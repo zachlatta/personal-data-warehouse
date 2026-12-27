@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,9 +44,13 @@ var (
 	macRetina = look{image.Pt(2880, 1800), 26, color.Gray{Y: 30}, color.Gray{Y: 215}}
 )
 
+var parsedTestFont = sync.OnceValues(func() (*opentype.Font, error) {
+	return opentype.Parse(goregular.TTF)
+})
+
 func render(t *testing.T, l look, lines ...drawn) image.Image {
 	t.Helper()
-	parsed, err := opentype.Parse(goregular.TTF)
+	parsed, err := parsedTestFont()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +86,7 @@ func check(t *testing.T, content []byte, mime string) []Kind {
 }
 
 func TestCheckImageReadsScreensThatHaveNoTree(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		look  look
 		lines []drawn
@@ -124,6 +130,7 @@ func TestCheckImageReadsScreensThatHaveNoTree(t *testing.T) {
 		}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := check(t, asPNG(t, render(t, tc.look, tc.lines...)), "image/png"); !slices.Equal(got, tc.want) {
 				t.Errorf("kinds = %v, want %v", got, tc.want)
 			}
@@ -133,15 +140,23 @@ func TestCheckImageReadsScreensThatHaveNoTree(t *testing.T) {
 
 // The Macs write HEIC, which Go cannot decode.
 func TestCheckImageReadsAMacsHEIC(t *testing.T) {
-	if got := check(t, probe, "image/heic"); !slices.Equal(got, []Kind{Password}) {
-		t.Fatalf("kinds = %v, want a password", got)
-	}
-	if got := check(t, probe[:len(probe)/2], "image/heic"); !slices.Equal(got, []Kind{Unreadable}) {
-		t.Fatalf("cut short: kinds = %v, want unreadable", got)
-	}
+	t.Parallel()
+	t.Run("valid", func(t *testing.T) {
+		t.Parallel()
+		if got := check(t, probe, "image/heic"); !slices.Equal(got, []Kind{Password}) {
+			t.Fatalf("kinds = %v, want a password", got)
+		}
+	})
+	t.Run("cut short", func(t *testing.T) {
+		t.Parallel()
+		if got := check(t, probe[:len(probe)/2], "image/heic"); !slices.Equal(got, []Kind{Unreadable}) {
+			t.Fatalf("cut short: kinds = %v, want unreadable", got)
+		}
+	})
 }
 
 func TestCheckImageWithholdsWhatItCannotRead(t *testing.T) {
+	t.Parallel()
 	whole := asPNG(t, render(t, macLight, drawn{120, 140, "Example"}))
 	// 60,000 x 60,000 pixels in the header of a few bytes.
 	bomb := bytes.Clone(whole)
@@ -159,6 +174,7 @@ func TestCheckImageWithholdsWhatItCannotRead(t *testing.T) {
 }
 
 func TestCheckImageWithholdsAnImageThatTakesTooLong(t *testing.T) {
+	t.Parallel()
 	guard := &Guard{Timeout: time.Millisecond, Read: func(ctx context.Context, _ []byte, _ string) ([]Segment, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -215,6 +231,7 @@ func TestCheckImageFailsWhenItCannotRun(t *testing.T) {
 }
 
 func TestLegibleReadsGreyAndColourAlike(t *testing.T) {
+	t.Parallel()
 	small := render(t, look{image.Pt(300, 120), 20, color.White, color.Black}, drawn{20, 60, "Example"})
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: 95}); err != nil {

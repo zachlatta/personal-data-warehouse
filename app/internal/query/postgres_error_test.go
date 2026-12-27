@@ -12,6 +12,7 @@ import (
 // ships it as HINT. pgx's PgError.Error() renders only severity/message/code,
 // so that suggestion was being discarded before any caller saw it.
 func TestWithPostgresDiagnosticsSurfacesServerHint(t *testing.T) {
+	t.Parallel()
 	err := withPostgresDiagnostics(&pgconn.PgError{
 		Severity: "ERROR",
 		Code:     "42703",
@@ -29,6 +30,7 @@ func TestWithPostgresDiagnosticsSurfacesServerHint(t *testing.T) {
 }
 
 func TestWithPostgresDiagnosticsSurfacesDetail(t *testing.T) {
+	t.Parallel()
 	err := withPostgresDiagnostics(&pgconn.PgError{
 		Severity: "ERROR",
 		Code:     "22P02",
@@ -44,6 +46,7 @@ func TestWithPostgresDiagnosticsSurfacesDetail(t *testing.T) {
 // The decorated error must still unwrap to the pgconn error so callers can keep
 // matching on SQLSTATE.
 func TestWithPostgresDiagnosticsPreservesUnwrap(t *testing.T) {
+	t.Parallel()
 	original := &pgconn.PgError{Severity: "ERROR", Code: "42703", Message: "boom", Hint: "try again"}
 
 	var pgErr *pgconn.PgError
@@ -53,6 +56,7 @@ func TestWithPostgresDiagnosticsPreservesUnwrap(t *testing.T) {
 }
 
 func TestWithPostgresDiagnosticsPassesThroughOtherErrors(t *testing.T) {
+	t.Parallel()
 	original := errors.New("connection refused")
 	if got := withPostgresDiagnostics(original); got != original {
 		t.Fatalf("non-Postgres error was rewritten: %v", got)

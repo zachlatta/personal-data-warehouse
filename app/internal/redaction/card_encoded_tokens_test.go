@@ -1,18 +1,16 @@
 package redaction
 
 import (
-	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"testing"
 )
 
 func TestRandomEncodedTokensArePreserved(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../../tests/fixtures/card_encoded_token_property.json")
 	if err != nil {
 		t.Fatal(err)
@@ -51,9 +49,14 @@ func TestRandomEncodedTokensArePreserved(t *testing.T) {
 	if config.Iterations < 5000 {
 		t.Fatal("too few encoded property cases")
 	}
+	urlReplacer := strings.NewReplacer("+", "-", "/", "_")
+	numbers := make([]string, len(config.Lengths))
+	for j, n := range config.Lengths {
+		numbers[j] = number(n)
+	}
 	checks := newPropertyChecks()
 	for i := 0; i < config.Iterations; i++ {
-		pan := number(config.Lengths[i%len(config.Lengths)])
+		pan := numbers[i%len(numbers)]
 		left, right, label := text(), text(), config.Labels[i%len(config.Labels)]
 		if i%4 == 3 {
 			label = "CVV-987"
@@ -68,7 +71,7 @@ func TestRandomEncodedTokensArePreserved(t *testing.T) {
 		value := left + before + pan + after + right
 		codec := base64.StdEncoding.Strict()
 		if i%2 == 1 {
-			value = strings.NewReplacer("+", "-", "/", "_").Replace(value)
+			value = urlReplacer.Replace(value)
 			codec = base64.URLEncoding.Strict()
 		}
 		if i%4 == 3 {
@@ -88,12 +91,7 @@ func TestRandomEncodedTokensArePreserved(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			r, err := gzip.NewReader(bytes.NewReader(cleaned))
-			if err != nil {
-				return err
-			}
-			out, err := io.ReadAll(r)
-			r.Close()
+			out, err := gunzipTestBatch(cleaned)
 			if err != nil {
 				return err
 			}
@@ -108,6 +106,7 @@ func TestRandomEncodedTokensArePreserved(t *testing.T) {
 }
 
 func TestMenuCompatibilityRequiresWholeTokenOrRealField(t *testing.T) {
+	t.Parallel()
 	pan := "4" + strings.Repeat("1", 15)
 	for _, label := range []string{"CVV", "CVC2"} {
 		value := "menu" + pan + "/" + label + ": 987"

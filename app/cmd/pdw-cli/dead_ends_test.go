@@ -11,6 +11,7 @@ import (
 // Each case is a dead end real sessions hit in the week to 2026-10-12: the
 // refusal must name the spelling that works, in the same line.
 func TestUnknownFlagNamesTheFlagThatWorks(t *testing.T) {
+	t.Parallel()
 	hit := false
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { hit = true; _, _ = io.WriteString(w, briefSearchBody) })
 	for _, tc := range []struct {
@@ -39,6 +40,7 @@ func TestUnknownFlagNamesTheFlagThatWorks(t *testing.T) {
 }
 
 func TestToolNamesTypedAsCommandsAreRedirected(t *testing.T) {
+	t.Parallel()
 	for cmd, want := range map[string]string{
 		// `pdw connections`: 4 sessions, the MCP tool's name.
 		"connections": "pdw list",
@@ -73,6 +75,7 @@ const deadEndToolList = `{"data":[` +
 // `pdw describe` on an invented name: 20 calls in 18 sessions in the week to
 // 2026-10-12, every one answered only "try 'pdw list'" (a 196-row listing).
 func TestDescribeUnknownToolNamesItsConnectionsRealTools(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, deadEndToolList) })
 	for name, want := range map[string][]string{
 		"skills__skill_create":                {"skills__skill_write", "skills__skill_edit"},
@@ -102,6 +105,7 @@ func TestDescribeUnknownToolNamesItsConnectionsRealTools(t *testing.T) {
 // (muse_file:, gmail_email:, drive_file:, photo: refs), each answered only
 // with get_object's field list.
 func TestGetObjectWithARefSaysHowToReadTheRecord(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected network request") })
 	_, errOut, code := runCLI(t, srv.URL, "", "call", "get_object", "--data", `{"ref":"drive_file:zach@example.com|1abc"}`)
 	if code != 2 {
@@ -117,6 +121,7 @@ func TestGetObjectWithARefSaysHowToReadTheRecord(t *testing.T) {
 // The timeline functions and the MCP-only connections tool, called through
 // `pdw call`, are answered with the CLI command that does the job.
 func TestCallOfTimelineFunctionsAndConnectionsRedirects(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected network request") })
 	for tool, want := range map[string]string{
 		"timeline__search_text":       "pdw search",
@@ -134,6 +139,7 @@ func TestCallOfTimelineFunctionsAndConnectionsRedirects(t *testing.T) {
 // kept typing it anyway (10 refusals in 9 sessions over 2026-10-10..13): each
 // was a failed SQL call that cost a turn. It is now simply --output.
 func TestSQLAcceptsFormatAsOutput(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"rows":[{"x":1}]}}`)
 	})
@@ -161,6 +167,7 @@ func TestSQLAcceptsFormatAsOutput(t *testing.T) {
 // call was `pdw query "<sql>"`. A tool name typed as a command is redirected
 // even when it carries --help, and so is `pdw call <first-class tool> --help`.
 func TestToolNameRedirectsWinOverHelp(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"query", "--help"},
 		{"query", "-h"},

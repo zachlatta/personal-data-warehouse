@@ -38,6 +38,7 @@ func encryptChromiumValue(t *testing.T, plaintext string, key []byte, domainHash
 }
 
 func TestDecryptChromiumValueRoundTrip(t *testing.T) {
+	t.Parallel()
 	key := pbkdf2SHA1([]byte("test-password"), chromiumKDFSalt, chromiumKDFIterations, chromiumKDFKeyLen)
 
 	// Legacy layout: no domain-hash prefix.
@@ -63,6 +64,7 @@ func TestDecryptChromiumValueRoundTrip(t *testing.T) {
 }
 
 func TestDecryptChromiumValueNonV10IsPassthrough(t *testing.T) {
+	t.Parallel()
 	got, err := decryptChromiumValue([]byte("plainvalue"), make([]byte, 16))
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +77,7 @@ func TestDecryptChromiumValueNonV10IsPassthrough(t *testing.T) {
 // PBKDF2-HMAC-SHA1 RFC 6070-style sanity vector: P="password", S="salt",
 // c=1, dkLen=20 -> 0c60c80f961f0e71f3a9b524af6012062fe037a6.
 func TestPBKDF2SHA1KnownVector(t *testing.T) {
+	t.Parallel()
 	dk := pbkdf2SHA1([]byte("password"), []byte("salt"), 1, 20)
 	if hex.EncodeToString(dk) != "0c60c80f961f0e71f3a9b524af6012062fe037a6" {
 		t.Fatalf("unexpected dk %x", dk)
@@ -82,6 +85,7 @@ func TestPBKDF2SHA1KnownVector(t *testing.T) {
 }
 
 func TestResolveClaudeDesktopAccount(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		env  map[string]string
 		want string
@@ -101,6 +105,7 @@ func TestResolveClaudeDesktopAccount(t *testing.T) {
 }
 
 func TestPushClaudeCredentialSignsAndPosts(t *testing.T) {
+	t.Parallel()
 	const token = "shared-secret-token"
 	verifier := pdwauth.NewService([]byte(token), time.Now)
 
@@ -140,6 +145,7 @@ func TestPushClaudeCredentialSignsAndPosts(t *testing.T) {
 }
 
 func TestPushClaudeCredentialRejectsBadStatus(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = io.WriteString(w, "invalid or expired upload link")

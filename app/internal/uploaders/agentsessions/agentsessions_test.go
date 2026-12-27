@@ -16,6 +16,7 @@ import (
 )
 
 func TestSessionIDs(t *testing.T) {
+	t.Parallel()
 	if got := ClaudeSessionID("6f1a2b3c-1111-2222-3333-444444444444.jsonl"); got != "6f1a2b3c-1111-2222-3333-444444444444" {
 		t.Fatalf("claude = %q", got)
 	}
@@ -37,6 +38,7 @@ func TestSessionIDs(t *testing.T) {
 }
 
 func TestDiscoverFindsEveryToolAndIgnoresSidecars(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	claude := filepath.Join(root, "claude", "proj-a")
 	codex := filepath.Join(root, "codex", "2025", "06")
@@ -76,6 +78,7 @@ func TestDiscoverFindsEveryToolAndIgnoresSidecars(t *testing.T) {
 }
 
 func TestStateRoundTripsAndResetsOnAccountChange(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.sqlite")
 	state, err := OpenState(path, "z@x")
 	if err != nil {
@@ -132,6 +135,7 @@ func newRunner(t *testing.T, root string, uploads *fakeUploads, state *State) *R
 }
 
 func TestRunnerUploadsNewLinesThenOnlyAppendedLines(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "6f1a2b3c-1111-2222-3333-444444444444.jsonl")
 	os.WriteFile(transcript, []byte("{\"a\":1}\n{\"a\":2}\n"), 0o644)
@@ -173,6 +177,7 @@ func TestRunnerUploadsNewLinesThenOnlyAppendedLines(t *testing.T) {
 }
 
 func TestRunnerIgnoresTrailingPartialLineAndSkipsBlankOrBadLines(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "s.jsonl"), []byte("{\"a\":1}\n\nnot json\n{\"a\":2"), 0o644)
 	uploads := &fakeUploads{}
@@ -190,6 +195,7 @@ func TestRunnerIgnoresTrailingPartialLineAndSkipsBlankOrBadLines(t *testing.T) {
 }
 
 func TestRunnerRespectsLimitAndDefersRemainder(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.jsonl"), []byte("{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"), 0o644)
 	state, _ := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
@@ -213,6 +219,7 @@ func TestRunnerRespectsLimitAndDefersRemainder(t *testing.T) {
 }
 
 func TestRunnerFullModeReuploadsEverything(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.jsonl"), []byte("{\"n\":1}\n"), 0o644)
 	state, _ := OpenState(filepath.Join(t.TempDir(), "s.sqlite"), "z@x")
@@ -228,6 +235,7 @@ func TestRunnerFullModeReuploadsEverything(t *testing.T) {
 }
 
 func TestRunnerCoalescesFilesAndCommitsEachAtBatchBoundaries(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.jsonl"), []byte("{\"n\":1}\n{\"n\":2}\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "b.jsonl"), []byte("{\"n\":3}\n{\"n\":4}\n{\"n\":5}\n"), 0o644)
@@ -251,6 +259,7 @@ func TestRunnerCoalescesFilesAndCommitsEachAtBatchBoundaries(t *testing.T) {
 }
 
 func TestRunnerBlockedByNetworkGuardBeforeAnyUpload(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.jsonl"), []byte("{\"n\":1}\n"), 0o644)
 	uploads := &fakeUploads{}

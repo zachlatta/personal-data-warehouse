@@ -41,10 +41,15 @@ func cliEnv(t *testing.T) (map[string]string, string) {
 	return env, root
 }
 
+func TestMain(m *testing.M) {
+	common.OverrideBeforeUploadCheck = func() string { return "" }
+	code := m.Run()
+	common.OverrideBeforeUploadCheck = nil
+	os.Exit(code)
+}
+
 func runCLI(t *testing.T, args []string, env map[string]string, cfg ingestclient.Config) (int, string, string) {
 	t.Helper()
-	common.OverrideBeforeUploadCheck = func() string { return "" }
-	t.Cleanup(func() { common.OverrideBeforeUploadCheck = nil })
 	var out, errOut bytes.Buffer
 	code := Run(args, strings.NewReader(""), &out, &errOut, func(k string) string { return env[k] }, cfg)
 	return code, out.String(), errOut.String()
@@ -143,8 +148,9 @@ func TestRunReportsABlockedNetworkAsADeliberateSkip(t *testing.T) {
 	env, root := cliEnv(t)
 	app := testfixtures.NewFakeApp(t)
 	var out, errOut bytes.Buffer
+	prev := common.OverrideBeforeUploadCheck
 	common.OverrideBeforeUploadCheck = func() string { return "blocked hardware port: iPhone USB" }
-	defer func() { common.OverrideBeforeUploadCheck = nil }()
+	defer func() { common.OverrideBeforeUploadCheck = prev }()
 	code := Run(stateArgs(root), strings.NewReader(""), &out, &errOut, func(k string) string { return env[k] }, ingestclient.Config{BaseURL: app.URL(), Token: "secret"})
 	if code != 0 || !strings.Contains(out.String(), "Agent sessions upload skipped: blocked hardware port: iPhone USB") {
 		t.Fatalf("code=%d out=%q", code, out.String())

@@ -13,6 +13,7 @@ import (
 // sent three approved replies as new threads: an In-Reply-To with no thread id
 // makes Gmail start a new conversation.
 func TestProposeMutationRefusesHandBuiltReplyHeaders(t *testing.T) {
+	t.Parallel()
 	cases := map[string]map[string]any{
 		"in_reply_to without a thread": {
 			"message": map[string]any{
@@ -61,6 +62,7 @@ func TestProposeMutationRefusesHandBuiltReplyHeaders(t *testing.T) {
 }
 
 func TestProposeMutationRefusesAReplyThatIsAlsoAForward(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	_, err := NewService(store, Config{}).ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "Reply", Reason: "test",
@@ -79,6 +81,7 @@ func TestProposeMutationRefusesAReplyThatIsAlsoAForward(t *testing.T) {
 }
 
 func TestProposeMutationKeepsReplyToMessageIDOnEveryVariant(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{ID: "req-reply", Status: "pending_review"}}
 	_, err := NewService(store, Config{}).ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "Reply", Reason: "test",
@@ -113,6 +116,7 @@ func TestProposeMutationKeepsReplyToMessageIDOnEveryVariant(t *testing.T) {
 // The parent row is the message named, not the thread's latest: in each of
 // the three detached replies the latest message was a private aside.
 func TestApplyGmailReplyParentRowsThreadsAndQuotesThePinnedMessage(t *testing.T) {
+	t.Parallel()
 	mutations := []storedMutation{{
 		Provider: "gmail", Operation: GmailSendEmailOperation, Account: "zach@example.test",
 		Payload: map[string]any{
@@ -158,6 +162,7 @@ func TestApplyGmailReplyParentRowsThreadsAndQuotesThePinnedMessage(t *testing.T)
 }
 
 func TestApplyGmailReplyParentRowsRefusesAnUnknownOrMismatchedParent(t *testing.T) {
+	t.Parallel()
 	reply := func(message map[string]any) []storedMutation {
 		base := map[string]any{"to": []string{"a@example.test"}, "subject": "Re: Demo", "body_text": "Yes."}
 		for key, value := range message {
@@ -186,6 +191,7 @@ func TestApplyGmailReplyParentRowsRefusesAnUnknownOrMismatchedParent(t *testing.
 }
 
 func TestEmailPreviewModeTreatsReplyToMessageIDAsAReply(t *testing.T) {
+	t.Parallel()
 	if mode := emailPreviewMode(map[string]any{"reply_to_message_id": "ask-1"}); mode != "reply" {
 		t.Fatalf("mode = %q", mode)
 	}

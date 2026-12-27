@@ -11,6 +11,7 @@ import (
 // The real codec, on the Macs that run the uploader: a boxed frame survives
 // the round trip through sips in each format a Mac or the Android phone writes.
 func TestSystemCodecRedrawsHEICAndAVIF(t *testing.T) {
+	t.Parallel()
 	src := image.NewRGBA(image.Rect(0, 0, 64, 32))
 	for i := range src.Pix {
 		src.Pix[i] = 0xff // white

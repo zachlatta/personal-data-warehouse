@@ -8,6 +8,7 @@ import (
 )
 
 func TestMutationHelpAnswersGuessedTypeFields(t *testing.T) {
+	t.Parallel()
 	var help interface {
 		Invoke(context.Context, json.RawMessage) (any, bool, error)
 	}

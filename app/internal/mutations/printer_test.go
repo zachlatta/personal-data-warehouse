@@ -36,6 +36,7 @@ func printEntry(extra map[string]any) map[string]any {
 }
 
 func TestProposePrintDocumentStoresTheBytesAndAPreview(t *testing.T) {
+	t.Parallel()
 	service, store := printService(t)
 	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
 		Title: "Print the boarding pass", Reason: "flight tomorrow",
@@ -80,6 +81,7 @@ func TestProposePrintDocumentStoresTheBytesAndAPreview(t *testing.T) {
 }
 
 func TestPrintDocumentTitleNamesPagesAndCopies(t *testing.T) {
+	t.Parallel()
 	doc := printDocument{Filename: "a.pdf", PageCount: 1, Copies: 1}
 	if got := printDocumentTitle(doc); got != "Print a.pdf (1 page) on the home Brother" {
 		t.Fatalf("title = %q", got)
@@ -91,6 +93,7 @@ func TestPrintDocumentTitleNamesPagesAndCopies(t *testing.T) {
 }
 
 func TestProposePrintDocumentStoresReviewedSidesAndSheets(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		sides  string
 		pages  int
@@ -126,6 +129,7 @@ func TestProposePrintDocumentStoresReviewedSidesAndSheets(t *testing.T) {
 }
 
 func TestProposePrintDocumentRefusesWhatCannotPrint(t *testing.T) {
+	t.Parallel()
 	big := base64.StdEncoding.EncodeToString(append([]byte("%PDF-"), make([]byte, maxPrintDocumentBytes)...))
 	for _, tc := range []struct {
 		extra map[string]any
@@ -159,6 +163,7 @@ func TestProposePrintDocumentRefusesWhatCannotPrint(t *testing.T) {
 }
 
 func TestReviewReadsLeaveThePDFBytesOut(t *testing.T) {
+	t.Parallel()
 	mutations := hydratePrintDocuments([]Mutation{
 		{Operation: PrinterPrintDocumentOperation, Payload: map[string]any{"filename": "a.pdf", "data_base64": "JVBERi0=", "sha256": "abc"}},
 		{Operation: GmailSendEmailOperation, Payload: map[string]any{"data_base64": "kept"}},
@@ -172,6 +177,7 @@ func TestReviewReadsLeaveThePDFBytesOut(t *testing.T) {
 }
 
 func TestMutationHelpDocumentsPrinting(t *testing.T) {
+	t.Parallel()
 	help, err := MutationHelpFor(ProposeMutationHelpInput{Type: PrinterPrintDocumentOperation})
 	if err != nil || len(help.Mutations) != 1 {
 		t.Fatalf("help: %#v err=%v", help, err)

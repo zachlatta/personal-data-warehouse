@@ -223,6 +223,7 @@ var reviewRoutes = []string{
 }
 
 func TestOnlyAReviewerPrincipalReachesAReviewRoute(t *testing.T) {
+	t.Parallel()
 	nonReviewers := map[string]func(http.Handler) http.Handler{
 		"no principal": unauthenticated,
 		"agent token":  asPrincipal(auth.Principal{Scope: auth.ScopeAgent, TokenID: "agenttoken", ClientName: "pixel"}),
@@ -315,6 +316,7 @@ func pendingFixture() Request {
 }
 
 func TestAPIListFiltersByStatusAndRejectsUnknownStatus(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(pendingFixture(), Request{ID: "req-2", Status: "rejected"})
 	srv := newAPIServer(t, store)
 
@@ -358,6 +360,7 @@ func TestAPIListFiltersByStatusAndRejectsUnknownStatus(t *testing.T) {
 }
 
 func TestAPIGetReturnsMutationsAndNotFound(t *testing.T) {
+	t.Parallel()
 	srv := newAPIServer(t, newAPIFakeStore(pendingFixture()))
 	resp, _ := http.Get(srv.URL + APIPath + "/requests/req-1")
 	body := decodeBody(t, resp)
@@ -380,6 +383,7 @@ func TestAPIGetReturnsMutationsAndNotFound(t *testing.T) {
 }
 
 func TestAPIApproveRejectAndRemoveUseAnAppActor(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(pendingFixture(), Request{ID: "req-3", Status: "pending_review"})
 	srv := newAPIServer(t, store)
 
@@ -439,6 +443,7 @@ func TestAPIApproveRejectAndRemoveUseAnAppActor(t *testing.T) {
 }
 
 func TestProposeCallsTheRequestCreatedHook(t *testing.T) {
+	t.Parallel()
 	var got Request
 	store := &recordingCreateStore{apiFakeStore: newAPIFakeStore()}
 	svc := NewService(store, Config{BaseURL: "https://pdw.example", GmailAccounts: []string{"zach@example.test"}})
@@ -518,6 +523,7 @@ func sendEmailFixture() Request {
 // did; the JSON twin has to accept the same fields and hand the store the same
 // normalized input.
 func TestAPIUpdateEmailNormalizesTheMessageAndUsesTheAppActor(t *testing.T) {
+	t.Parallel()
 	store := &supersedingStore{apiFakeStore: newAPIFakeStore(sendEmailFixture())}
 	srv := newAPIServer(t, store)
 	body := `{"delivery_mode":"draft","selected_variant_id":"variant-1","message":{"to":"a@example.test, b@example.test","cc":["c@example.test"],"subject":"  Re: quote ","body_text":"hi","body_html":"<p>hi</p>","reply_to_thread_id":"t-9","references":"<x@y>\n<z@y>"}}`
@@ -571,6 +577,7 @@ func TestAPIUpdateEmailNormalizesTheMessageAndUsesTheAppActor(t *testing.T) {
 // store, and reports whether the control applies at all (can_supersede), so
 // no client has to keep its own copy of the supersedable status list.
 func TestAPISupersedeRecordsTheReplacementAndValidatesInput(t *testing.T) {
+	t.Parallel()
 	store := &supersedingStore{apiFakeStore: newAPIFakeStore(
 		Request{ID: "req-old", Status: "failed_terminal", Title: "Old"},
 		Request{ID: "req-pending", Status: "pending_review", Title: "Pending"},
@@ -611,6 +618,7 @@ func TestAPISupersedeRecordsTheReplacementAndValidatesInput(t *testing.T) {
 // split off, and the thread being replied to. Computing that once, server-side,
 // keeps every client (web, iOS) from re-deriving it differently.
 func TestAPIGetRendersTheGmailEmailView(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(sendEmailFixture())
 	srv := newAPIServer(t, store)
 	body := decodeBody(t, mustGet(t, srv.URL+APIPath+"/requests/req-email"))
@@ -653,6 +661,7 @@ func TestAPIGetRendersTheGmailEmailView(t *testing.T) {
 // them as paragraphs. On 2026-09-29 editor_text dropped the blank lines, and
 // two replies the reviewer edited went out as one run-on block.
 func TestGmailEmailViewEditorTextKeepsParagraphs(t *testing.T) {
+	t.Parallel()
 	view := gmailEmailMessageView(map[string]any{
 		"to":        []any{"a@example.test"},
 		"subject":   "Re: hi",
@@ -665,6 +674,7 @@ func TestGmailEmailViewEditorTextKeepsParagraphs(t *testing.T) {
 
 // The merged email (payload message + preview) is what a read-only review shows.
 func TestGmailEmailViewSplitsSignatureAndQuoteFromTheBody(t *testing.T) {
+	t.Parallel()
 	view := gmailEmailView(sendEmailFixture().Mutations[0])
 	if view["delivery_mode"] != "send" {
 		t.Fatalf("delivery_mode = %v", view["delivery_mode"])
@@ -697,6 +707,7 @@ func TestGmailEmailViewSplitsSignatureAndQuoteFromTheBody(t *testing.T) {
 }
 
 func TestAPIListHonorsALimit(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(pendingFixture())
 	srv := newAPIServer(t, store)
 	mustGet(t, srv.URL+APIPath+"/requests?limit=120")
@@ -736,6 +747,7 @@ func bigRequestFixture(count int) Request {
 }
 
 func TestAPIGetReturnsOnePageOfMutations(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(bigRequestFixture(120))
 	srv := newAPIServer(t, store)
 
@@ -769,6 +781,7 @@ func TestAPIGetReturnsOnePageOfMutations(t *testing.T) {
 }
 
 func TestAPIGetRefusesAMalformedPage(t *testing.T) {
+	t.Parallel()
 	srv := newAPIServer(t, newAPIFakeStore(bigRequestFixture(3)))
 	for _, query := range []string{"limit=0", "limit=-1", "limit=abc", fmt.Sprintf("limit=%d", apiMaxMutationPage+1), "offset=-1", "offset=x"} {
 		resp, _ := http.Get(srv.URL + APIPath + "/requests/req-big?" + query)
@@ -780,6 +793,7 @@ func TestAPIGetRefusesAMalformedPage(t *testing.T) {
 }
 
 func TestAPIDecisionAnswersWithTheFirstPage(t *testing.T) {
+	t.Parallel()
 	store := newAPIFakeStore(bigRequestFixture(120))
 	srv := newAPIServer(t, store)
 	resp, _ := http.Post(srv.URL+APIPath+"/requests/req-big/approve", "application/json", nil)
@@ -793,6 +807,7 @@ func TestAPIDecisionAnswersWithTheFirstPage(t *testing.T) {
 }
 
 func TestAPIPrintPreviewCarriesASignedInlinePDFURL(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	req, _ := samplePrintRequest("req-print", StatusPendingReview)
 	store := newAPIFakeStore(req)

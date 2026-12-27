@@ -10,6 +10,7 @@ import (
 // The ladder is one contract with Python's derive_request_status: both read
 // tests/contracts/request_status_ladder.json.
 func TestDeriveRequestStatusMatchesTheSharedLadder(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../../tests/contracts/request_status_ladder.json")
 	if err != nil {
 		t.Fatal(err)

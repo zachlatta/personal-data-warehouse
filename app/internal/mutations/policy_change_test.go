@@ -16,6 +16,7 @@ func widensOn(t *testing.T, old, next Policy) []string {
 }
 
 func TestLoweringTheMinimumFrom55To50IsNotANarrowing(t *testing.T) {
+	t.Parallel()
 	old := heatingPolicy(PolicyModeEnforce)
 	next := heatingPolicy(PolicyModeEnforce)
 	next.Match["heat_setpoint"] = FieldRule{Min: floatPtr(50), Max: floatPtr(72)}
@@ -25,6 +26,7 @@ func TestLoweringTheMinimumFrom55To50IsNotANarrowing(t *testing.T) {
 }
 
 func TestOnlyProvableNarrowingsNarrow(t *testing.T) {
+	t.Parallel()
 	base := func() Policy { return heatingPolicy(PolicyModeEnforce) }
 	narrow := map[string]func(*Policy){
 		"raise the minimum":  func(p *Policy) { p.Match["heat_setpoint"] = FieldRule{Min: floatPtr(58), Max: floatPtr(72)} },
@@ -81,6 +83,7 @@ func TestOnlyProvableNarrowingsNarrow(t *testing.T) {
 }
 
 func TestAForbiddenTypeIsRefusedAtProposeTimeWithAClearError(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{})
 	for _, operation := range []string{"garage_door.open", "door_lock.unlock", "lock.set_state", "payment.send", "payments.transfer"} {
@@ -103,6 +106,7 @@ func TestAForbiddenTypeIsRefusedAtProposeTimeWithAClearError(t *testing.T) {
 }
 
 func TestAPolicySpecIsValidatedStrictly(t *testing.T) {
+	t.Parallel()
 	good := map[string]any{
 		"id": "heating-winter", "operation": ResideoSetThermostatOperation, "account": "home",
 		"match":  map[string]any{"heat_setpoint": map[string]any{"min": 55, "max": 72}, "hold": map[string]any{"in": []any{"permanent"}}},
@@ -140,6 +144,7 @@ func TestAPolicySpecIsValidatedStrictly(t *testing.T) {
 }
 
 func TestPolicyChangesEndToEnd(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	agent := auth.WithPrincipal(ctx, auth.Principal{Scope: auth.ScopeAgent, TokenID: f.tokenID, ClientName: "wf:heating-winter"})
@@ -238,6 +243,7 @@ func TestPolicyChangesEndToEnd(t *testing.T) {
 // policy and grants it to a workflow token. It waits for Zach whole; his
 // approval applies both, in order.
 func TestANewPolicyAndItsGrantTravelInOneRequest(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	agent := auth.WithPrincipal(ctx, auth.Principal{Scope: auth.ScopeFull, TokenID: "tok_host", ClientName: "test-host"})
@@ -280,6 +286,7 @@ func TestANewPolicyAndItsGrantTravelInOneRequest(t *testing.T) {
 // whichever runs second sees the other's result: the grant ends at the
 // earlier expiry, and a change that no longer narrows waits for Zach.
 func TestConcurrentGrantNarrowingsNeverLengthenTheGrant(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	agent := auth.WithPrincipal(ctx, auth.Principal{Scope: auth.ScopeAgent, TokenID: f.tokenID, ClientName: "wf:heating-winter"})
@@ -321,6 +328,7 @@ func TestConcurrentGrantNarrowingsNeverLengthenTheGrant(t *testing.T) {
 }
 
 func TestANarrowingIsReportedQuietlyThroughTheOutbox(t *testing.T) {
+	t.Parallel()
 	alert := PolicyOutcomeAlert(PolicyOutcome{Kind: PolicyOutcomeNarrowed, Request: Request{ID: "req-n", Title: "Turn heating-winter off", Reason: "Guests are staying."}})
 	if !strings.HasPrefix(stringFromAny(alert["title"]), "Policy narrowed: ") || alert["quiet"] != true || alert["route"] != "/mutations/req-n" || alert["adapter"] != PolicyOutcomeAdapter {
 		t.Fatalf("alert %#v", alert)
@@ -331,6 +339,7 @@ func TestANarrowingIsReportedQuietlyThroughTheOutbox(t *testing.T) {
 // two values "a" and "b") is still a widening: the verdict is never decided
 // by how the diff is displayed.
 func TestAWideningThatPrintsLikeTheOldRuleIsStillAWidening(t *testing.T) {
+	t.Parallel()
 	old := heatingPolicy(PolicyModeEnforce)
 	old.Match["hold"] = FieldRule{In: []any{"a b"}}
 	next := heatingPolicy(PolicyModeEnforce)
@@ -341,6 +350,7 @@ func TestAWideningThatPrintsLikeTheOldRuleIsStillAWidening(t *testing.T) {
 }
 
 func TestAllowedValuesPrintUnambiguously(t *testing.T) {
+	t.Parallel()
 	if got := describeRule(FieldRule{In: []any{"a b"}}); got != `one of ["a b"]` {
 		t.Fatalf("%s", got)
 	}

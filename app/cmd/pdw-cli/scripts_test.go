@@ -10,6 +10,7 @@ import (
 )
 
 func TestRunSendsSourceToServerAndFencesCall(t *testing.T) {
+	t.Parallel()
 	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/tools/run" {

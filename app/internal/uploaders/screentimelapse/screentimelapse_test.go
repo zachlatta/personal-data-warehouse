@@ -91,6 +91,7 @@ func newRunner(t *testing.T, client Uploader, sources ...Source) *Runner {
 }
 
 func TestSyncUploadsEverySettledCaptureFileFromEachDevice(t *testing.T) {
+	t.Parallel()
 	mac, phone := t.TempDir(), t.TempDir()
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54-display-1.heic", "pixels", 20*time.Minute)
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54.ax.json.gz", `{"title":"tree"}`, 20*time.Minute)
@@ -129,6 +130,7 @@ func TestSyncUploadsEverySettledCaptureFileFromEachDevice(t *testing.T) {
 }
 
 func TestSyncSendsAFileOnceAndAgainOnlyWhenItChanges(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	path := writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54-display-1.heic", "pixels", 20*time.Minute)
 	client := &fakeUploader{}
@@ -156,6 +158,7 @@ func TestSyncSendsAFileOnceAndAgainOnlyWhenItChanges(t *testing.T) {
 }
 
 func TestSyncStopsAtAFailedUploadAndLeavesItUnacknowledged(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54-display-1.heic", "a", 20*time.Minute)
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_13-59-52-display-1.heic", "b", 21*time.Minute)
@@ -178,6 +181,7 @@ func TestSyncStopsAtAFailedUploadAndLeavesItUnacknowledged(t *testing.T) {
 }
 
 func TestSyncSendsTheNewestFilesFirstAndStopsAtTheLimit(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, "periodic-screenshot-2026-05-20_21-52-22.heic", "old", 150*24*time.Hour)
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_13-59-52-display-1.heic", "newer", 31*time.Minute)
@@ -199,6 +203,7 @@ func TestSyncSendsTheNewestFilesFirstAndStopsAtTheLimit(t *testing.T) {
 }
 
 func TestSyncFailsOnAMissingSourceFolder(t *testing.T) {
+	t.Parallel()
 	client := &fakeUploader{}
 	_, err := newRunner(t, client, Source{Device: "joltik", Dir: filepath.Join(t.TempDir(), "absent")}).Sync()
 	if err == nil {
@@ -207,6 +212,7 @@ func TestSyncFailsOnAMissingSourceFolder(t *testing.T) {
 }
 
 func TestSyncDefersWhenTheNetworkGuardSaysNo(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-00-54-display-1.heic", "a", 20*time.Minute)
 	client := &fakeUploader{}
@@ -219,6 +225,7 @@ func TestSyncDefersWhenTheNetworkGuardSaysNo(t *testing.T) {
 }
 
 func TestParseSources(t *testing.T) {
+	t.Parallel()
 	got, err := ParseSources("crobat=/Users/z/Pictures/Screenshots/periodic, joltik=/Users/z/Pictures/PhoneScreenshots/joltik")
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +355,7 @@ func writeCardMoment(t *testing.T, dir, card string) {
 }
 
 func TestSyncBoxesACardNumberAndWithholdsTheScreenTheBoxMisses(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCardMoment(t, mac, testCard)
 	client := &fakeUploader{}
@@ -407,6 +415,7 @@ func TestSyncBoxesACardNumberAndWithholdsTheScreenTheBoxMisses(t *testing.T) {
 }
 
 func TestSyncWithholdsEveryScreenWhenTwoDisplaysShareASize(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, macTreeGz, gzipped(t, macTree(testCard, `[[0,0,100,50],[100,0,100,50]]`)), 20*time.Minute)
 	writeCapture(t, mac, macDisplay1, solidPNG(t, 200, 100), 20*time.Minute)
@@ -425,6 +434,7 @@ func TestSyncWithholdsEveryScreenWhenTwoDisplaysShareASize(t *testing.T) {
 }
 
 func TestSyncBoxesACardNumberOnTheAndroidPhone(t *testing.T) {
+	t.Parallel()
 	pixel7 := t.TempDir()
 	tree := `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">` +
 		`<node index="0" text="" content-desc="" bounds="[0,0][60,120]">` +
@@ -453,6 +463,7 @@ func TestSyncBoxesACardNumberOnTheAndroidPhone(t *testing.T) {
 }
 
 func TestSyncWithholdsTheScreenWhenTheTreeHasNoFrames(t *testing.T) {
+	t.Parallel()
 	iphone := t.TempDir()
 	writeCapture(t, iphone, "phone-ax-2026-10-18_22-39-13.json", `[{"caption":"Card number, `+testCard+`"}]`, 20*time.Minute)
 	writeCapture(t, iphone, "phone-screenshot-2026-10-18_22-39-13.png", solidPNG(t, 40, 80), 20*time.Minute)
@@ -470,6 +481,7 @@ func TestSyncWithholdsTheScreenWhenTheTreeHasNoFrames(t *testing.T) {
 }
 
 func TestSyncSendsAMomentWhoseNumberFailsLuhnAsWritten(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCardMoment(t, mac, testCardMiss)
 	client := &fakeUploader{}
@@ -489,6 +501,7 @@ func TestSyncSendsAMomentWhoseNumberFailsLuhnAsWritten(t *testing.T) {
 }
 
 func TestSyncHoldsAScreenshotThatSettledBeforeItsTree(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, macDisplay2, solidPNG(t, 200, 100), 5*time.Minute)
 	// The loop has renamed the image into place and is gzipping the tree.
@@ -523,6 +536,7 @@ func TestSyncHoldsAScreenshotThatSettledBeforeItsTree(t *testing.T) {
 }
 
 func TestSyncSendsAMomentWithNoTreeOnceTheWaitForOnePasses(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	path := writeCapture(t, mac, macDisplay1, "pixels", 5*time.Minute)
 	client := &fakeUploader{}
@@ -542,6 +556,7 @@ func TestSyncSendsAMomentWithNoTreeOnceTheWaitForOnePasses(t *testing.T) {
 }
 
 func TestSyncSendsAWithheldScreenshotAsItIsOnceItIsEdited(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCardMoment(t, mac, testCard)
 	client := &fakeUploader{}
@@ -567,6 +582,7 @@ func TestSyncSendsAWithheldScreenshotAsItIsOnceItIsEdited(t *testing.T) {
 }
 
 func TestSyncKeepsAMomentTogetherAcrossTheLimit(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, "periodic-screenshot-2026-10-22_14-05-00-display-1.heic", "newest", 15*time.Minute)
 	writeCardMoment(t, mac, testCardMiss)
@@ -589,6 +605,7 @@ func TestSyncKeepsAMomentTogetherAcrossTheLimit(t *testing.T) {
 }
 
 func TestSyncWithholdsAMomentWhoseTreeCannotBeRead(t *testing.T) {
+	t.Parallel()
 	mac := t.TempDir()
 	writeCapture(t, mac, macTreeGz, "\x1f\x8b truncated", 20*time.Minute)
 	writeCapture(t, mac, macDisplay1, solidPNG(t, 200, 100), 20*time.Minute)
@@ -600,6 +617,7 @@ func TestSyncWithholdsAMomentWhoseTreeCannotBeRead(t *testing.T) {
 }
 
 func TestFindCardNumbers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		text string
 		hits int
@@ -651,6 +669,7 @@ func makeSamplePNG(t *testing.T, width, height int) []byte {
 }
 
 func TestEmbeddedWebpHelperMatchesSource(t *testing.T) {
+	t.Parallel()
 	zr, err := zip.NewReader(bytes.NewReader(embeddedWebpJar), int64(len(embeddedWebpJar)))
 	if err != nil {
 		t.Fatalf("embeddedWebpJar is not a valid zip: %v", err)
@@ -703,6 +722,7 @@ func TestEmbeddedWebpHelperMatchesSource(t *testing.T) {
 }
 
 func TestDefaultPNGCompressorUsesAndroidAppProcessAndFallsBackToJPEG(t *testing.T) {
+	t.Parallel()
 	raw := makeSamplePNG(t, 120, 240)
 
 	// Pure-Go fallback at full resolution (MaxEdge = 0).
@@ -760,6 +780,7 @@ func TestDefaultPNGCompressorUsesAndroidAppProcessAndFallsBackToJPEG(t *testing.
 }
 
 func TestSyncCompressesPNGScreenshotsAndDeletesAcknowledgedFiles(t *testing.T) {
+	t.Parallel()
 	phone := t.TempDir()
 	rawPNG := makeSamplePNG(t, 80, 160)
 	shotPath := writeCapture(t, phone, "phone-screenshot-2026-10-27_08-09-01-0700.png", string(rawPNG), 20*time.Minute)
@@ -807,6 +828,7 @@ func TestSyncCompressesPNGScreenshotsAndDeletesAcknowledgedFiles(t *testing.T) {
 }
 
 func TestSyncBoxesCardNumberOnAndroidBeforeCompressingToWebpAndDeletesAfterUpload(t *testing.T) {
+	t.Parallel()
 	phone := t.TempDir()
 	tree := `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">` +
 		`<node index="0" text="" content-desc="" bounds="[0,0][60,120]">` +
@@ -874,6 +896,7 @@ func TestSyncBoxesCardNumberOnAndroidBeforeCompressingToWebpAndDeletesAfterUploa
 }
 
 func TestSyncNeverDeletesOrSendsWithheldScreenshotWhenDeleteAfterUploadIsEnabled(t *testing.T) {
+	t.Parallel()
 	phone := t.TempDir()
 	// Card number is in the tree, but the screen bounds [0,0][100,200] do not
 	// match the screenshot's 60x120 dimensions, so the screenshot must be withheld.
@@ -918,6 +941,7 @@ func TestSyncNeverDeletesOrSendsWithheldScreenshotWhenDeleteAfterUploadIsEnabled
 }
 
 func TestSyncRetainsTreeWhenScreenshotUploadFailsAndBoxesCardNumberOnRetry(t *testing.T) {
+	t.Parallel()
 	phone := t.TempDir()
 	tree := `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">` +
 		`<node index="0" text="" content-desc="" bounds="[0,0][60,120]">` +

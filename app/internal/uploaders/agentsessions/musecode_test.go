@@ -13,6 +13,7 @@ import (
 // id is the directory name; a subagent transcript's own lines never name the
 // parent session, so discovery reads it from the path.
 func TestDiscoverMuseCodeFindsSessionsAndSubagentParents(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	main := filepath.Join(root, "2026", "10", "13", "sess-main")
 	sub := filepath.Join(main, "subagent", "sess-sub")
@@ -50,6 +51,7 @@ func TestDiscoverMuseCodeFindsSessionsAndSubagentParents(t *testing.T) {
 }
 
 func TestDirsFromEnvMuseCodeDefaultsAndOverrides(t *testing.T) {
+	t.Parallel()
 	env := func(values map[string]string) func(string) string {
 		return func(name string) string { return values[name] }
 	}

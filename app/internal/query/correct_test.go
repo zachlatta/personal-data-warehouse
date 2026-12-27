@@ -81,6 +81,7 @@ func newCorrectionService(fails map[string]error) (*Service, *schemaRunner) {
 }
 
 func TestAWrongColumnWithOneMeaningIsCorrectedAndSaid(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT max(ts) FROM base_slack.messages WHERE ts > now() - interval '30 days' AND text <> 'ts'"
 	step := "SELECT max(message_datetime) FROM base_slack.messages WHERE ts > now() - interval '30 days' AND text <> 'ts'"
 	want := "SELECT max(message_datetime) FROM base_slack.messages WHERE message_datetime > now() - interval '30 days' AND text <> 'ts'"
@@ -106,6 +107,7 @@ func TestAWrongColumnWithOneMeaningIsCorrectedAndSaid(t *testing.T) {
 // A caller that cannot show the correction beside the rows gets the error and
 // the corrected statement, never rows for a statement it did not send.
 func TestACallerThatCannotShowTheCorrectionGetsItInTheError(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT channel_id FROM base_slack.messages LIMIT 1"
 	want := "SELECT conversation_id FROM base_slack.messages LIMIT 1"
 	svc, runner := newCorrectionService(map[string]error{asked: missingColumn(asked, "channel_id", 1)})
@@ -126,6 +128,7 @@ func TestACallerThatCannotShowTheCorrectionGetsItInTheError(t *testing.T) {
 // The check plans with EXPLAIN in front, and Postgres counts positions from
 // there: the second name must still be found.
 func TestTheCheckedCorrectionFindsEveryName(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT max(ts) FROM base_slack.messages WHERE channel_id = 'C1'"
 	step := strings.Replace(asked, "ts)", "message_datetime)", 1)
 	want := strings.Replace(step, "channel_id", "conversation_id", 1)
@@ -146,6 +149,7 @@ func TestTheCheckedCorrectionFindsEveryName(t *testing.T) {
 }
 
 func TestCorrectionResolvesTheRelationThroughAliasesAndSubqueries(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT u.name, (SELECT max(m.ts) FROM base_slack.messages m WHERE m.user_id = u.user_id) FROM base_slack.users u"
 	want := strings.Replace(asked, "m.ts", "m.message_datetime", 1)
 	svc, _ := newCorrectionService(map[string]error{asked: missingColumn(asked, "m.ts", 1)})
@@ -162,6 +166,7 @@ func TestCorrectionResolvesTheRelationThroughAliasesAndSubqueries(t *testing.T) 
 }
 
 func TestASearchFunctionsColumnsAreKnown(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT s.actor FROM timeline.search_text('lease', 20) s"
 	want := strings.Replace(asked, "s.actor", "s.who", 1)
 	svc, _ := newCorrectionService(map[string]error{asked: missingColumn(asked, "s.actor", 1)})
@@ -173,6 +178,7 @@ func TestASearchFunctionsColumnsAreKnown(t *testing.T) {
 // An unqualified name in a join is written back qualified, so it can only bind
 // to the relation the correction is about.
 func TestAnUnqualifiedNameInAJoinIsQualified(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT ts FROM base_slack.messages m JOIN base_slack.users u ON u.user_id = m.user_id"
 	want := strings.Replace(asked, "SELECT ts", "SELECT m.message_datetime", 1)
 	svc, _ := newCorrectionService(map[string]error{asked: missingColumn(asked, "ts", 1)})
@@ -184,6 +190,7 @@ func TestAnUnqualifiedNameInAJoinIsQualified(t *testing.T) {
 // The second type of the same instant is tried only when the first does not
 // fit the expression around it.
 func TestTheOtherTypeOfTheSameInstantIsTried(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT to_timestamp(ts::float) FROM base_slack.messages"
 	first := strings.Replace(asked, "ts::", "message_datetime::", 1)
 	want := strings.Replace(asked, "ts::", "message_ts::", 1)
@@ -199,6 +206,7 @@ func TestTheOtherTypeOfTheSameInstantIsTried(t *testing.T) {
 // Every refusal: a name with two meanings, a name whose relation is not
 // certain, and a statement that still fails after the correction.
 func TestAnUncertainNameIsNeverCorrected(t *testing.T) {
+	t.Parallel()
 	for name, asked := range map[string]struct{ sql, ref string }{
 		"two meanings":        {"SELECT body FROM timeline.events", "body"},
 		"another fact":        {"SELECT user_name FROM base_slack.messages", "user_name"},
@@ -221,6 +229,7 @@ func TestAnUncertainNameIsNeverCorrected(t *testing.T) {
 }
 
 func TestAStatementThatStillFailsSaysBothProblemsAtOnce(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT channel_id, nonsense FROM base_slack.messages"
 	step := strings.Replace(asked, "channel_id", "conversation_id", 1)
 	svc, _ := newCorrectionService(map[string]error{
@@ -239,6 +248,7 @@ func TestAStatementThatStillFailsSaysBothProblemsAtOnce(t *testing.T) {
 }
 
 func TestAWrongRelationWithOneRealNameIsCorrected(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT id, status FROM ops.mutation_requests WHERE status = 'pending'"
 	want := strings.Replace(asked, "ops.mutation_requests", "ops.upstream_mutation_requests", 1)
 	svc, _ := newCorrectionService(map[string]error{
@@ -259,6 +269,7 @@ func TestAWrongRelationWithOneRealNameIsCorrected(t *testing.T) {
 // Flags are integer 0/1. The rewrite means exactly what the boolean spelling
 // meant, NULL included.
 func TestBooleanSpellingsOfIntegerFlagsAreCorrected(t *testing.T) {
+	t.Parallel()
 	const relation = "FROM base_slack.messages m WHERE "
 	for _, c := range []struct{ asked, want, code, message, needle string }{
 		{relation + "NOT m.is_deleted", relation + "NOT (m.is_deleted <> 0)", "42804", "argument of NOT must be type boolean, not type bigint", "m.is_deleted"},
@@ -282,6 +293,7 @@ func TestBooleanSpellingsOfIntegerFlagsAreCorrected(t *testing.T) {
 }
 
 func TestRegexRepeatsPast255AreSplitExactly(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		`a.{0,300}b`:    `a.{0,255}.{0,45}b`,
 		`.{0,300}?x`:    `.{0,255}?.{0,45}?x`,
@@ -314,6 +326,7 @@ func TestRegexRepeatsPast255AreSplitExactly(t *testing.T) {
 // Positions are characters, not bytes, and a name inside a comment or a
 // string is not the name.
 func TestCorrectionPositionsAreCharacters(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT 'é→', /* ts */ ts FROM base_slack.messages"
 	want := "SELECT 'é→', /* ts */ message_datetime FROM base_slack.messages"
 	svc, _ := newCorrectionService(map[string]error{asked: missingColumn(asked, "ts", 2)})
@@ -323,6 +336,7 @@ func TestCorrectionPositionsAreCharacters(t *testing.T) {
 }
 
 func TestMCPStatementsAreCorrectedAndScriptsAreNot(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT channel_id FROM base_slack.messages"
 	fails := map[string]error{asked: missingColumn(asked, "channel_id", 1)}
 	svc, _ := newCorrectionService(fails)
@@ -339,6 +353,7 @@ func TestMCPStatementsAreCorrectedAndScriptsAreNot(t *testing.T) {
 // Which relation an ambiguous name means is the author's choice, so it is
 // never corrected, only explained.
 func TestAnAmbiguousNameSaysHowToWriteIt(t *testing.T) {
+	t.Parallel()
 	for message, want := range map[string]string{
 		`ERROR: column reference "created_at" is ambiguous (SQLSTATE 42702)`:                        "alias.created_at",
 		`ERROR: common column name "account" appears more than once in left table (SQLSTATE 42702)`: "ON a.account = b.account",
@@ -350,6 +365,7 @@ func TestAnAmbiguousNameSaysHowToWriteIt(t *testing.T) {
 }
 
 func TestBaseAIConversationEventTablesCorrectEventTSAcrossUnion(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT 'a' AS src, min(event_ts) AS lo FROM base_claude_code.events UNION ALL SELECT 'b', min(event_ts) FROM base_argon.events"
 	step1 := strings.Replace(asked, "min(event_ts)", "min(occurred_at)", 1)
 	want := strings.ReplaceAll(asked, "min(event_ts)", "min(occurred_at)")
@@ -364,6 +380,7 @@ func TestBaseAIConversationEventTablesCorrectEventTSAcrossUnion(t *testing.T) {
 }
 
 func TestUnionOutputAliasInOneArmDoesNotBlockOtherArm(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT occurred_at AS ts FROM base_claude_code.events UNION ALL SELECT ts FROM base_argon.events"
 	want := "SELECT occurred_at AS ts FROM base_claude_code.events UNION ALL SELECT occurred_at FROM base_argon.events"
 	svc, _ := newCorrectionService(map[string]error{
@@ -376,6 +393,7 @@ func TestUnionOutputAliasInOneArmDoesNotBlockOtherArm(t *testing.T) {
 }
 
 func TestBotMessagesIDOriginAndTextAllCorrect(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT id, origin, text FROM base_intelligence.bot_messages WHERE id = 1"
 	step1 := strings.Replace(asked, "SELECT id", "SELECT message_id", 1)
 	step2 := strings.Replace(step1, "origin", "origin_class", 1)
@@ -394,6 +412,7 @@ func TestBotMessagesIDOriginAndTextAllCorrect(t *testing.T) {
 }
 
 func TestPartialCorrectionNamesOuterSynonymAndAvoidsDuplicateColumnList(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT id, nonexistent FROM base_intelligence.bot_messages"
 	step := strings.Replace(asked, "id", "message_id", 1)
 	svc, _ := newCorrectionService(map[string]error{
@@ -415,6 +434,7 @@ func TestPartialCorrectionNamesOuterSynonymAndAvoidsDuplicateColumnList(t *testi
 // A first error that is not about a column lists none, so the column the
 // corrected statement still misses must bring the list itself.
 func TestPartialCorrectionListsColumnsTheFirstErrorDidNot(t *testing.T) {
+	t.Parallel()
 	asked := "SELECT nonexistent FROM base_slack.messages WHERE NOT is_deleted"
 	step := "SELECT nonexistent FROM base_slack.messages WHERE NOT (is_deleted <> 0)"
 	svc, _ := newCorrectionService(map[string]error{
@@ -428,6 +448,7 @@ func TestPartialCorrectionListsColumnsTheFirstErrorDidNot(t *testing.T) {
 }
 
 func TestSyncedAtAndIngestedAtInterchangeWhenOnlyOneExists(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ asked, missing, want string }{
 		{
 			"SELECT max(ingested_at) FROM base_gmail.messages",
@@ -454,6 +475,7 @@ func TestSyncedAtAndIngestedAtInterchangeWhenOnlyOneExists(t *testing.T) {
 }
 
 func TestNewSameFactSynonymsCorrect(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ asked, code, msg, needle, want string }{
 		{
 			"SELECT source, status FROM marts_ops.source_upstream_health",

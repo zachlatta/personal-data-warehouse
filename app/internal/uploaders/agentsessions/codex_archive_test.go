@@ -83,6 +83,7 @@ func shippedSessions(uploads *fakeUploads) map[string]int {
 // `unknown` from 2026-11-26 18:39Z) and 11 sessions that only ever existed
 // archived and compressed never reached PDW.
 func TestCodexCompressedAndArchivedRolloutsAreShippedAndObserved(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessions := filepath.Join(root, "sessions")
 	archived := filepath.Join(root, "archived_sessions")
@@ -123,6 +124,7 @@ func TestCodexCompressedAndArchivedRolloutsAreShippedAndObserved(t *testing.T) {
 // rollout already shipped is not shipped again, and lines it never shipped
 // before Codex compressed it still go up, with their absolute sequence.
 func TestCodexProgressFollowsARolloutThroughCompressionAndArchive(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessions := filepath.Join(root, "sessions")
 	archived := filepath.Join(root, "archived_sessions")
@@ -172,6 +174,7 @@ func TestCodexProgressFollowsARolloutThroughCompressionAndArchive(t *testing.T) 
 // mid-line on 2026-11-29 and shipped later lines under seqs a few lines too
 // high. The resume point is the shipped line count.
 func TestCodexResumesARewrittenCompressedRolloutByLineNotByte(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessions := filepath.Join(root, "sessions")
 	archived := filepath.Join(root, "archived_sessions")
@@ -214,6 +217,7 @@ func TestCodexResumesARewrittenCompressedRolloutByLineNotByte(t *testing.T) {
 // A rollout present both live and as a compressed copy is one transcript:
 // the live file, the only one Codex still appends to, is read.
 func TestCodexReadsOneCopyOfARolloutPresentTwice(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessions := filepath.Join(root, "sessions")
 	livePath := filepath.Join(sessions, "2026", "11", "08", codexLive)
@@ -226,6 +230,7 @@ func TestCodexReadsOneCopyOfARolloutPresentTwice(t *testing.T) {
 }
 
 func TestCodexArchivedSessionsDefaultBesideSessionsAndFollowItsSwitch(t *testing.T) {
+	t.Parallel()
 	dirs := DirsFromEnv(func(string) string { return "" })
 	if dirs.CodexArchivedSessions != common.ExpandUser("~/.codex/archived_sessions") {
 		t.Fatalf("archived = %q", dirs.CodexArchivedSessions)

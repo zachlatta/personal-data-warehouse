@@ -51,6 +51,7 @@ func createLegacyStateDB(t *testing.T, postsCursor string, postsDone int, legacy
 }
 
 func TestLegacyBackfillStateMigratesAndResetsForUserTweetsAndReplies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		postsDone int
@@ -116,6 +117,7 @@ func TestLegacyBackfillStateMigratesAndResetsForUserTweetsAndReplies(t *testing.
 }
 
 func TestExplicitUserTweetsBackfillResetsWhenUserTweetsAndRepliesSucceeds(t *testing.T) {
+	t.Parallel()
 	state := openState(t)
 	now := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
 	if err := state.SetBackfill("posts", "ut-c9", "UserTweets", false, now); err != nil {
@@ -156,6 +158,7 @@ func TestExplicitUserTweetsBackfillResetsWhenUserTweetsAndRepliesSucceeds(t *tes
 }
 
 func TestFallbackToUserTweetsPreservesUserTweetsAndRepliesBackfillAndCatchups(t *testing.T) {
+	t.Parallel()
 	state := openState(t)
 	now := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
 	if err := state.SetBackfill("posts", "utr-c5", "UserTweetsAndReplies", false, now); err != nil {
@@ -227,6 +230,7 @@ func TestFallbackToUserTweetsPreservesUserTweetsAndRepliesBackfillAndCatchups(t 
 }
 
 func TestNormalUserTweetsAndRepliesRunsPreserveCursorWithoutResetting(t *testing.T) {
+	t.Parallel()
 	state := openState(t)
 	now := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
 	postsStream, _ := x.StreamByName("posts")
@@ -262,6 +266,7 @@ func TestNormalUserTweetsAndRepliesRunsPreserveCursorWithoutResetting(t *testing
 }
 
 func TestFallbackMidwayThroughAFreshBackfillKeepsTheUserTweetsAndRepliesCursor(t *testing.T) {
+	t.Parallel()
 	state := openState(t)
 	now := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
 	postsStream, _ := x.StreamByName("posts")

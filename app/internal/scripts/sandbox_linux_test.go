@@ -32,6 +32,7 @@ func init() {
 	}
 }
 func TestWorkerDeniesActualFilesystemAndNetworkSyscalls(t *testing.T) {
+	t.Parallel()
 	exe, e := os.Executable()
 	if e != nil {
 		t.Fatal(e)

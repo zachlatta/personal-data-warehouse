@@ -95,6 +95,7 @@ func pageExpSig(t *testing.T, html string) (string, string) {
 }
 
 func TestInlineLegacySessionRoutesAreRemoved(t *testing.T) {
+	t.Parallel()
 	now := func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }
 	srv, _, _ := newInlineServer(t, now)
 	for _, path := range []string{InlineReviewPath + "/session", InlineReviewPath + "/session/sign-out"} {
@@ -107,6 +108,7 @@ func TestInlineLegacySessionRoutesAreRemoved(t *testing.T) {
 
 // The one edit route took the place of a route per kind of message.
 func TestInlineRoutesPerKindAreRemoved(t *testing.T) {
+	t.Parallel()
 	now := func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }
 	srv, _, signer := newInlineServer(t, now, reviewAppRequest())
 	exp := now().Add(time.Minute)
@@ -121,6 +123,7 @@ func TestInlineRoutesPerKindAreRemoved(t *testing.T) {
 }
 
 func TestInlinePageRequiresValidPresignedSignature(t *testing.T) {
+	t.Parallel()
 	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return currentTime }
 	srv, _, signer := newInlineServer(t, now, reviewAppRequest())
@@ -179,6 +182,7 @@ func TestInlinePageRequiresValidPresignedSignature(t *testing.T) {
 }
 
 func TestInlineApproveAndRejectNeedValidPresignedSignature(t *testing.T) {
+	t.Parallel()
 	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return currentTime }
 	other := reviewAppRequest()
@@ -242,6 +246,7 @@ func TestInlineApproveAndRejectNeedValidPresignedSignature(t *testing.T) {
 // confirm), POSTs {exp, sig} without cookies or Authorization headers, and
 // tells the parent view "decided".
 func TestInlineFrameApprovesInTwoStepsAndTellsTheView(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	srv, _, signer := newInlineServer(t, func() time.Time { return now }, reviewAppRequest())
 	expRaw, sig, query := signedInlineQuery(signer, "req-1", now.Add(time.Hour))
@@ -327,6 +332,7 @@ func samplePrintRequest(id, status string) (Request, []byte) {
 }
 
 func TestInlinePageIncludesPrintDocumentLinkOnlyWhenSigned(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	req, _ := samplePrintRequest("req-print", StatusPendingReview)
 	srv, _, signer := newInlineServer(t, func() time.Time { return now }, req)
@@ -350,6 +356,7 @@ func TestInlinePageIncludesPrintDocumentLinkOnlyWhenSigned(t *testing.T) {
 }
 
 func TestInlinePrintDocumentEndpointSecurityAndHeaders(t *testing.T) {
+	t.Parallel()
 	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return currentTime }
 	pendingReq, pdfBytes := samplePrintRequest("req-print", StatusPendingReview)
@@ -438,6 +445,7 @@ func TestInlinePrintDocumentEndpointSecurityAndHeaders(t *testing.T) {
 }
 
 func TestInlineFrameRendersOpenPDFLinkNextToApproveAndReject(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	req, _ := samplePrintRequest("req-print", StatusPendingReview)
 	srv, _, signer := newInlineServer(t, func() time.Time { return now }, req)
@@ -481,6 +489,7 @@ if (modPrevented) fail("modified/middle click should not call preventDefault()")
 }
 
 func TestInlineFrameRendersPrintLinksForDecidedAndMultiDocRequests(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	approvedReq, _ := samplePrintRequest("req-approved", "approved")
 	multiReq, _ := samplePrintRequest("req-multi", StatusPendingReview)
@@ -686,6 +695,7 @@ func sampleTextSendRequest(id string) Request {
 }
 
 func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T) {
+	t.Parallel()
 	currentTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return currentTime }
 	slackReq := sampleSlackSendRequest("req-slack")
@@ -788,6 +798,7 @@ func TestInlineEditEndpointsRequireSignatureAndPersistWithRevision(t *testing.T)
 // An edit that arrives after the request was decided elsewhere is refused with
 // the status it now has, so the page can say so instead of blaming the text.
 func TestAnInlineEditAfterADecisionNamesTheStatus(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	decided := sampleSlackSendRequest("req-slack")
 	decided.Status = "approved"
@@ -828,6 +839,7 @@ if (walk(box, (n) => n.tagName === "BUTTON" && /Approve|Save/.test(n.textContent
 }
 
 func TestInlineFrameRendersContextAndSavesEditsBeforeApproving(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	srv, _, signer := newInlineServer(t, func() time.Time { return now }, sampleSlackSendRequest("req-slack"), sampleGmailReplyRequest("req-gmail"), sampleTextSendRequest("req-sms"))
 	exp := now.Add(time.Hour)

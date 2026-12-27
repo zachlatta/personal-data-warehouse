@@ -9,6 +9,7 @@ import (
 )
 
 func TestNotificationsMuteSendsTheSourceAndItsEnd(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"source":"slack","muted_until":"2027-01-04T14:00:00Z","reason":"vacation","active":true,"created_at":"2027-01-01T12:00:00Z","updated_at":"2027-01-01T12:00:00Z"}`))
@@ -34,6 +35,7 @@ func TestNotificationsMuteSendsTheSourceAndItsEnd(t *testing.T) {
 }
 
 func TestNotificationsMuteTakesADurationForItsEnd(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"source":"gmail","muted_until":"2027-01-04T14:00:00Z","active":true}`))
 	})
@@ -54,6 +56,7 @@ func TestNotificationsMuteTakesADurationForItsEnd(t *testing.T) {
 }
 
 func TestNotificationsMuteRefusesAMuteWithoutAnEnd(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("an argument error must not reach the server")
 	})
@@ -75,6 +78,7 @@ func TestNotificationsMuteRefusesAMuteWithoutAnEnd(t *testing.T) {
 }
 
 func TestNotificationsUnmuteAndList(t *testing.T) {
+	t.Parallel()
 	srv := newStubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(`{"mutes":[{"source":"slack","muted_until":"2027-01-04T14:00:00Z","reason":"vacation","active":true}]}`))
@@ -96,6 +100,7 @@ func TestNotificationsUnmuteAndList(t *testing.T) {
 }
 
 func TestNotificationsHelpIsItsOwn(t *testing.T) {
+	t.Parallel()
 	out, _, code := runCLI(t, "http://127.0.0.1:1", "", "notifications", "--help")
 	if code != 0 || !strings.HasPrefix(out, "usage: pdw notifications") {
 		t.Fatalf("code=%d out=%.120q", code, out)

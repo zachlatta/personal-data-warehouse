@@ -7,6 +7,7 @@ import (
 )
 
 func TestProposeMutationCalendarCreateEvent(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:     "req-cal-create",
 		Status: "pending_review",
@@ -69,6 +70,7 @@ func TestProposeMutationCalendarCreateEvent(t *testing.T) {
 }
 
 func TestProposeMutationCalendarCreateEventRequiresEventAndDates(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{CalendarAccounts: []string{"zach@example.test"}})
 
@@ -112,6 +114,7 @@ func TestProposeMutationCalendarCreateEventRequiresEventAndDates(t *testing.T) {
 }
 
 func TestProposeMutationCalendarUpdateEvent(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:        "req-cal-update",
 		Status:    "pending_review",
@@ -157,6 +160,7 @@ func TestProposeMutationCalendarUpdateEvent(t *testing.T) {
 }
 
 func TestProposeMutationCalendarUpdateEventRequiresEventIDAndPatch(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{CalendarAccounts: []string{"zach@example.test"}})
 
@@ -186,6 +190,7 @@ func TestProposeMutationCalendarUpdateEventRequiresEventIDAndPatch(t *testing.T)
 }
 
 func TestProposeMutationCalendarDeleteEvent(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:        "req-cal-delete",
 		Status:    "pending_review",
@@ -221,6 +226,7 @@ func TestProposeMutationCalendarDeleteEvent(t *testing.T) {
 }
 
 func TestProposeMutationCalendarRejectsSendUpdates(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{CalendarAccounts: []string{"zach@example.test"}})
 
@@ -243,6 +249,7 @@ func TestProposeMutationCalendarRejectsSendUpdates(t *testing.T) {
 }
 
 func TestProposeMutationCalendarRejectsUnconfiguredAccount(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{}
 	service := NewService(store, Config{CalendarAccounts: []string{"zach@example.test"}})
 
@@ -264,6 +271,7 @@ func TestProposeMutationCalendarRejectsUnconfiguredAccount(t *testing.T) {
 }
 
 func TestNormalizeForStorageCalendarCreateEvent(t *testing.T) {
+	t.Parallel()
 	stored, err := normalizeForStorage(CreateRequestInput{
 		Title:  "Schedule sync",
 		Reason: "weekly catch-up",
@@ -339,6 +347,7 @@ func TestNormalizeForStorageCalendarCreateEvent(t *testing.T) {
 }
 
 func TestNormalizeForStorageCalendarUpdateEvent(t *testing.T) {
+	t.Parallel()
 	stored, err := normalizeForStorage(CreateRequestInput{
 		Title:  "Update",
 		Reason: "rename",
@@ -371,6 +380,7 @@ func TestNormalizeForStorageCalendarUpdateEvent(t *testing.T) {
 }
 
 func TestProposeMutationAcceptsMultipleCalendarOperations(t *testing.T) {
+	t.Parallel()
 	store := &recordingStore{request: Request{
 		ID:        "req-mixed",
 		Status:    "pending_review",
@@ -425,6 +435,7 @@ func TestProposeMutationAcceptsMultipleCalendarOperations(t *testing.T) {
 }
 
 func TestMutationInputFromMapAcceptsCalendarFields(t *testing.T) {
+	t.Parallel()
 	mutation, err := mutationInputFromMap(map[string]any{
 		"type":          CalendarCreateEventOperation,
 		"account":       "zach@example.test",

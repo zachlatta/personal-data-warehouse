@@ -78,6 +78,7 @@ func execFixtureSQL(t *testing.T, library, statement string) {
 }
 
 func TestScanMatchesPythonGoldens(t *testing.T) {
+	t.Parallel()
 	goldens := testfixtures.LoadGoldens(t, filepath.Join("testdata", "golden.jsonl"))["library"]
 	candidates := scanFixture(t, filepath.Join("testdata", "Fixture.photoslibrary"))
 	if len(candidates) != len(goldens) {
@@ -118,6 +119,7 @@ func TestScanMatchesPythonGoldens(t *testing.T) {
 }
 
 func TestScannerExcludesTrashedAndBundledAndPairsLiveVideo(t *testing.T) {
+	t.Parallel()
 	candidates := scanFixture(t, filepath.Join("testdata", "Fixture.photoslibrary"))
 	byID := map[string]Candidate{}
 	for _, c := range candidates {
@@ -148,6 +150,7 @@ func TestScannerExcludesTrashedAndBundledAndPairsLiveVideo(t *testing.T) {
 }
 
 func TestScanRejectsAnUnsupportedSchema(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "Photos.sqlite")
 	testfixtures.ExecScript(t, path, "CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY)")
 	_, err := Scan(path)
@@ -158,6 +161,7 @@ func TestScanRejectsAnUnsupportedSchema(t *testing.T) {
 }
 
 func TestEnvelopeFailsFastOnContractViolations(t *testing.T) {
+	t.Parallel()
 	base := Envelope{Source: PhotoSource, Account: "z@x.test", NativeID: "UUID-1", Role: "original", Filename: "IMG_0001.HEIC",
 		MimeType: "image/heic", SizeBytes: 123, ContentSHA256: "sha-still", UploadedAt: "2026-06-01T14:31:00+00:00",
 		RecordKey: "apple_record", Record: map[string]any{"uuid": "UUID-1", "kind": int64(0)}}
@@ -302,6 +306,7 @@ func newRunner(library string, client Uploader, state *State, exporter Exporter,
 }
 
 func TestSyncExportsAndUploadsEveryOriginalIncludingICloudOnly(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	state := openTestState(t, dir, library)
@@ -355,6 +360,7 @@ func TestSyncExportsAndUploadsEveryOriginalIncludingICloudOnly(t *testing.T) {
 }
 
 func TestSyncSkipsCompleteFilesAndReuploadsOnFingerprintChange(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	state := openTestState(t, dir, library)
@@ -397,6 +403,7 @@ func TestSyncSkipsCompleteFilesAndReuploadsOnFingerprintChange(t *testing.T) {
 }
 
 func TestSyncCollectsFailuresAndReturnsTheFirstAfterTheBatch(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	state := openTestState(t, dir, library)
@@ -420,6 +427,7 @@ func TestSyncCollectsFailuresAndReturnsTheFirstAfterTheBatch(t *testing.T) {
 }
 
 func TestSyncLimitAppliesAfterStateSelection(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	state := openTestState(t, dir, library)
@@ -441,6 +449,7 @@ func TestSyncLimitAppliesAfterStateSelection(t *testing.T) {
 }
 
 func TestBeforeUploadCheckBlocksTheBatch(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	state := openTestState(t, dir, library)
@@ -456,6 +465,7 @@ func TestBeforeUploadCheckBlocksTheBatch(t *testing.T) {
 }
 
 func TestSyncStopsTheBatchOnAMissingPhotosGrant(t *testing.T) {
+	t.Parallel()
 	// A lost grant fails every file the same way; backing each one off would
 	// burn a helper launch per file and read as "failed=N" instead of the
 	// one repair a person has to make.
@@ -479,6 +489,7 @@ func TestSyncStopsTheBatchOnAMissingPhotosGrant(t *testing.T) {
 }
 
 func TestSyncFailsLoudlyWhenAnICloudOriginalCannotBeDownloaded(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	state := openTestState(t, dir, library)
@@ -513,6 +524,7 @@ func scheduledRun(t *testing.T, dir, library string, at time.Time, exporter Expo
 }
 
 func TestAFilePhotoKitCanNeverExportStopsFailingEveryLaterRun(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	var summaries []Summary
@@ -540,6 +552,7 @@ func TestAFilePhotoKitCanNeverExportStopsFailingEveryLaterRun(t *testing.T) {
 }
 
 func TestAFailingFileBacksOffInsteadOfConsumingTheNextRunsLimit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	// The newest candidate is the one PhotoKit rejects, so an unbacked-off
@@ -557,6 +570,7 @@ func TestAFailingFileBacksOffInsteadOfConsumingTheNextRunsLimit(t *testing.T) {
 }
 
 func TestADeferredFileIsRetriedOnceItsBackoffExpires(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	scheduledRun(t, dir, library, fixtureNow, &fakeExporter{failIDs: ids(unexportable)}, 0)
@@ -572,6 +586,7 @@ func TestADeferredFileIsRetriedOnceItsBackoffExpires(t *testing.T) {
 }
 
 func TestFailuresKeepFailingTheRunWhileNothingAtAllSucceeds(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	everything := ids("UUID-LIVE|original", "UUID-LIVE|live_video", unexportable, "UUID-VIDEO|original")
@@ -589,6 +604,7 @@ func TestFailuresKeepFailingTheRunWhileNothingAtAllSucceeds(t *testing.T) {
 }
 
 func TestEditingTheAssetClearsTheFailureBackoff(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	scheduledRun(t, dir, library, fixtureNow, &fakeExporter{failIDs: ids(unexportable)}, 0)
@@ -600,6 +616,7 @@ func TestEditingTheAssetClearsTheFailureBackoff(t *testing.T) {
 }
 
 func TestRetryDelayGrowsAndIsCapped(t *testing.T) {
+	t.Parallel()
 	if RetryDelay(0) != 0 || RetryDelay(1) != 30*time.Minute || RetryDelay(2) != time.Hour || RetryDelay(3) != 2*time.Hour {
 		t.Fatalf("delays = %v %v %v %v", RetryDelay(0), RetryDelay(1), RetryDelay(2), RetryDelay(3))
 	}
@@ -609,6 +626,7 @@ func TestRetryDelayGrowsAndIsCapped(t *testing.T) {
 }
 
 func TestStateCountsConsecutiveFailuresAndResetsThemOnSuccess(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	state := openTestState(t, dir, library)
@@ -650,6 +668,7 @@ func TestStateCountsConsecutiveFailuresAndResetsThemOnSuccess(t *testing.T) {
 }
 
 func TestStateAddsRetryColumnsToAStateFileWrittenBeforeThem(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	library := copyFixtureLibrary(t, dir)
 	path := filepath.Join(dir, "state.sqlite")
@@ -870,6 +889,7 @@ func spawnSleeper(t *testing.T) *exec.Cmd {
 }
 
 func TestExportKillsAHelperThatOutlivesItsDeadline(t *testing.T) {
+	t.Parallel()
 	// `open -j` returns at once, so a helper stuck on iCloud (or on a consent
 	// dialog nobody can click) used to outlive the export's deadline and pile
 	// up as orphans: two were still alive from earlier runs on 2026-09-20.
@@ -899,6 +919,7 @@ func TestExportKillsAHelperThatOutlivesItsDeadline(t *testing.T) {
 }
 
 func TestExportFailsFastWhenTheHelperDiesWithoutOutput(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gone := exec.Command("true")
 	if err := gone.Run(); err != nil {
@@ -1192,6 +1213,7 @@ func TestRunReadsTheRepoDotenvUnderTheEnvironment(t *testing.T) {
 // --- gaps closed on the verification pass ------------------------------------
 
 func TestNativeHelperNamesThePdwCommandNotThePythonModule(t *testing.T) {
+	t.Parallel()
 	source := string(helperSwiftSource)
 	for _, stale := range []string{"uv run", "python -m", "personal_data_warehouse_photos"} {
 		if strings.Contains(source, stale) {
@@ -1204,6 +1226,7 @@ func TestNativeHelperNamesThePdwCommandNotThePythonModule(t *testing.T) {
 }
 
 func TestProbeOpenableFailsFastWhenOpenBlocks(t *testing.T) {
+	t.Parallel()
 	// macOS TCC can BLOCK open(2) on Photos-library files indefinitely for a
 	// launchd process without Full Disk Access; a hung run holds the uploader
 	// lock and looks healthy. A writerless FIFO parks O_RDONLY in the kernel
@@ -1221,6 +1244,7 @@ func TestProbeOpenableFailsFastWhenOpenBlocks(t *testing.T) {
 }
 
 func TestProbeOpenableConvertsOpenErrorsToPermissionErrors(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	readable := filepath.Join(dir, "ok.sqlite")
 	if err := os.WriteFile(readable, []byte("x"), 0o644); err != nil {
@@ -1242,6 +1266,7 @@ func TestProbeOpenableConvertsOpenErrorsToPermissionErrors(t *testing.T) {
 }
 
 func TestRunHelpGoesToStdoutLikeArgparse(t *testing.T) {
+	t.Parallel()
 	code, stdout, stderr := runCLI(t, []string{"--help"}, map[string]string{}, ingestclient.Config{})
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d stderr = %q", code, stderr)

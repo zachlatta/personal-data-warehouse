@@ -158,6 +158,7 @@ func hybridProbeResult(installed bool) map[string]RawResult {
 }
 
 func TestSearchKeywordModeRunsSearchText(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: searchHit()}}
 	svc := NewService(runner, Options{})
 
@@ -185,12 +186,14 @@ func TestSearchKeywordModeRunsSearchText(t *testing.T) {
 }
 
 func TestSearchDefaultResultCountBoundsLLMOutput(t *testing.T) {
+	t.Parallel()
 	if searchDefaultMaxResults != 10 {
 		t.Fatalf("default max_results = %d, want 10", searchDefaultMaxResults)
 	}
 }
 
 func TestSearchExactModeRunsSearchTextExact(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchExactSQL: searchHit()}}
 	svc := NewService(runner, Options{})
 
@@ -207,6 +210,7 @@ func TestSearchExactModeRunsSearchTextExact(t *testing.T) {
 }
 
 func TestSearchPassesMaxResultsSourcesAndSince(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: searchHit()}}
 	svc := NewService(runner, Options{})
 
@@ -238,6 +242,7 @@ func TestSearchPassesMaxResultsSourcesAndSince(t *testing.T) {
 // "invalid input syntax for type timestamp with time zone"), so a relative
 // window resolves against the clock before it reaches SQL.
 func TestSearchResolvesARelativeSinceAgainstTheClock(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	cases := map[string]string{
 		"7d":      "2026-10-12T12:00:00Z",
@@ -263,6 +268,7 @@ func TestSearchResolvesARelativeSinceAgainstTheClock(t *testing.T) {
 }
 
 func TestSearchRejectsAnUnreadableSinceBeforeAnyLegRuns(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: searchHit()}}
 	svc := NewService(runner, Options{})
 
@@ -276,6 +282,7 @@ func TestSearchRejectsAnUnreadableSinceBeforeAnyLegRuns(t *testing.T) {
 }
 
 func TestSearchHybridModeFansIndependentLegsOutThenFuses(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -344,6 +351,7 @@ func TestSearchHybridModeFansIndependentLegsOutThenFuses(t *testing.T) {
 }
 
 func TestSearchHybridUsesSingleMeasuredQueryRepresentation(t *testing.T) {
+	t.Parallel()
 	// The live-agent benchmark now covers sentence, scoped, and priority-
 	// filtered calls. On that set the instructed vector alone improved MRR,
 	// hit@1, hit@5, and found@50 while eliminating the other ANN scans.
@@ -374,6 +382,7 @@ func TestSearchHybridUsesSingleMeasuredQueryRepresentation(t *testing.T) {
 }
 
 func TestSearchHybridEncodesEmptySemanticEvidenceAsJSONArray(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -396,6 +405,7 @@ func TestSearchHybridEncodesEmptySemanticEvidenceAsJSONArray(t *testing.T) {
 }
 
 func TestSearchHybridFallsBackWhenEmbeddingsUnconfigured(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: searchHit()}}
 	svc := NewService(runner, Options{})
 
@@ -415,6 +425,7 @@ func TestSearchHybridFallsBackWhenEmbeddingsUnconfigured(t *testing.T) {
 }
 
 func TestSearchHybridFallsBackWhenHybridFunctionMissing(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner:  fakeRunner{results: hybridProbeResult(false)},
 		argsResults: map[string]RawResult{searchTextSQL: searchHit()},
@@ -444,6 +455,7 @@ func TestSearchHybridFallsBackWhenHybridFunctionMissing(t *testing.T) {
 }
 
 func TestSearchHybridFallsBackWhenEmbeddingFails(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner:  fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{searchTextSQL: searchHit()},
@@ -533,6 +545,7 @@ func TestSearchHybridOverlapsEmbeddingWithLexicalAndExactLegs(t *testing.T) {
 }
 
 func TestSearchHybridExactLegGraceWaitsForEmbeddingAndSemantic(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -574,6 +587,7 @@ func TestSearchHybridExactLegGraceWaitsForEmbeddingAndSemantic(t *testing.T) {
 }
 
 func TestSearchHybridCancelsSpeculativeLegsWhenEmbeddingFails(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -612,6 +626,7 @@ func TestSearchHybridCancelsSpeculativeLegsWhenEmbeddingFails(t *testing.T) {
 }
 
 func TestSearchRejectsMissingQuery(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{}
 	svc := NewService(runner, Options{})
 
@@ -625,6 +640,7 @@ func TestSearchRejectsMissingQuery(t *testing.T) {
 }
 
 func TestSearchRejectsUnknownMode(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{}
 	svc := NewService(runner, Options{})
 
@@ -638,6 +654,7 @@ func TestSearchRejectsUnknownMode(t *testing.T) {
 }
 
 func TestSearchRequiresParameterizedRunner(t *testing.T) {
+	t.Parallel()
 	svc := NewService(fakeRunner{}, Options{})
 	resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter", Mode: "keyword"})
 	if resp.Error == "" || !strings.Contains(resp.Error, "parameterized") {
@@ -646,6 +663,7 @@ func TestSearchRequiresParameterizedRunner(t *testing.T) {
 }
 
 func TestSearchSurfacesQueryErrorsWithHints(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsErrs: map[string]error{
 		searchTextSQL: errors.New("ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"),
 	}}
@@ -662,6 +680,7 @@ func TestSearchSurfacesQueryErrorsWithHints(t *testing.T) {
 }
 
 func TestSearchTruncatesLongFieldsLikeQueryResults(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", 50)
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: {
 		Columns: []string{"text"},
@@ -683,6 +702,7 @@ func TestSearchTruncatesLongFieldsLikeQueryResults(t *testing.T) {
 }
 
 func TestSearchCapsEachPreviewBelowTheGeneralFieldLimit(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("y", 3000)
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: {
 		Columns: []string{"text", "title"},
@@ -700,6 +720,7 @@ func TestSearchCapsEachPreviewBelowTheGeneralFieldLimit(t *testing.T) {
 }
 
 func TestSearchLabelsATextlessSlackHitInsteadOfEchoingItsActor(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: {
 		Columns: []string{"source", "who", "context", "title", "text"},
 		Rows: []map[string]any{
@@ -719,6 +740,7 @@ func TestSearchLabelsATextlessSlackHitInsteadOfEchoingItsActor(t *testing.T) {
 }
 
 func TestSearchResponseGuidesTheNextStep(t *testing.T) {
+	t.Parallel()
 	withHit := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: searchHit()}}
 	resp := NewService(withHit, Options{}).Search(context.Background(), SearchRequest{Query: "offer letter", Mode: "keyword"})
 	if !strings.Contains(resp.Guidance, "timeline.context") || !strings.Contains(resp.Guidance, "source_table") {
@@ -735,6 +757,7 @@ func TestSearchResponseGuidesTheNextStep(t *testing.T) {
 }
 
 func TestUnscopedSearchGuidesTheNextSearchToAPriorityScope(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: searchHit()}}
 	svc := NewService(runner, Options{})
 	resp := svc.Search(context.Background(), SearchRequest{Query: "offer letter", Mode: "keyword"})
@@ -764,6 +787,7 @@ func TestUnscopedSearchGuidesTheNextSearchToAPriorityScope(t *testing.T) {
 }
 
 func TestSearchHintsWhenTheQueryIsPhrasedAsASentence(t *testing.T) {
+	t.Parallel()
 	// The caller is itself an LLM, so query rewriting belongs in guidance, not
 	// in an extra model in the search path. It is worth guiding: on the labeled
 	// benchmark, sentence-shaped queries score MRR 0.27 against 0.53 for
@@ -797,6 +821,7 @@ func bulkHits(tiers ...string) RawResult {
 }
 
 func TestSearchHintsWhenAnUnscopedResultIsMostlyNoise(t *testing.T) {
+	t.Parallel()
 	// 14 days of agent sessions: the priorities filter appeared on 6% of search
 	// calls, and unscoped searches came back 8/20 noise + 6/20 background. The
 	// hint is measured on THIS response, so a scoped call or a clean result
@@ -829,6 +854,7 @@ func TestSearchHintsWhenAnUnscopedResultIsMostlyNoise(t *testing.T) {
 }
 
 func TestSearchResponseMakesTheEffectivePriorityScopeVisible(t *testing.T) {
+	t.Parallel()
 	mostlyBulk := bulkHits("noise", "noise", "background", "direct", "self", "noise")
 	runner := &fakeSearchRunner{argsResults: map[string]RawResult{searchTextSQL: mostlyBulk}}
 	svc := NewService(runner, Options{})
@@ -865,6 +891,7 @@ func TestSearchResponseMakesTheEffectivePriorityScopeVisible(t *testing.T) {
 }
 
 func TestSearchResponseMarksAnInvalidPriorityScopeBeforeReturning(t *testing.T) {
+	t.Parallel()
 	resp := NewService(&fakeSearchRunner{}, Options{}).Search(context.Background(), SearchRequest{
 		Query: "offer letter", Mode: SearchModeKeyword, Priorities: []string{"urgent"},
 	})
@@ -880,6 +907,7 @@ func TestSearchResponseMarksAnInvalidPriorityScopeBeforeReturning(t *testing.T) 
 }
 
 func TestSearchHintsOnALongUnanchoredTermBag(t *testing.T) {
+	t.Parallel()
 	// Measured on the labeled set 2026-08-27: adding generic words to a
 	// distinctive anchor hurts ("Zorbin Hall" #1, "Casey Zorbin Hall cancelled
 	// postponed weather" absent from the top 50). A long query with no name,
@@ -907,6 +935,7 @@ func TestSearchHintsOnALongUnanchoredTermBag(t *testing.T) {
 }
 
 func TestSearchDoesNotHintOnATermBagQuery(t *testing.T) {
+	t.Parallel()
 	// A hint on every response is noise nobody reads. Term-bag queries are
 	// already the strong case, so they get nothing.
 	runner := &fakeSearchRunner{
@@ -932,6 +961,7 @@ func TestSearchDoesNotHintOnATermBagQuery(t *testing.T) {
 }
 
 func TestSearchHintSurvivesTheKeywordFallback(t *testing.T) {
+	t.Parallel()
 	// The advice is about phrasing, not about which retriever ran, so a
 	// deployment without embeddings needs it just as much.
 	runner := &fakeSearchRunner{
@@ -952,6 +982,7 @@ func TestSearchHintSurvivesTheKeywordFallback(t *testing.T) {
 }
 
 func TestSearchScopesEveryModeToPriorityTiers(t *testing.T) {
+	t.Parallel()
 	// Priority is the difference between "what needs my attention" and 48M
 	// rows, so it has to reach the SQL call in EVERY mode -- including the
 	// hybrid path, whose extra parameters make it the easy one to forget.
@@ -1031,6 +1062,7 @@ func TestSearchScopesEveryModeToPriorityTiers(t *testing.T) {
 }
 
 func TestSearchWithoutPrioritiesBindsNull(t *testing.T) {
+	t.Parallel()
 	// Omitting the filter must be byte-identical to the old behavior: a NULL
 	// bind, which the SQL side reads as "every tier". Binding an empty array
 	// instead would be a silent corpus-wide change of meaning.
@@ -1044,6 +1076,7 @@ func TestSearchWithoutPrioritiesBindsNull(t *testing.T) {
 }
 
 func TestSearchRejectsUnknownPriorityTier(t *testing.T) {
+	t.Parallel()
 	// Loud, and naming the valid set: silently dropping the token would answer
 	// a tier-scoped question with the whole corpus, which reads as a correct
 	// answer to anyone downstream.
@@ -1072,6 +1105,7 @@ func TestSearchRejectsUnknownPriorityTier(t *testing.T) {
 }
 
 func TestSearchHitsCarryPriority(t *testing.T) {
+	t.Parallel()
 	// A hit that does not say which tier it came from cannot be triaged, and
 	// an agent filtering by tier has no way to show its work. The column list
 	// is explicit precisely so this cannot drift silently.
@@ -1086,6 +1120,7 @@ func TestSearchHitsCarryPriority(t *testing.T) {
 }
 
 func TestSearchSQLPassesPrioritiesToEverySQLFunction(t *testing.T) {
+	t.Parallel()
 	// The SQL functions gained a trailing priorities parameter; the probe has
 	// to match the new signature too or hybrid silently falls back to keyword
 	// on a perfectly healthy deployment.
@@ -1106,6 +1141,7 @@ func TestSearchSQLPassesPrioritiesToEverySQLFunction(t *testing.T) {
 }
 
 func TestSlowHybridSearchLogsEachLegAndTheHostPressure(t *testing.T) {
+	t.Parallel()
 	// C6 asks whether a search that took more than two seconds used the host.
 	// That is a question about one request, so the request has to record it:
 	// which leg was the long pole, and how busy the CPU and disks were then.
@@ -1166,6 +1202,7 @@ func TestSlowHybridSearchLogsEachLegAndTheHostPressure(t *testing.T) {
 }
 
 func TestFastSearchDoesNotReadHostPressure(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner:  fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{searchTextSQL: searchHit()},
@@ -1185,6 +1222,7 @@ func TestFastSearchDoesNotReadHostPressure(t *testing.T) {
 // now contributes nothing, the survivors are fused, and the response says
 // which leg is missing, the same contract as the keyword fallback.
 func TestSearchHybridFusesTheSurvivingLegsWhenOneTimesOut(t *testing.T) {
+	t.Parallel()
 	timeout := errors.New("ERROR: canceling statement due to statement timeout (SQLSTATE 57014)")
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
@@ -1222,6 +1260,7 @@ func TestSearchHybridFusesTheSurvivingLegsWhenOneTimesOut(t *testing.T) {
 // waited for it. A cut is not a failure: the two answering legs are fused, the
 // response says what was left out, and the timing names the leg.
 func TestSearchHybridCutsTheLiteralLegOnceTheOtherLegsHaveAnswered(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -1280,6 +1319,7 @@ func TestSearchHybridCutsTheLiteralLegOnceTheOtherLegsHaveAnswered(t *testing.T)
 // most of C6's two seconds were still unspent. When the other legs answer early,
 // the literal leg runs on to its deadline from the start of the search.
 func TestSearchHybridLetsTheLiteralLegRunToItsDeadlineWhenTheOtherLegsAnswerEarly(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -1323,6 +1363,7 @@ func TestSearchHybridLetsTheLiteralLegRunToItsDeadlineWhenTheOtherLegsAnswerEarl
 // The deadline is still a cut: a needle whose scan runs for seconds must not
 // push a hybrid search past C6's two seconds, however early the others answered.
 func TestSearchHybridStillCutsTheLiteralLegAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -1368,6 +1409,7 @@ func TestSearchHybridStillCutsTheLiteralLegAtItsDeadline(t *testing.T) {
 // A literal leg that answers within the grace is kept, however long the other
 // legs took: rare identifiers, the case the leg exists for, take milliseconds.
 func TestSearchHybridKeepsALiteralLegThatAnswersWithinTheGrace(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -1405,6 +1447,7 @@ func TestSearchHybridKeepsALiteralLegThatAnswersWithinTheGrace(t *testing.T) {
 // The grace starts when the OTHER legs answer, not when the search starts: a
 // literal leg is never cut while lexical or semantic is still working.
 func TestSearchHybridNeverCutsTheLiteralLegWhileAnotherLegIsStillRunning(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -1436,6 +1479,7 @@ func TestSearchHybridNeverCutsTheLiteralLegWhileAnotherLegIsStillRunning(t *test
 // Anything other than a timeout is still an error: an invalid tier, a broken
 // function or a dead connection is not an answer with a piece missing.
 func TestSearchHybridStillFailsOnANonTimeoutLegError(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
 		argsResults: map[string]RawResult{
@@ -1454,6 +1498,7 @@ func TestSearchHybridStillFailsOnANonTimeoutLegError(t *testing.T) {
 
 // When every leg times out there is nothing to fuse, and the timeout is the answer.
 func TestSearchHybridFailsWhenEveryLegTimesOut(t *testing.T) {
+	t.Parallel()
 	timeout := errors.New("ERROR: canceling statement due to statement timeout (SQLSTATE 57014)")
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: hybridProbeResult(true)},
@@ -1473,6 +1518,7 @@ func TestSearchHybridFailsWhenEveryLegTimesOut(t *testing.T) {
 // `--source google_calendar` (a natural guess for the calendar token) ended
 // the search with no list to pick from.
 func TestSearchUnknownSourceNamesTheValidTokens(t *testing.T) {
+	t.Parallel()
 	runner := &fakeSearchRunner{
 		fakeRunner: fakeRunner{results: map[string]RawResult{
 			searchSourcesSQL: {Columns: []string{"source"}, Rows: []map[string]any{{"source": "calendar"}, {"source": "gmail"}}},

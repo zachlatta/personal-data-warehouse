@@ -17,6 +17,7 @@ func appleNotesService(t *testing.T) (*Service, *recordingStore) {
 }
 
 func TestProposeAppleNotesCreateNoteStoresPayloadAndPreview(t *testing.T) {
+	t.Parallel()
 	service, store := appleNotesService(t)
 
 	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -52,6 +53,7 @@ func TestProposeAppleNotesCreateNoteStoresPayloadAndPreview(t *testing.T) {
 }
 
 func TestAppleNotesCreateNoteNormalizesToStoredMutation(t *testing.T) {
+	t.Parallel()
 	stored, err := normalizeForStorage(CreateRequestInput{
 		Title:  "Capture the runway numbers",
 		Reason: "because Zach asked",
@@ -95,6 +97,7 @@ func TestAppleNotesCreateNoteNormalizesToStoredMutation(t *testing.T) {
 }
 
 func TestAppleNotesUpdateNoteRequiresNoteIDAndAChange(t *testing.T) {
+	t.Parallel()
 	service, _ := appleNotesService(t)
 
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -125,6 +128,7 @@ func TestAppleNotesUpdateNoteRequiresNoteIDAndAChange(t *testing.T) {
 }
 
 func TestAppleNotesUpdateNoteRejectsBodyAndAppendTogether(t *testing.T) {
+	t.Parallel()
 	service, _ := appleNotesService(t)
 
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -144,6 +148,7 @@ func TestAppleNotesUpdateNoteRejectsBodyAndAppendTogether(t *testing.T) {
 }
 
 func TestAppleNotesRejectsUnconfiguredAccount(t *testing.T) {
+	t.Parallel()
 	service, _ := appleNotesService(t)
 
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -161,6 +166,7 @@ func TestAppleNotesRejectsUnconfiguredAccount(t *testing.T) {
 }
 
 func TestAppleNotesCreateNoteRequiresBody(t *testing.T) {
+	t.Parallel()
 	service, _ := appleNotesService(t)
 
 	_, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
@@ -178,6 +184,7 @@ func TestAppleNotesCreateNoteRequiresBody(t *testing.T) {
 }
 
 func TestMutationHelpDocumentsAppleNotes(t *testing.T) {
+	t.Parallel()
 	help := MutationHelp()
 	seen := map[string]bool{}
 	for _, entry := range help.Mutations {

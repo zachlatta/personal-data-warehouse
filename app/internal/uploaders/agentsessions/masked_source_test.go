@@ -105,6 +105,7 @@ func appendText(t *testing.T, path, text string) {
 }
 
 func TestASameLengthInPlaceMaskOfALiveTranscriptShipsNothing(t *testing.T) {
+	t.Parallel()
 	for _, live := range liveTranscripts(t.TempDir()) {
 		t.Run(live.tool, func(t *testing.T) {
 			old, masked := "OLD-TEXT-0", "XXX-XXXX-X"
@@ -138,6 +139,7 @@ func TestASameLengthInPlaceMaskOfALiveTranscriptShipsNothing(t *testing.T) {
 // Why a live transcript is masked at its own byte length: progress in a plain
 // file is a byte offset, so a longer replacement moves every later line past it.
 func TestALongerMaskOfALiveTranscriptWouldMisplaceLaterLines(t *testing.T) {
+	t.Parallel()
 	live := liveTranscripts(t.TempDir())[0]
 	lines := func(text string) []byte {
 		return []byte(maskedSourceLine(0, text) + maskedSourceLine(1, "second") + maskedSourceLine(2, "third"))
@@ -153,6 +155,7 @@ func TestALongerMaskOfALiveTranscriptWouldMisplaceLaterLines(t *testing.T) {
 }
 
 func TestAReplacedCompressedRolloutWithTheSameLinesShipsNothing(t *testing.T) {
+	t.Parallel()
 	name := "rollout-2026-01-02T03-04-00-" + maskedSourceSession + ".jsonl.zst"
 	for _, place := range []string{"sessions", "archived"} {
 		t.Run(place, func(t *testing.T) {
@@ -203,6 +206,7 @@ func TestAReplacedCompressedRolloutWithTheSameLinesShipsNothing(t *testing.T) {
 // done to the file since. Without that state it sends the old text again, under
 // the same seqs: then only the storage boundary's own rules mask it.
 func TestAnUnmaskedOfflineRolloutIsResentOnlyWhenStateIsLost(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dirs := Dirs{CodexSessions: filepath.Join(root, "sessions"), CodexArchivedSessions: filepath.Join(root, "archived_sessions")}
 	name := "rollout-2026-01-02T03-04-00-" + maskedSourceSession + ".jsonl"

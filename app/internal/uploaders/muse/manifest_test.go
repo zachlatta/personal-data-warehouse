@@ -19,6 +19,7 @@ func transcript(id string, items int) []byte {
 }
 
 func TestSessionManifestShardsBySessionIDAndCarriesNoText(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	a := "0b5e8c1a-1111-4a2b-9c3d-000000000001"
 	b := "0c5e8c1a-1111-4a2b-9c3d-000000000002"
@@ -58,6 +59,7 @@ func TestSessionManifestShardsBySessionIDAndCarriesNoText(t *testing.T) {
 }
 
 func TestGeneratedRecordsShipOnChangeAtMostOncePerInterval(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, "MEMORY.md", []byte("# MEMORY\n"))
 	state := openState(t)
@@ -113,6 +115,7 @@ func TestGeneratedRecordsShipOnChangeAtMostOncePerInterval(t *testing.T) {
 }
 
 func TestGeneratedRecordsMustLiveUnderTheGeneratedDir(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	ws := newWorkspace(t, home, &fakeTransport{}, openState(t))
 	ws.Generated = []GeneratedFile{{Path: "MEMORY.md", Content: []byte("x")}}
@@ -122,6 +125,7 @@ func TestGeneratedRecordsMustLiveUnderTheGeneratedDir(t *testing.T) {
 }
 
 func TestTheWalkNeverShipsARealFileUnderTheGeneratedDir(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	write(t, home, ".pdw/session-manifest/0.json", []byte(`{"forged":true}`))
 	transport := &fakeTransport{}
@@ -134,6 +138,7 @@ func TestTheWalkNeverShipsARealFileUnderTheGeneratedDir(t *testing.T) {
 }
 
 func TestSessionManifestSplitsAShardThatWouldNotFitInline(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	ids := []string{
 		"0a000000-1111-4a2b-9c3d-000000000001", "0a000000-1111-4a2b-9c3d-000000000002",
@@ -172,6 +177,7 @@ func TestSessionManifestSplitsAShardThatWouldNotFitInline(t *testing.T) {
 }
 
 func TestAnOversizedGeneratedRecordIsRefusedNotUploaded(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	transport := &fakeTransport{}
 	ws := newWorkspace(t, home, transport, openState(t))
@@ -184,6 +190,7 @@ func TestAnOversizedGeneratedRecordIsRefusedNotUploaded(t *testing.T) {
 }
 
 func TestTheManifestCacheLivesInTheWorkspaceState(t *testing.T) {
+	t.Parallel()
 	state := openState(t)
 	cache := state.ManifestCache()
 	if _, ok := cache.Lookup("/a.jsonl", 10, 5); ok {
