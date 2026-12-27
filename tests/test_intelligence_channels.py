@@ -18,6 +18,7 @@ import psycopg2
 from psycopg2.extras import Json
 import pytest
 
+from personal_data_warehouse import intelligence_sync
 from personal_data_warehouse.defs import intelligence_sync as intelligence_defs
 from personal_data_warehouse.intelligence_sync import (
     COMMS_MESSAGE_BLOCK_IDS,
@@ -665,6 +666,50 @@ def test_a_loss_survives_a_host_that_goes_and_comes_back(warehouse, judged_fleet
     fleet.read(40)
     host = warehouse.load_intelligence_hosts("a@x.test")["host-beta"]
     assert _held(warehouse) == {} and host["codex_available_at"] == START and host["first_codex_at"] == NOW
+
+
+@pytest.mark.parametrize("second_seen", ["at once", "later"])
+def test_a_session_under_two_agents_keeps_its_first_start(warehouse, judged_fleet, second_seen):  # noqa: F811
+    fleet = judged_fleet
+    fleet.add("workflow_runs", id=ALPHA)
+    session = _container_session(fleet)
+    if second_seen == "later":
+        fleet.read(0)
+    fleet.add("run_agent_sessions", **session, host="host-beta", first_seen_at=NOW + timedelta(hours=5),
+              session_id="one", agent_id="agent-two")
+    fleet.read(5)
+    host = warehouse.load_intelligence_hosts("a@x.test")["host-beta"]
+    assert host["first_codex_at"] == NOW and host["codex_copy_state"] == "pending"
+
+
+def test_a_long_list_of_uncopied_sessions_is_asked_about_newest_first(
+    warehouse, judged_fleet, monkeypatch, caplog  # noqa: F811
+):
+    fleet = judged_fleet
+    monkeypatch.setattr(intelligence_sync, "MAX_UNCOPIED_ASKED", 1)
+    for run, name, started in ((ALPHA, "older", NOW), (BETA, "newer", NOW + timedelta(minutes=1))):
+        fleet.add("workflow_runs", id=run)
+        _container_session(fleet, name, run=run)
+        fleet.run("UPDATE run_agent_sessions SET first_seen_at = %s WHERE session_id = %s", (started, name))
+    fleet.read(0)
+    fleet.read(5)
+    # One with no copy is found whether PDW asks about it or not.
+    assert _held(warehouse) == {"newer": "waiting", "older": "waiting"}
+    assert "asks about 1 of 2 container sessions" in caplog.text
+    for run, name in ((ALPHA, "older"), (BETA, "newer")):
+        fleet.add("run_agent_transcripts", run_id=run, provider="codex", host="host-beta", client_session=name,
+                  first_copied_at=START)
+    # The copy of one not asked about is not seen yet, and that is never `ok`.
+    fleet.read(10)
+    assert _held(warehouse) == {"older": "unverified"} and _codex(warehouse)["status"] == "unknown"
+    fleet.read(15)
+    assert _held(warehouse) == {}
+
+
+def test_the_longest_host_list_query_fits_the_request_limit():
+    ids = [f"{number:036}" for number in range(intelligence_sync.MAX_UNCOPIED_ASKED)]
+    sql = intelligence_sync.hosts_sql(ids[:50], NOW, [(one, "antigravity", one) for one in ids])
+    assert len(json.dumps({"query": sql, "limit": 10_000})) < 60_000
 
 
 def test_no_host_rows_is_a_failed_read_though_sessions_name_their_hosts(warehouse, judged_fleet):  # noqa: F811

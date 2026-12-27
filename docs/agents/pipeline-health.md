@@ -448,10 +448,10 @@ Once the uploader reports, the laptop rules below use its observation history.
 `base_intelligence.hosts.uncopied_sessions` every container session with no copy on any
 host: `waiting`, `lost` once its run finished more than `CONTAINER_COPY_SETTLE` (15
 minutes) ago, or `unverified` when its run is gone from Intelligence. The last
-copy is made as the container is removed, seconds after the finish; the rest covers a slow
-removal and a failed read. From `lost` or `unverified` on, the host's row for that tool reads `unknown`, whether
-or not the uploader reports, with the finish time in `status_reason` and `uncopied_since`.
-`failing` and `late` outrank it.
+copy is made as the container is removed, seconds after the finish; the rest covers a
+slow removal and a failed read. From `lost` or `unverified` on, the host's row for that
+tool reads `unknown`, whether or not the uploader reports, with the finish time in
+`status_reason` and `uncopied_since`. `failing` and `late` outrank it.
 
 - Only a copy, on any host, takes a session off the list. A run that moved is copied on
   its new host, and the old one then expects nothing of it. A run that opens again puts
@@ -471,6 +471,10 @@ or not the uploader reports, with the finish time in `status_reason` and `uncopi
 output of every transcript was nearly all of the cost, so `hosts_sql` looks only at
 transcripts synced since the last good read (an hour of overlap), and whole at a host PDW
 does not know yet. A failed read logs the error's text, masked, and is tried once more.
+Intelligence also refuses a request over 64 KB, so a read asks about at most
+`MAX_UNCOPIED_ASKED` uncopied sessions, the newest, and logs a warning when there are more.
+An older one keeps reading `lost` or `unverified` after its copy arrives, until the list is
+short enough to ask about it.
 
 A missing first report has `landed = 0` and NULL `observed_at` and
 `missing_seconds`. The view adds these rows without writing observations. A real

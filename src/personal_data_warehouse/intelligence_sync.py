@@ -64,6 +64,9 @@ _HOST_EVIDENCE = ",\n       ".join(
 #: ``transcripts.synced_at`` is stamped before its transaction commits, so a read
 #: goes back this much further than the last one that succeeded.
 HOST_ACTIVITY_OVERLAP = timedelta(hours=1)
+#: Uncopied sessions one read asks about by name, about 100 bytes each:
+#: Intelligence refuses a request over 64 KB.
+MAX_UNCOPIED_ASKED = 400
 
 
 def hosts_sql(known: Iterable[str], since: datetime, uncopied: Iterable[tuple[str, str, str]] = ()) -> str:
@@ -78,9 +81,9 @@ def hosts_sql(known: Iterable[str], since: datetime, uncopied: Iterable[tuple[st
     box. One with no copy on any host counts once its agent called a model: before
     that it has written no file. The gateway keeps the session's id with each
     call; a call it could not name may be any session's, so it counts for all of
-    them, except a checkpoint, which is no session's. The sessions PDW already
-    holds as ``uncopied`` are always answered, copied or not: one that is missing
-    from the answer has been pruned.
+    them, except a checkpoint, which is no session's. The sessions given as
+    ``uncopied``, which PDW already holds, are always answered, copied or not: one
+    of them that is missing from the answer has been pruned.
     """
     names = ", ".join(_sql_quote(name) for name in sorted(known))
     recent = f"(t.host NOT IN ({names}) OR t.synced_at >= {_sql_quote(since.isoformat())}) AND " if names else ""
@@ -517,7 +520,9 @@ def _uncopied_sessions(old: Iterable[Mapping[str, Any]], answer: Any, now: datet
     stays one when that happens. Only a copy, on any host, takes a session out.
     """
     held = {_session_key(session): session for session in old}
-    found = {_session_key(session): session for session in _as_list(answer)}
+    # A session has a row per agent id it ran under: the earliest start is kept.
+    latest_first = sorted(_as_list(answer), key=lambda session: _parse_ts(session["started_at"]), reverse=True)
+    found = {_session_key(session): session for session in latest_first}
     out = []
     for key in sorted(held.keys() | found.keys()):
         if key not in found:
@@ -1209,7 +1214,7 @@ class IntelligenceSyncRunner:
         for attempt in (1, 2):
             try:
                 return self._client.query(sql, limit=MAX_SQL_LIMIT)
-            except (IntelligenceError, requests.RequestException) as exc:
+            except IntelligenceError as exc:
                 self._logger.warning(
                     "Cannot read Intelligence hosts (try %s of 2): %s: %s",
                     attempt, type(exc).__name__, redact(str(exc))[:500],
@@ -1226,8 +1231,15 @@ class IntelligenceSyncRunner:
         previous = self._warehouse.load_intelligence_hosts(self._account)
         # A removed host that came back is read whole, like a new one.
         known = [name for name, host in previous.items() if host["lifecycle"] != "removed"]
-        held = [_session_key(session) for host in previous.values() for session in host["uncopied_sessions"]]
-        answer = self._read_hosts(hosts_sql(known, max(EPOCH, since - HOST_ACTIVITY_OVERLAP), held))
+        held = [session for host in previous.values() for session in host["uncopied_sessions"]]
+        if len(held) > MAX_UNCOPIED_ASKED:
+            # The newest are the likeliest to be copied yet. One left out is still found
+            # while it has no copy; if it is not, it reads lost or unverified, never ok.
+            self._logger.warning("Intelligence host read asks about %s of %s container sessions with no copy",
+                                 MAX_UNCOPIED_ASKED, len(held))
+            held = sorted(held, key=lambda session: _parse_ts(session["started_at"]), reverse=True)[:MAX_UNCOPIED_ASKED]
+        asked = [_session_key(session) for session in held]
+        answer = self._read_hosts(hosts_sql(known, max(EPOCH, since - HOST_ACTIVITY_OVERLAP), asked))
         if answer is None:
             return "host list could not be read"
         rows, truncated = answer
@@ -1320,7 +1332,7 @@ class IntelligenceSyncRunner:
                 """,
                 limit=self._page_size,
             )
-        except (IntelligenceError, requests.RequestException) as exc:
+        except IntelligenceError as exc:
             self._logger.warning("Could not read Intelligence dev boxes: %s", exc)
             return
         normalized = [
