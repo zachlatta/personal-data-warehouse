@@ -227,7 +227,7 @@ burst dev box's lifecycle into `base_intelligence.devboxes`, which is how
 wiped. It also records the host lifecycle (including completed removals), first use
 of each supported provider and when a file first became available to its uploader
 in `base_intelligence.hosts`. A container session may wait for a checkpoint before
-the file reaches the host; `lost_copies` lists the finished ones that never did. The [first report check](pipeline-health.md#devices-that-have-never-reported)
+the file reaches the host; `uncopied_sessions` lists the ones that have not. The [first report check](pipeline-health.md#devices-that-have-never-reported)
 matches the account and `host_name` to the uploader's device name. Use
 `marts_ai_conversations.bot_turns` to join bot turns to PDW sessions and
 `marts_ai_conversations.bot_session_coverage` to check per-bot transcript lag. Free-text

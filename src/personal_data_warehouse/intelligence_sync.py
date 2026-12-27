@@ -21,7 +21,7 @@ or Bearer token.
 - ``devbox_instances`` -> ``base_intelligence.devboxes`` (each burst dev box's
   lifecycle, by the host name its agent sessions are uploaded under)
 - ``hosts`` -> ``base_intelligence.hosts`` (including first use by provider, and the
-  finished container sessions that were never copied to the host)
+  container sessions that were never copied to a host)
 
 All free-text and JSON fields pass through ``card_redaction.redact_row`` so
 secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
@@ -58,8 +58,7 @@ MAX_SQL_LIMIT = 10000
 _HOST_PROVIDERS = ("claude", "codex", "antigravity")
 _HOST_EVIDENCE = ",\n       ".join(
     f"min(a.started_at) FILTER (WHERE a.provider = '{provider}') AS first_{provider}_at, "
-    f"min(a.available_at) FILTER (WHERE a.provider = '{provider}') AS {provider}_available_at, "
-    f"coalesce(bool_or(a.run_known) FILTER (WHERE a.provider = '{provider}'), false) AS {provider}_run_known"
+    f"min(a.available_at) FILTER (WHERE a.provider = '{provider}') AS {provider}_available_at"
     for provider in _HOST_PROVIDERS
 )
 #: ``transcripts.synced_at`` is stamped before its transaction commits, so a read
@@ -67,25 +66,29 @@ _HOST_EVIDENCE = ",\n       ".join(
 HOST_ACTIVITY_OVERLAP = timedelta(hours=1)
 
 
-def hosts_sql(known: Iterable[str], since: datetime) -> str:
-    """Every host, its first use of each tool, and the finished container sessions with no copy.
+def hosts_sql(known: Iterable[str], since: datetime, uncopied: Iterable[tuple[str, str, str]] = ()) -> str:
+    """Every host, its first use of each tool, and its container sessions with no copy.
 
     PDW keeps the earliest evidence of the hosts it knows, so of those only the
     transcripts written ``since`` the last read can add any. Looking up the first
     output of every transcript there is was nearly all of this query's cost.
 
-    A container session with no copy counts once its agent called a model: before
+    A container session is judged by its own rows, which outlive its host's: a
+    name with no ``hosts`` row (``present`` is false) is a removed host or a wiped
+    box. One with no copy on any host counts once its agent called a model: before
     that it has written no file. The gateway keeps the session's id with each
     call; a call it could not name may be any session's, so it counts for all of
-    them, except a checkpoint, which is no session's. A copy on another host (a
-    run that moved) is a copy, but no file of this host's.
+    them, except a checkpoint, which is no session's. The sessions PDW already
+    holds as ``uncopied`` are always answered, copied or not: one that is missing
+    from the answer has been pruned.
     """
     names = ", ".join(_sql_quote(name) for name in sorted(known))
     recent = f"(t.host NOT IN ({names}) OR t.synced_at >= {_sql_quote(since.isoformat())}) AND " if names else ""
+    held = ", ".join(f"({', '.join(_sql_quote(part) for part in key)})" for key in sorted(uncopied))
+    is_held = f"(coalesce(s.run_id::text, ''), s.provider, coalesce(s.session_id, '')) IN ({held})" if held else "false"
     return f"""
 WITH activity AS (
-    SELECT t.host, entry.provider, entry.started_at, entry.started_at AS available_at, false AS run_known,
-           NULL::timestamptz AS finished_at, NULL::text AS run_id, NULL::text AS session_id
+    SELECT t.host, entry.provider, entry.started_at, entry.started_at AS available_at
     FROM transcripts t
     CROSS JOIN LATERAL (
         SELECT e.provider, coalesce(e.at, e.received_at) AS started_at
@@ -96,17 +99,28 @@ WITH activity AS (
     ) entry
     WHERE {recent}NOT EXISTS (SELECT 1 FROM run_agent_sessions s WHERE s.host = t.host AND s.agent_id = t.agent_id)
     UNION ALL
-    SELECT s.host, s.provider, s.first_seen_at, copied.here_at, r.id IS NOT NULL,
-           r.finished_at, s.run_id::text, s.session_id
+    -- The file is on the host that copied it, which a moved run's session is not from.
+    SELECT c.host, s.provider, CASE WHEN c.host = s.host THEN s.first_seen_at ELSE c.first_copied_at END,
+           c.first_copied_at
+    FROM run_agent_sessions s
+    JOIN run_agent_transcripts c ON c.run_id = s.run_id AND c.provider = s.provider
+        AND (c.client_session = s.session_id OR c.session_id = s.session_id)
+), evidence AS (
+    SELECT a.host,
+       {_HOST_EVIDENCE}
+    FROM activity a GROUP BY a.host
+), sessions AS (
+    SELECT s.host, jsonb_agg(DISTINCT jsonb_build_object(
+               'provider', s.provider, 'run_id', s.run_id, 'session_id', s.session_id, 'started_at', s.first_seen_at,
+               'finished_at', r.finished_at, 'run_known', r.id IS NOT NULL, 'copied', copied.anywhere)) AS sessions
     FROM run_agent_sessions s
     LEFT JOIN workflow_runs r ON r.id = s.run_id
     CROSS JOIN LATERAL (
-        SELECT min(c.first_copied_at) FILTER (WHERE c.host = s.host) AS here_at, count(*) AS copies
-        FROM run_agent_transcripts c
-        WHERE c.run_id = s.run_id AND c.provider = s.provider
-          AND (c.client_session = s.session_id OR c.session_id = s.session_id)
+        SELECT EXISTS (SELECT 1 FROM run_agent_transcripts c
+                       WHERE c.run_id = s.run_id AND c.provider = s.provider
+                         AND (c.client_session = s.session_id OR c.session_id = s.session_id)) AS anywhere
     ) copied
-    WHERE copied.here_at IS NOT NULL OR copied.copies = 0 AND (
+    WHERE {is_held} OR NOT copied.anywhere AND (
         r.id IS NULL
         OR EXISTS (SELECT 1 FROM gateway_requests g
                    WHERE g.run_id = s.run_id AND g.provider = s.provider
@@ -114,23 +128,24 @@ WITH activity AS (
         OR EXISTS (SELECT 1 FROM gateway_requests g
                    WHERE g.run_id = s.run_id AND g.provider = s.provider AND g.client_session = ''
                      AND g.output_tokens > 0 AND g.generation_kind <> 'checkpoint'))
+    GROUP BY s.host
 ), removals AS (
     SELECT object_id AS name, max(created_at) AS removed_at
     FROM audit_log WHERE action = 'host.remove' AND object_type = 'host' AND result = 'done'
     GROUP BY object_id
+), names AS (
+    SELECT name FROM hosts UNION SELECT name FROM removals
+    UNION SELECT host FROM evidence UNION SELECT host FROM sessions
 )
-SELECT coalesce(h.name, d.name) AS name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
-       status.online,
-       CASE WHEN h.name IS NULL THEN d.removed_at END AS removed_at,
-       {_HOST_EVIDENCE},
-       coalesce(jsonb_agg(DISTINCT jsonb_build_object(
-           'provider', a.provider, 'run_id', a.run_id, 'session_id', a.session_id, 'finished_at', a.finished_at
-       )) FILTER (WHERE a.available_at IS NULL AND a.finished_at IS NOT NULL), '[]') AS uncopied
-FROM hosts h FULL JOIN removals d USING (name)
+SELECT n.name, h.name IS NOT NULL AS present, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
+       status.online, CASE WHEN h.name IS NULL THEN d.removed_at END AS removed_at,
+       {", ".join(f"e.first_{provider}_at, e.{provider}_available_at" for provider in _HOST_PROVIDERS)},
+       coalesce(w.sessions, '[]') AS sessions
+FROM hosts h RIGHT JOIN names n ON n.name = h.name
+LEFT JOIN removals d ON d.name = n.name
 LEFT JOIN host_status status ON status.name = h.name
-LEFT JOIN activity a ON a.host = h.name
-GROUP BY h.name, d.name, d.removed_at, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
-         status.online
+LEFT JOIN evidence e ON e.host = n.name
+LEFT JOIN sessions w ON w.host = n.name
 """
 
 
@@ -488,9 +503,66 @@ def _as_list(value: Any) -> list[Any]:
     return list(value or [])
 
 
-def _copy_key(copy: Mapping[str, Any]) -> tuple[str, str, str]:
+def _session_key(session: Mapping[str, Any]) -> tuple[str, str, str]:
     """The run, provider and id of a container session."""
-    return _as_str(copy.get("run_id")), _as_str(copy.get("provider")), _as_str(copy.get("session_id"))
+    return _as_str(session.get("run_id")), _as_str(session.get("provider")), _as_str(session.get("session_id"))
+
+
+def _uncopied_sessions(old: Iterable[Mapping[str, Any]], answer: Any, now: datetime) -> list[dict[str, Any]]:
+    """A host's container sessions with no copy, each judged by this read.
+
+    ``waiting``: its run is open, or finished too short a time ago. ``lost``: its
+    run finished and no copy came. ``unverified``: its run is gone from
+    Intelligence, which proves neither a copy nor a loss. A loss already recorded
+    stays one when that happens. Only a copy, on any host, takes a session out.
+    """
+    held = {_session_key(session): session for session in old}
+    found = {_session_key(session): session for session in _as_list(answer)}
+    out = []
+    for key in sorted(held.keys() | found.keys()):
+        if key not in found:
+            state = "lost" if held[key]["state"] == "lost" else "unverified"
+            out.append({**held[key], "state": state})
+            continue
+        session = found[key]
+        if session["copied"]:
+            continue
+        finished = _parse_ts(session["finished_at"])
+        if not session["run_known"]:
+            state = "unverified"
+        elif finished > EPOCH and now - finished > CONTAINER_COPY_SETTLE:
+            state = "lost"
+        else:
+            state = "waiting"
+        out.append({"run_id": key[0], "provider": key[1], "session_id": key[2], "started_at": session["started_at"],
+                    "finished_at": session["finished_at"], "state": state})
+    return out
+
+
+def _tool_evidence(old: Mapping[str, Any], row: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+    """First use and first file of each tool on a host, and its uncopied container sessions."""
+    held = old.get("uncopied_sessions", ())
+    sessions = _uncopied_sessions(held, row.get("sessions"), now)
+    out: dict[str, Any] = {"uncopied_sessions": sessions}
+    for provider in _HOST_PROVIDERS:
+        first, available = f"first_{provider}_at", f"{provider}_available_at"
+        mine = [session for session in sessions if session["provider"] == provider]
+        out[available] = min(
+            (at for at in (_parse_ts(row.get(available)), _parse_ts(old.get(available))) if at > EPOCH), default=EPOCH)
+        # With no file yet, all that showed the tool in use were the sessions held.
+        # Each still vouches for itself; one now copied elsewhere left nothing here.
+        only_sessions = _parse_ts(old.get(available)) == EPOCH and any(s["provider"] == provider for s in held)
+        times = [_parse_ts(row.get(first)), *(_parse_ts(session["started_at"]) for session in mine)]
+        if not only_sessions:
+            times.append(_parse_ts(old.get(first)))
+        out[first] = min((at for at in times if at > EPOCH), default=EPOCH)
+        states = {session["state"] for session in mine}
+        no_file = out[first] > EPOCH and out[available] == EPOCH
+        if "unverified" in states or no_file and not states:
+            out[f"{provider}_copy_state"] = "unverified"
+        else:
+            out[f"{provider}_copy_state"] = "pending" if no_file and "waiting" in states else ""
+    return out
 
 
 def _comms_channel_values(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -1154,7 +1226,8 @@ class IntelligenceSyncRunner:
         previous = self._warehouse.load_intelligence_hosts(self._account)
         # A removed host that came back is read whole, like a new one.
         known = [name for name, host in previous.items() if host["lifecycle"] != "removed"]
-        answer = self._read_hosts(hosts_sql(known, max(EPOCH, since - HOST_ACTIVITY_OVERLAP)))
+        held = [_session_key(session) for host in previous.values() for session in host["uncopied_sessions"]]
+        answer = self._read_hosts(hosts_sql(known, max(EPOCH, since - HOST_ACTIVITY_OVERLAP), held))
         if answer is None:
             return "host list could not be read"
         rows, truncated = answer
@@ -1162,18 +1235,36 @@ class IntelligenceSyncRunner:
             return "host list was empty or truncated"
 
         hosts = []
-        for row in rows:
+        listed = False
+        # A host with nothing left upstream still has the sessions PDW holds for it.
+        silent = previous.keys() - {row.get("name") for row in rows}
+        for row in [*rows, *({"name": name, "present": False, "sessions": []} for name in sorted(silent))]:
             name = _as_str(row.get("name")).strip()
             old = previous.get(name, {})
-            if row.get("removed_at") is not None:
-                removed = _parse_ts(row["removed_at"])
-                if not name or removed <= EPOCH:
+            if not isinstance(row.get("present"), bool):
+                return "host list contained an incomplete record"
+            if not isinstance(row.get("sessions"), (list, str)) or any(
+                _parse_ts(row[key]) <= EPOCH if row.get(key) is not None else row["present"] and key not in row
+                for provider in _HOST_PROVIDERS for key in (f"first_{provider}_at", f"{provider}_available_at")
+            ):
+                return "host list contained invalid tool activity"
+            if not row["present"]:
+                removed = _parse_ts(row.get("removed_at"))
+                if not name or (row.get("removed_at") is not None and removed <= EPOCH):
                     return "host list contained an incomplete removal"
-                # Ignore old names and removals predating the last live snapshot.
-                if old and (removed >= old["ingested_at"] or old["lifecycle"] == "removed"):
-                    hosts.append({**old, "lifecycle": "removed", "removed_at": removed,
-                                  "ingested_at": now, "sync_version": sync_version})
+                if not old:
+                    continue
+                # Its sessions are still judged. Only a removal moves its last live
+                # snapshot, or a removal read late would look older than that.
+                gone = {**old, **_tool_evidence(old, row, now), "sync_version": sync_version}
+                # Ignore removals predating the last live snapshot.
+                if removed > EPOCH and (removed >= old["ingested_at"] or old["lifecycle"] == "removed"):
+                    gone |= {"lifecycle": "removed", "removed_at": removed, "ingested_at": now}
+                    listed = True
+                if any(gone[key] != old[key] for key in gone if key != "sync_version"):
+                    hosts.append(gone)
                 continue
+            listed = True
             last_seen = _parse_ts(row.get("last_seen"))
             archived = _parse_ts(row.get("archived_at"))
             online = _parse_ts(row.get("online_since"))
@@ -1201,52 +1292,13 @@ class IntelligenceSyncRunner:
             }
             if row["lifecycle"] == "retired":
                 host["retired_at"] = old["retired_at"] if old.get("lifecycle") == "retired" else now
-            if not isinstance(row.get("uncopied"), (list, str)):
-                return "host list contained invalid tool activity"
-            uncopied = {_copy_key(copy): copy for copy in _as_list(row["uncopied"])}
-            lost = {key: copy for key, copy in uncopied.items()
-                    if now - _parse_ts(copy["finished_at"]) > CONTAINER_COPY_SETTLE}
-            # One recorded before and not listed now clears only on proof that it was
-            # copied, or that its run goes on: a pruned run proves neither, so it stays.
-            vanished = {key: copy for copy in old.get("lost_copies", ()) if (key := _copy_key(copy)) not in uncopied}
-            if vanished:
-                found = self._read_hosts(
-                    f"""
-                    SELECT DISTINCT s.run_id::text AS run_id, s.provider, s.session_id
-                    FROM run_agent_sessions s JOIN workflow_runs r ON r.id = s.run_id
-                    WHERE s.run_id::text IN ({', '.join(sorted({_sql_quote(key[0]) for key in vanished}))})
-                      AND (r.finished_at IS NULL OR EXISTS (
-                          SELECT 1 FROM run_agent_transcripts c
-                          WHERE c.run_id = s.run_id AND c.provider = s.provider
-                            AND (c.client_session = s.session_id OR c.session_id = s.session_id)))
-                    """
-                )
-                if found is None or found[1]:
-                    return "host list could not be read"
-                cleared = {_copy_key(copy) for copy in found[0]}
-                lost |= {key: copy for key, copy in vanished.items() if key not in cleared}
+            evidence = _tool_evidence(old, row, now)
             for provider in _HOST_PROVIDERS:
-                first, available = f"first_{provider}_at", f"{provider}_available_at"
-                for key in (first, available):
-                    if key not in row or (row[key] is not None and _parse_ts(row[key]) <= EPOCH):
-                        return "host list contained invalid tool activity"
-                    times = (_parse_ts(row[key]), _parse_ts(old.get(key)))
-                    host[key] = min((at for at in times if at > EPOCH), default=EPOCH)
-                run_known = row.get(f"{provider}_run_known")
-                if not isinstance(run_known, bool):
-                    return "host list contained invalid tool activity"
-                state = f"{provider}_copy_state"
-                host[state] = ""
-                if host[first] > EPOCH and host[available] == EPOCH and not any(key[1] == provider for key in lost):
-                    # A vanished run no longer proves an export is in progress.
-                    host[state] = "pending" if run_known else "unverified"
-                grace = f"{provider}_grace_at"
-                host[grace] = (
-                    _first_report_grace_at(host[available], online, old, grace) if host["intermittent"] else EPOCH
-                )
-            # Ids and a time, compared with the next read: masking could only break them.
-            hosts.append({**redact_row(host), "lost_copies": [lost[key] for key in sorted(lost)]})
-        if not hosts:
+                available, grace = evidence[f"{provider}_available_at"], f"{provider}_grace_at"
+                host[grace] = _first_report_grace_at(available, online, old, grace) if host["intermittent"] else EPOCH
+            # Ids and times, compared with the next read: masking could only break them.
+            hosts.append({**redact_row(host), **evidence})
+        if not listed:
             return "host list was empty or truncated"
         self._warehouse.insert_intelligence_hosts(hosts)
         return ""

@@ -445,21 +445,27 @@ awake past its deadline stays `unknown` even if it later sleeps or reconnects.
 Once the uploader reports, the laptop rules below use its observation history.
 
 **A container session that is never copied out.** Each read of the host list records in
-`base_intelligence.hosts.lost_copies` every container session whose run finished more
-than `CONTAINER_COPY_SETTLE` (15 minutes) ago and that has no copy on any host. The last
+`base_intelligence.hosts.uncopied_sessions` every container session with no copy on any
+host: `waiting`, `lost` once its run finished more than `CONTAINER_COPY_SETTLE` (15
+minutes) ago, or `unverified` when its run is gone from Intelligence. The last
 copy is made as the container is removed, seconds after the finish; the rest covers a slow
-removal and a failed read. From then the host's row for that tool reads `unknown`, whether
+removal and a failed read. From `lost` or `unverified` on, the host's row for that tool reads `unknown`, whether
 or not the uploader reports, with the finish time in `status_reason` and `uncopied_since`.
 `failing` and `late` outrank it.
 
-- It clears when the copy arrives, or if the run is open again. A pruned run proves
-  neither, so its session stays recorded.
+- Only a copy, on any host, takes a session off the list. A run that moved is copied on
+  its new host, and the old one then expects nothing of it. A run that opens again puts
+  its session back to `waiting`. A pruned run proves nothing: `lost` stays `lost`.
+- The sessions outlive the host's row, so they are judged after the host is removed or
+  the box is wiped too, with or without a removal record. Only a host that came and went
+  between two reads is never seen.
 - A session whose agent never called a model wrote no file, so it is not expected. The
   gateway's requests say so, by session id. A model answer the gateway could not name may
   be any session's, so it counts for every uncopied session of that run and tool.
 - A session still uncopied in an open run is not a fault: on a long run its first copy can
   take days. It is judged when the run finishes.
-- An archived, retired or removed host with a lost copy reads `unknown`, never `ended`.
+- An archived, retired, removed or wiped host with any session on the list reads
+  `unknown`, never `ended`, a `waiting` one included.
 
 **Reading the host list.** Intelligence stops a query after 5 seconds. Looking up the first
 output of every transcript was nearly all of the cost, so `hosts_sql` looks only at

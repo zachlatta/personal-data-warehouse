@@ -3536,7 +3536,7 @@ FLOAT_ARRAY_COLUMNS = {
 
 JSONB_COLUMNS_BY_TABLE = {
     "intelligence_comms_messages": {"refs"},
-    "intelligence_hosts": {"lost_copies"},
+    "intelligence_hosts": {"uncopied_sessions"},
     "gmail_labels": {"raw_json"},
     "gmail_filters": {"criteria_json", "action_json", "raw_json"},
     "contact_cards": {
@@ -3687,7 +3687,7 @@ JSONB_ARRAY_COLUMNS_BY_TABLE = {
     "android_notification_events": {"text_lines", "messages", "people", "actions"},
     "android_messages": {"participants", "parts"},
     "intelligence_comms_messages": {"refs"},
-    "intelligence_hosts": {"lost_copies"},
+    "intelligence_hosts": {"uncopied_sessions"},
     "manual_finance_extractions": {
         "transactions_json",
         "balances_json",

@@ -896,11 +896,12 @@ def test_first_laptop_report_can_wait_for_a_wake_but_only_for_four_days(warehous
 
 
 def _lost_copy(finished_at, provider="codex", session="one") -> dict:
-    return {"provider": provider, "run_id": "run", "session_id": session, "finished_at": finished_at.isoformat()}
+    return {"provider": provider, "run_id": "run", "session_id": session, "state": "lost",
+            "started_at": (finished_at - timedelta(minutes=30)).isoformat(), "finished_at": finished_at.isoformat()}
 
 
 def _set_lost_copies(wh, *copies) -> None:
-    wh._command("UPDATE @intelligence_hosts SET lost_copies = %s::jsonb", (json.dumps(copies),))
+    wh._command("UPDATE @intelligence_hosts SET uncopied_sessions = %s::jsonb", (json.dumps(copies),))
 
 
 def test_container_grace_begins_only_when_the_host_has_the_file(warehouse):
@@ -1017,10 +1018,10 @@ def test_the_agent_sources_state_the_container_copy_limits():
         assert "15 minutes after its run finished" in basis
 
 
-def test_the_detector_view_builds_on_a_host_table_from_before_lost_copies(warehouse):
+def test_the_detector_view_builds_on_a_host_table_from_before_container_sessions(warehouse):
     _provision_everything(warehouse)
     warehouse._command("DROP VIEW @marts_ops_source_upstream_health")
-    warehouse._command("ALTER TABLE @intelligence_hosts DROP COLUMN lost_copies")
+    warehouse._command("ALTER TABLE @intelligence_hosts DROP COLUMN uncopied_sessions")
     warehouse.ensure_source_upstream_health_view_if_possible()
     assert warehouse._relation_exists("marts_ops_source_upstream_health")
 

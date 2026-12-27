@@ -62,8 +62,9 @@ FROM marts_ops.mart_view_health WHERE status <> 'ok' ORDER BY status;
   A laptop that sleeps during grace can read `away`. An account-only row on an agent
   pipeline means Intelligence's host list could not be checked within 30 minutes.
 - `uncopied_since` is set, and the row reads `unknown` even if the host reports, when a
-  container session has no copy 15 minutes after its run finished (or the 6 hours passed).
-  The finished ones are in `base_intelligence.hosts.lost_copies`.
+  container session has no copy 15 minutes after its run finished, when the 6 hours passed,
+  when its run is gone from Intelligence so the copy cannot be verified, or when its host
+  went before the copy. See `uncopied_sessions` in `base_intelligence.hosts`; `waiting` is no fault.
 - `ended` (same columns) is a burst dev box Intelligence wiped or a host it archived, retired or removed, last known
   item in PDW. Its pipeline is judged on its other hosts; one that itself reads `ended` has
   none, so nothing is being observed. A box still alive but silent, or wiped before a last

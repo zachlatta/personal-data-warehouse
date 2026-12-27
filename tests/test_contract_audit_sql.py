@@ -423,7 +423,7 @@ BOX = "example-box-20260102-0a1b2c"
     # What it reported landed, but a container session there was never copied out.
     (lambda wh: (_transcript_report(wh, "codex", BOX, seen="3 days"),
                  _insert(wh, "intelligence_hosts", account="a@example.com", host_name=BOX, first_codex_at=_ago("4 days"),
-                         lost_copies=("sql", """'[{"provider": "codex", "finished_at": "2025-01-01T00:00:00Z"}]'"""))),
+                         uncopied_sessions=("sql", """'[{"provider": "codex", "state": "lost", "finished_at": "2025-01-01T00:00:00Z"}]'"""))),
      "yellow", f"codex on {BOX}=unknown"),
     # Any other host that stops reporting is missing until it is explained.
     (lambda wh: _transcript_report(wh, "codex", "host-c", seen="3 days"), "yellow", "codex on host-c=unknown"),

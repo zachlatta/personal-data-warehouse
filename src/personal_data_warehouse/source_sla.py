@@ -704,14 +704,16 @@ def _expected_scopes_sql(epoch: str) -> str:
                         WHEN h.retired_at > {epoch} THEN 'retired'
                         WHEN h.removed_at > {epoch} THEN 'removed' END AS closure,
                    pipeline, first_at, copy_state,
-                   CASE WHEN lost.sessions > 0 THEN
-                            lost.sessions || ' container session' || CASE WHEN lost.sessions = 1 THEN '' ELSE 's' END
-                            || ' finished without a recorded copy, the first at ' || {_utc_sql("lost.since")}
+                   CASE WHEN uncopied.lost > 0 THEN
+                            uncopied.lost || ' container session' || CASE WHEN uncopied.lost = 1 THEN '' ELSE 's' END
+                            || ' finished without a recorded copy, the first at ' || {_utc_sql("uncopied.lost_since")}
                         WHEN copy_state = 'pending' AND now() - first_at > make_interval(secs => {copy_limit}) THEN
                             'no container copy arrived within {copy_limit // 3600} hours'
                         WHEN copy_state = 'unverified' THEN 'the container run and copy cannot be verified'
+                        WHEN greatest(h.archived_at, h.retired_at, h.removed_at) > {epoch} THEN uncopied.at_the_end
                    END AS copy_problem,
-                   coalesce(lost.since, first_at) AS uncopied_since,
+                   uncopied.at_the_end,
+                   coalesce(uncopied.lost_since, uncopied.open_since, first_at) AS uncopied_since,
                    coalesce(NULLIF(available, {epoch}), first_at) AS available_at,
                    coalesce(NULLIF(wake, {epoch}), NULLIF(available, {epoch}), first_at) AS grace_at
             FROM @intelligence_hosts h
@@ -722,10 +724,16 @@ def _expected_scopes_sql(epoch: str) -> str:
                  h.antigravity_grace_at, h.antigravity_copy_state)
             ) used(pipeline, provider, first_at, available, wake, copy_state)
             CROSS JOIN LATERAL (
-                SELECT count(*) AS sessions, min((copy ->> 'finished_at')::timestamptz) AS since
-                FROM jsonb_array_elements(h.lost_copies) AS copies(copy)
-                WHERE copy ->> 'provider' = used.provider
-            ) lost
+                SELECT count(*) FILTER (WHERE state = 'lost') AS lost,
+                       min(finished_at) FILTER (WHERE state = 'lost') AS lost_since,
+                       min(started_at) FILTER (WHERE state <> 'lost') AS open_since,
+                       -- No fault while the host lives. Once it is gone, nothing vouches for them.
+                       CASE WHEN bool_or(state = 'waiting') THEN
+                           'a container session had no recorded copy when the host went' END AS at_the_end
+                FROM jsonb_to_recordset(h.uncopied_sessions)
+                    AS session(provider text, state text, started_at timestamptz, finished_at timestamptz)
+                WHERE session.provider = used.provider
+            ) uncopied
             WHERE used.first_at > {epoch}
         ),
         inventory AS (
@@ -854,8 +862,8 @@ def source_upstream_health_view_sql() -> str:
                 -- writes unless the last live snapshot already saw it offline.
                 greatest(CASE WHEN t.closure = 'removed' AND NOT t.offline_before_removal THEN t.closed_at
                               ELSE least(t.closed_at, t.last_seen_at) END, t.available_at) AS written_until,
-                t.closure, t.copy_state, t.copy_problem,
-                CASE WHEN t.copy_problem IS NOT NULL THEN t.uncopied_since END AS uncopied_since,
+                t.closure, t.copy_state, t.uncopied_since,
+                coalesce(t.copy_problem, CASE WHEN box.box_ended_at IS NOT NULL THEN t.at_the_end END) AS copy_problem,
                 t.host_name, t.first_at
             FROM observed
             LEFT JOIN tools t USING (pipeline, scope)
@@ -1090,7 +1098,7 @@ def source_upstream_health_view_sql() -> str:
             END, 'host ' || host_name || ': ' || copy_problem, explained_days), '') AS status_reason,
             CASE WHEN status = 'ended' THEN coalesce(box_ended_at, closed_at) END AS ended_at,
             -- Since when a container session of this host and tool has had no copy.
-            uncopied_since
+            CASE WHEN copy_problem IS NOT NULL THEN uncopied_since END AS uncopied_since
         FROM rated
         UNION ALL
         -- No uploader clock, item or gap to invent. These rows never enter the observation ledger.
