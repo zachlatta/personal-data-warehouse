@@ -304,13 +304,13 @@ test("parseCalendarTime distinguishes all-day dates from RFC3339 instants", () =
   assert.equal(parseCalendarTime(null), null);
 });
 
-test("calendarWhen formats timed and all-day events in the given timezone", () => {
-  const timed = calendarWhen({ start: { dateTime: "2030-01-02T18:00:00Z" }, end: { dateTime: "2030-01-02T18:30:00Z" } }, "UTC");
+test("calendarWhen formats timed and all-day events in the event's own timezone", () => {
+  const timed = calendarWhen({ start: { dateTime: "2030-01-02T18:00:00Z" }, end: { dateTime: "2030-01-02T18:30:00Z" } });
   assert.equal(timed.date, "Wednesday, January 2, 2030");
   assert.equal(timed.time, "6:00 – 6:30 PM UTC");
-  const crossing = calendarWhen({ start: { dateTime: "2030-01-02T11:30:00Z" }, end: { dateTime: "2030-01-02T12:30:00Z" } }, "UTC");
+  const crossing = calendarWhen({ start: { dateTime: "2030-01-02T11:30:00Z" }, end: { dateTime: "2030-01-02T12:30:00Z" } });
   assert.equal(crossing.time, "11:30 AM – 12:30 PM UTC");
-  const single = calendarWhen({ start: { dateTime: "2030-01-02T18:00:00Z" } }, "UTC");
+  const single = calendarWhen({ start: { dateTime: "2030-01-02T18:00:00Z" } });
   assert.equal(single.time, "6:00 PM UTC");
   const allDay = calendarWhen({ start: { date: "2030-01-02" }, end: { date: "2030-01-03" } });
   assert.deepEqual(allDay, { date: "Wednesday, January 2, 2030", time: "All day" });
@@ -324,7 +324,7 @@ test("calendar patch values read as prose where possible", () => {
   assert.deepEqual(calendarPatchValue("summary", "Renamed sync"), { text: "Renamed sync" });
   assert.deepEqual(calendarPatchValue("recurrence", ["RRULE:FREQ=WEEKLY;COUNT=4"]), { text: "Weekly, for 4 occurrences" });
   assert.deepEqual(calendarPatchValue("attendees", [{ email: "one@example.test" }, { email: "two@example.test" }, { name: "x" }]), { text: "one@example.test, two@example.test" });
-  assert.deepEqual(calendarPatchValue("start", { dateTime: "2030-01-02T18:00:00Z" }, "UTC"), { text: "Wednesday, January 2, 2030 6:00 PM UTC" });
+  assert.deepEqual(calendarPatchValue("start", { dateTime: "2030-01-02T18:00:00Z" }), { text: "Wednesday, January 2, 2030 6:00 PM UTC" });
   assert.equal(formatCalendarPatchTime({ date: "2030-01-02" }), "Wednesday, January 2, 2030 (all day)");
   assert.deepEqual(calendarPatchValue("reminders", { useDefault: true }), { json: '{\n  "useDefault": true\n}' });
   assert.equal(calendarInitials("", "one@example.test"), "O");

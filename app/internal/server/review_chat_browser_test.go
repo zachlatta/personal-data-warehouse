@@ -742,6 +742,7 @@ func TestTheInlineReviewPageMayBeFramed(t *testing.T) {
 }
 
 func TestChatReviewHeightInABrowser(t *testing.T) {
+	t.Parallel()
 	k := formKind{name: "sample", provider: "google_calendar", operation: mutations.CalendarCreateEventOperation,
 		payload: map[string]any{"event": map[string]any{"summary": "Example"}},
 		preview: map[string]any{"event": map[string]any{"summary": "Example"}}}
@@ -750,6 +751,8 @@ func TestChatReviewHeightInABrowser(t *testing.T) {
 	c.firstOnly.Store(true) // Inspect the decision before the next poll can remove the frame.
 	measure := func(step string) float64 {
 		t.Helper()
+		c.inFrame(step+": the frame to fit its content", `innerHeight === Math.ceil(document.getElementById("box").getBoundingClientRect().height)`)
+		// Long enough for a resize loop to show itself.
 		c.page.Eval("new Promise(resolve => setTimeout(resolve, 200))")
 		got := c.page.FrameValue(step, `document.getElementById("box") && [innerHeight, Math.ceil(document.getElementById("box").getBoundingClientRect().height)]`).([]any)
 		resizes := c.page.FrameValue("resize count", "document.getElementById('inline-frame') && [self.resizes]").([]any)[0]
@@ -782,8 +785,10 @@ func TestChatReviewHeightInABrowser(t *testing.T) {
 }
 
 func TestCalendarReviewBoundaryZonesInABrowser(t *testing.T) {
+	t.Parallel()
 	for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {
 		t.Run(zone, func(t *testing.T) {
+			t.Parallel()
 			c := openChat(t, messageRequest("sample", "slack"))
 			c.show("sample")
 			c.page.SetTimeZone(zone)
@@ -829,6 +834,7 @@ Sunday, February 8, 2032 4:30 PM PST (America/Los_Angeles)
 }
 
 func TestChatReviewThemeInABrowser(t *testing.T) {
+	t.Parallel()
 	k := formKind{name: "sample", provider: "google_calendar", operation: mutations.CalendarDeleteEventOperation,
 		payload: map[string]any{"calendar_id": "primary", "event_id": "example"},
 		preview: map[string]any{"event": map[string]any{"event_id": "example"}}}
@@ -846,14 +852,10 @@ func TestChatReviewThemeInABrowser(t *testing.T) {
 			if host != "" {
 				c.page.Eval("post({jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{theme:" + strconv.Quote(host) + "}})")
 			}
-			// Allow both message hops and a paint.
-			c.page.Eval("new Promise(resolve => setTimeout(resolve, 150))")
-			outer := c.page.FrameValue("card theme", `document.querySelector("#inline-frame") && getComputedStyle(document.querySelector(".card")).backgroundColor`)
-			inner := c.page.FrameValue("frame theme", `document.querySelector("#box") && getComputedStyle(document.documentElement).colorScheme`)
+			mix := fmt.Sprintf("host %q, browser %s: a %s ", host, browser, want)
 			wantBG := map[string]string{"light": "rgb(255, 255, 255)", "dark": "rgb(24, 24, 27)"}[want]
-			if outer != wantBG || inner != want {
-				t.Errorf("host %q browser %s: card %v, frame %v, want %s", host, browser, outer, inner, want)
-			}
+			c.inView(mix+"card", "getComputedStyle(document.querySelector('.card')).backgroundColor === "+strconv.Quote(wantBG))
+			c.inFrame(mix+"frame", "getComputedStyle(document.documentElement).colorScheme === "+strconv.Quote(want))
 		}
 	}
 }

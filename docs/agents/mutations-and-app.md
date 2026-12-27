@@ -276,6 +276,14 @@ CLI uses:
     today west of UTC. The read also applies the calendar adapter's bytewise
     latest-row de-duplication and draws expanded recurring instances instead of
     placing the series master on top of its first occurrence.
+  - **A calendar deletion names its event from PDW's stored copy.** The change holds only
+    ids, so `GetRequest` adds `preview.calendar_copy` (`hydrateCalendarDeletions`): title,
+    time, guests and when it was synced. It is looked up on every read, never stored, and
+    limited to 250 ms for the whole page. `missing`, `cancelled` and `unavailable` are said
+    plainly and never block a decision. `primary` and the account's address are one calendar;
+    an unsynced occurrence reads as missing, never as its series.
+  - **Web and in-chat cards show a calendar time in the event's own zone, and name it.** A
+    time with neither a zone nor an offset says so; it is never read in the viewer's zone.
 - `POST /api/push/register` stores the device's Expo push token in
   `private.push_devices` (`app/internal/push`); `POST /api/push/test` sends to every
   active device and returns the fan-out report.
@@ -508,7 +516,9 @@ capability.
   `review_app.html`). A host such as T3 Code mounts it under each proposal: service, account,
   action, payload preview, live status, approve/reject (below), a link to the review page
   (`ui/open-link`) and a box whose text goes back to the agent as a user message
-  (`ui/message`). It follows the host's theme and CSS variables and reports its height. It
+  (`ui/message`). It follows the host's theme and CSS variables (the browser's
+  theme when the host sends none), passes the theme to the frame below so the two always
+  match, and reports its height. It
   fetches nothing; its `_meta.ui.csp.frameDomains` is PDW's public origin (from the base URL)
   and every other CSP list is empty. Without a base URL, all are empty.
 - **The view itself decides nothing.** It runs in the agent's own MCP session, so any tool it
