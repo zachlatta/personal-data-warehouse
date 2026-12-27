@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/testfixtures"
 )
 
@@ -192,27 +193,57 @@ func TestAnArgonRunExportTheSystemRefusesIsReported(t *testing.T) {
 	})
 }
 
-// Nothing there is not a failed read, and an opted-in root says so, so that a
-// refusal that ended with the exports gone does not stand for ever.
-func TestAnAbsentOrEmptyArgonRunExportRootIsNotAFailedRead(t *testing.T) {
+// An empty root is not a failed read, and says so, so that a refusal that ended
+// with the exports gone does not stand for ever.
+func TestAnEmptyArgonRunExportRootIsNotAFailedRead(t *testing.T) {
 	root := exportRoot(t)
-	noTranscript := filepath.Join(root, runDir(testRunA, goodSession), ".system_generated", "logs")
-	for name, path := range map[string]string{"absent": filepath.Join(root, "missing"), "empty": root, "a session with no transcript yet": root} {
+	for _, name := range []string{"empty", "a session with no transcript yet"} {
 		t.Run(name, func(t *testing.T) {
-			if strings.Contains(name, "no transcript") {
-				if err := os.MkdirAll(noTranscript, 0o700); err != nil {
+			if name != "empty" {
+				if err := os.MkdirAll(filepath.Join(root, runDir(testRunA, goodSession), ".system_generated", "logs"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(root, runDir(testRunA, goodSession))) })
 			}
-			observed, sent := observeExports(t, path)
+			observed, sent := observeExports(t, root)
 			if observed == nil || observed.ReadError != "" || observed.NewestAt != "" || len(sent) != 0 {
 				t.Fatalf("observed = %+v, sent = %v", observed, sent)
 			}
 		})
 	}
-	if observed, _ := observeExports(t, ""); observed != nil {
-		t.Fatalf("a root nobody opted in to was observed: %+v", observed)
+}
+
+// Every host looks for the root and most have none: no warning, no failed read,
+// and no claim that the host has an Argon to watch. That holds for a home behind
+// a symlink too, which is refused only once there is a root in it.
+func TestAMissingArgonRunExportRootIsSilent(t *testing.T) {
+	root := exportRoot(t)
+	home := filepath.Dir(filepath.Dir(root))
+	linked := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(home, linked); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"no root":                        filepath.Join(home, ".intelligence", "missing"),
+		"no parent":                      filepath.Join(home, "missing", "antigravity-sessions"),
+		"no root in a home behind links": filepath.Join(linked, "missing", "antigravity-sessions"),
+		"Argon is off":                   "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if observed, sent := observeExports(t, path); observed != nil || len(sent) != 0 {
+				t.Fatalf("observed = %+v, sent = %v", observed, sent)
+			}
+			runner := exportRunner(path, &fakeUploads{}, nil)
+			if _, err := runner.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			if w := runner.Logger.(*common.RecordingLogger).Warnings; len(w) != 0 {
+				t.Fatalf("warnings = %v", w)
+			}
+		})
+	}
+	observed, _ := observeExports(t, filepath.Join(linked, ".intelligence", "antigravity-sessions"))
+	if observed == nil || !strings.Contains(observed.ReadError, "the Argon run export root: a symlink") {
+		t.Fatalf("a root that exists behind a symlink must still be refused: %+v", observed)
 	}
 }
 
