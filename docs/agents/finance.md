@@ -3,6 +3,22 @@
 Moved out of AGENTS.md on 2026-10-01 so the file every session loads holds only the
 contracts and the rules every change needs. Start at [AGENTS.md](../../AGENTS.md).
 
+## Where the finance views are written
+
+`src/personal_data_warehouse/finance_views.py` holds the SQL of every `marts_finance` view, of
+`marts_receipts.transaction_receipts`, and of `marts_ops.plaid_item_health` and
+`marts_ops.simplefin_account_health`. `PostgresWarehouse` inherits its class, so
+`ensure_plaid_tables`, `ensure_finance_tables` and `ensure_receipt_tables` in `postgres.py` still
+create the tables and then call it for the views. The module never imports `postgres.py`. To run
+the tests of these views:
+
+```bash
+uv run pytest tests/test_finance_views.py tests/test_finance_ledger.py \
+  tests/test_finance_ledger_warehouse.py tests/test_plaid_warehouse.py tests/test_simplefin_sync.py \
+  tests/test_receipt_enrichment.py tests/test_capital_one_alert_review.py tests/test_pipeline_health.py \
+  tests/test_marts_layering.py::test_liabilities_mart_reports_a_sentinel_next_payment_due_as_null
+```
+
 ## Plaid Finance
 
 Personal financial data is linked through Plaid and stored in the source-owned `plaid` schema.

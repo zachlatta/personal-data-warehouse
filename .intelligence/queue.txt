@@ -19,6 +19,7 @@ solo src/personal_data_warehouse/feed.py # creates and changes the feed's tables
 solo src/personal_data_warehouse/search_functions.py # replaces the search functions, and decides when they are built again
 solo src/personal_data_warehouse/notifications.py # changes the notification tables and the trigger on the timeline
 solo src/personal_data_warehouse/pipeline_health_views.py # replaces the health views
+solo src/personal_data_warehouse/finance_views.py # replaces the finance views
 solo src/personal_data_warehouse/pipeline_health.py # its limits and registry are written into the health views
 solo src/personal_data_warehouse/source_sla.py # replaces the source health view
 solo src/personal_data_warehouse/slack_sync.py # its poll intervals are written into a health view, and it owns the history backfill

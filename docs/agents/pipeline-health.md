@@ -22,7 +22,7 @@ still creates the snapshot tables and then calls it for the views. A view whose 
 creates tables, or waits for them, is still in `postgres.py`: `browser_change_health` and
 `source_upstream_health` (its SQL is in `source_sla.py`), and so is `mcp_connection_health`,
 which is written inside that ensure method. The module never imports `postgres.py`. Tests that
-read the warehouse's code as text read both files through `tests/warehouse_source.py`. To run
+read the warehouse's code as text read every such file through `tests/warehouse_source.py`. To run
 the tests of these views:
 
 ```bash

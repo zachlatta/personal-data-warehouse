@@ -79,7 +79,7 @@ OBSERVATION_KIND_PRINCIPAL = "principal"
 # Facts that are NOT this account's current worth, stored beside the ones that
 # are. Every reader of a VALUE must exclude them explicitly, because the ledger
 # holds facts and derives status at read time -- so the same list appears as
-# `value_kinds` in `_ensure_finance_ledger_mart_views` (postgres.py), which is
+# `value_kinds` in `_ensure_finance_ledger_mart_views` (finance_views.py), which is
 # what keeps them out of net worth, and
 # `test_every_non_value_observation_kind_is_excluded_from_net_worth` pins the
 # two together.

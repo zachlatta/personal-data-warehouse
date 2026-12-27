@@ -2399,7 +2399,7 @@ def test_ledger_and_extraction_contract_agree_on_scope_tokens():
 def test_every_non_value_observation_kind_is_excluded_from_net_worth(warehouse):
     """The ledger stores facts and derives status at read time, so a kind that
     is not a current value must be filtered by every reader of a VALUE. The
-    SQL list lives in postgres.py and cannot import the Python one; this is
+    SQL list lives in finance_views.py, written out rather than imported; this is
     what keeps them the same list."""
     warehouse.insert_finance_accounts(
         [
