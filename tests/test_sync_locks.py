@@ -326,8 +326,8 @@ def test_slack_coverage_sync_runs_current_stage(monkeypatch) -> None:
 
 def test_slack_coverage_sync_includes_im_backfill_stage(monkeypatch) -> None:
     # IMs (DMs) have no path other than coverage to backfill history that predates
-    # the freshness window, so the rotation must include an `im` stage. Fire-slot 6
-    # (minutes 42..48) is that stage.
+    # the freshness window, so the rotation must include an `im` stage. Fire-slot 5
+    # (minutes 35..41) is that stage.
     calls = _record_coverage_runner_calls(monkeypatch)
     settings = _coverage_test_settings()
 
@@ -335,7 +335,7 @@ def test_slack_coverage_sync_includes_im_backfill_stage(monkeypatch) -> None:
         settings=settings,
         warehouse=SimpleNamespace(),
         logger=_NullLogger(),
-        now=datetime(2026, 4, 24, 17, 42, tzinfo=UTC),
+        now=datetime(2026, 4, 24, 17, 35, tzinfo=UTC),
     )
 
     assert len(summaries) == 1
@@ -352,7 +352,7 @@ def test_slack_coverage_rotation_reaches_every_stage_under_seven_minute_cron(mon
     # */7 fire-minute is congruent to 0 mod 7); minute // 7 cycles through them.
     settings = _coverage_test_settings()
     fire_minutes = [m for m in range(60) if m % 7 == 0]  # 0,7,14,...,56
-    seen_types: set[tuple[str, ...]] = set()
+    seen: set[tuple[tuple[str, ...], bool]] = set()
 
     for minute in fire_minutes:
         calls = _record_coverage_runner_calls(monkeypatch)
@@ -362,12 +362,16 @@ def test_slack_coverage_rotation_reaches_every_stage_under_seven_minute_cron(mon
             logger=_NullLogger(),
             now=datetime(2026, 4, 24, 17, minute, tzinfo=UTC),
         )
-        seen_types.add(calls[0]["conversation_types"])
+        seen.add((calls[0]["conversation_types"], calls[0]["archived_only"]))
 
-    assert ("im",) in seen_types
-    assert ("mpim",) in seen_types
-    assert ("private_channel",) in seen_types
-    assert ("public_channel",) in seen_types
+    assert seen == {
+        (("im",), False),
+        (("mpim",), False),
+        (("private_channel",), False),
+        (("private_channel",), True),
+        (("public_channel",), False),
+        (("public_channel",), True),
+    }
 
 
 def test_slack_public_sweep_polls_public_channels_regardless_of_membership(monkeypatch) -> None:

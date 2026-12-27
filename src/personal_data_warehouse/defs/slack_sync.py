@@ -271,7 +271,6 @@ def run_slack_coverage_sync(*, settings, warehouse, logger, now: datetime | None
                 include_archived_conversations=coverage.get("include_archived", False),
                 conversation_types=coverage["conversation_types"],
                 unconfirmed_start_only=True,
-                zero_messages_only=coverage["zero_messages_only"],
                 skip_known_errors=True,
                 conversation_limit=_coverage_stage_limit(coverage),
                 history_page_limit=_int_env("SLACK_ASSET_COVERAGE_PAGE_LIMIT", SLACK_COVERAGE_PAGE_LIMIT),
@@ -608,7 +607,6 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         "tier": 2,
         "conversation_types": ("public_channel",),
         "archived_only": False,
-        "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_PUBLIC_COVERAGE_LIMIT",
         "limit_default": 25,
     },
@@ -618,7 +616,6 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         "conversation_types": ("mpim",),
         "archived_only": False,
         "include_archived": True,
-        "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_MPIM_COVERAGE_LIMIT",
         "limit_default": 50,
     },
@@ -627,7 +624,6 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         "tier": 1,
         "conversation_types": ("private_channel",),
         "archived_only": False,
-        "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_PRIVATE_COVERAGE_LIMIT",
         "limit_default": 25,
     },
@@ -636,25 +632,14 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         "tier": 1,
         "conversation_types": ("private_channel",),
         "archived_only": True,
-        "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_ARCHIVED_PRIVATE_COVERAGE_LIMIT",
         "limit_default": 10,
-    },
-    {
-        "key": "public_channel_archived_zero",
-        "tier": 2,
-        "conversation_types": ("public_channel",),
-        "archived_only": True,
-        "zero_messages_only": True,
-        "limit_env": "SLACK_ASSET_ARCHIVED_PUBLIC_ZERO_COVERAGE_LIMIT",
-        "limit_default": 25,
     },
     {
         "key": "public_channel_archived",
         "tier": 2,
         "conversation_types": ("public_channel",),
         "archived_only": True,
-        "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_ARCHIVED_PUBLIC_COVERAGE_LIMIT",
         "limit_default": 25,
     },
@@ -667,7 +652,6 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         "conversation_types": ("im",),
         "archived_only": False,
         "include_archived": True,
-        "zero_messages_only": False,
         "limit_env": "SLACK_ASSET_IM_COVERAGE_LIMIT",
         "limit_default": 50,
     },
@@ -691,7 +675,7 @@ def _coverage_stage(*, warehouse, now: datetime) -> dict[str, object]:
     SLACK_HISTORY_START_RETRY_INTERVAL, so the tiers after it get the runs
     between. When nothing is due, whatever is still unfinished takes the run.
 
-    The wall-clock rotation gave each of the seven stages one slot per 49
+    The wall-clock rotation gave each stage (seven then) one slot per 49
     minutes and forfeited it whenever that run lost the shared Slack lock. In
     production 38 of 54 coverage runs over six hours (70%) were lock-skipped
     no-ops, so unarchived public channels — two slots an hour — effectively
@@ -727,8 +711,6 @@ def _coverage_backlog(warehouse, *, now: datetime) -> dict[tuple[str, bool], boo
 
 
 def _stage_groups(stage: Mapping[str, object]) -> set[tuple[str, bool]]:
-    if stage["zero_messages_only"]:
-        return set()  # its channels are the archived public stage's too
     archived = (True,) if stage["archived_only"] else (False, True) if stage.get("include_archived") else (False,)
     return {(str(kind), flag) for kind in stage["conversation_types"] for flag in archived}
 
@@ -746,7 +728,7 @@ def _coverage_stage_for_time(now: datetime) -> dict[str, object]:
     fire-minute is congruent to 0 (mod 7); minute // 7 advances by one on each
     fire. The slot order is COVERAGE_STAGES' order, so the two rotations agree.
     """
-    return COVERAGE_STAGES[((now.minute // 7) % 7)]
+    return COVERAGE_STAGES[(now.minute // 7) % len(COVERAGE_STAGES)]
 
 
 def _int_env(name: str, default: int) -> int:

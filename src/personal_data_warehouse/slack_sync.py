@@ -99,7 +99,7 @@ SLACK_USER_LIST_STATE_TYPE = "user_list"
 SLACK_USER_LIST_PASS_STATE_TYPE = "user_list_pass"
 SLACK_USER_LIST_OBJECT_ID = "users"
 
-# Which coverage stage last ran, keyed by stage name. Coverage rotates over seven
+# Which coverage stage last ran, keyed by stage name. Coverage rotates over
 # heterogeneous stages and a run that loses the shared Slack lock returns green
 # having done nothing, so a wall-clock rotation silently forfeits that stage's
 # slot -- 70% of production coverage runs were such no-ops.
@@ -439,8 +439,11 @@ class SlackSyncRunner:
         self._unconfirmed_start_only = unconfirmed_start_only
         # conversations.history pages one run may spend reading towards starts:
         # what keeps a backlog of long histories from taking the calls the
-        # freshness pass polls people's DMs with. None: only the rate limit.
-        self._history_pages_left = history_page_limit
+        # freshness pass polls people's DMs with. None: the run has no allowance
+        # of its own, only the limit per read and the rate limit. A forced full
+        # sync has neither: it reads every conversation from the top to its end,
+        # and only the rate limit stops it.
+        self._history_pages_left = None if settings.slack_force_full_sync else history_page_limit
         # Called with (account, team_id) once Slack accepted the account, before
         # any work: how a stage is recorded as tried even if this run is killed.
         self._on_account_started = on_account_started
@@ -2538,6 +2541,8 @@ class SlackSyncRunner:
         oldest message held. Only this read can confirm the start, and only when
         Slack returned its last page. It stops at SLACK_HISTORY_START_PAGES_PER_READ
         pages or at the rate limit; what it stored is where the next one resumes.
+        A forced full sync always starts at the top, so a page limit would keep it
+        from ever finishing a long history: only the rate limit stops it.
 
         Below a floor it writes neither the cursor nor the poll time: those say
         how far UP the conversation was read, and moving the poll time would make
@@ -2546,10 +2551,11 @@ class SlackSyncRunner:
         messages_written = 0
         files_written = 0
         pages = 0
-        page_limit = min(
-            SLACK_HISTORY_START_PAGES_PER_READ,
-            SLACK_HISTORY_START_PAGES_PER_READ if self._history_pages_left is None else self._history_pages_left,
-        )
+        page_limit: int | None = None
+        if not self._settings.slack_force_full_sync:
+            page_limit = SLACK_HISTORY_START_PAGES_PER_READ
+            if self._history_pages_left is not None:
+                page_limit = min(page_limit, self._history_pages_left)
         # A row in base_slack.files makes the fingerprint job fetch the picture.
         # What was sent lately gets one whichever job reads it first, since the
         # next poll resumes above it and never would; old history gets none, and
@@ -2624,7 +2630,7 @@ class SlackSyncRunner:
                 )
                 newest = "" if newest == "0" else newest
                 reached_start = not next_cursor
-                if pages >= page_limit:
+                if page_limit is not None and pages >= page_limit:
                     break
         except SlackRateLimitBudgetExceeded:
             # A read the limit refused outright did not have its turn.

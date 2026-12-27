@@ -7,6 +7,7 @@ first polled empty, or first polled late, kept only what one recent window held.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 from datetime import UTC, datetime, timedelta
@@ -372,6 +373,47 @@ def test_a_very_long_history_takes_bounded_turns(sync, monkeypatch):
 
     assert [len(turn) for turn in turns] == [2, 2, 0, 0], "each turn goes on below the last; none starts over"
     assert sync.held("G_HUGE") == sent
+
+
+@pytest.mark.parametrize("run_allowance", [None, 3])
+def test_a_forced_full_sync_reads_past_the_page_limits_to_the_start(sync, monkeypatch, run_allowance):
+    """It starts at the top every time, so a page limit would keep it from ever finishing."""
+    monkeypatch.setattr(slack_sync, "SLACK_HISTORY_START_PAGES_PER_READ", 2)
+    sent = [START - timedelta(days=60 - day) for day in range(11)]
+    sync.slack.add("G_HUGE", sent=sent)
+    sync.metadata(START)
+
+    def forced(**kwargs):
+        return slack_defs.SlackSyncRunner(
+            settings=dataclasses.replace(sync.settings, slack_force_full_sync=True),
+            history_page_limit=run_allowance, use_existing_conversations=True, conversation_types=("mpim",),
+            sync_users=False, sync_members=False, sync_thread_replies=False, skip_known_errors=True,
+            max_rate_limit_sleep_seconds=0, **{key: kwargs[key] for key in ("warehouse", "logger")},
+        ).sync_all()
+
+    def confirmed():
+        return sync.warehouse._query(
+            "SELECT history_start_confirmed_at > '1971-01-01' FROM @slack_sync_state"
+            " WHERE object_type = 'conversation' AND object_id = 'G_HUGE'"
+        )
+
+    # Cut by the rate limit: what was read is kept, and no start is claimed.
+    assert sync._run(forced, START + timedelta(minutes=1), 3) == ["G_HUGE"] * 3
+    assert sync.held("G_HUGE") == sent[-3 * PAGE:]
+    assert confirmed() == [(False,)]
+
+    assert sync._run(forced, START + timedelta(minutes=2), None) == ["G_HUGE"] * 6
+    assert sync.held("G_HUGE") == sent
+    assert confirmed() == [(True,)]
+
+
+def test_an_archived_public_channel_that_holds_nothing_is_still_read(sync):
+    sent = [START - timedelta(days=60)]
+    sync.slack.add("C_ARCHIVED", "channel", sent=sent, is_archived=True)
+    sync.metadata(START)
+
+    assert sync.coverage(START + timedelta(minutes=1), kind="public_channel_archived") == ["C_ARCHIVED"]
+    assert sync.held("C_ARCHIVED") == sent
 
 
 def test_a_coverage_run_has_a_page_allowance_and_stores_no_old_file(sync, monkeypatch):

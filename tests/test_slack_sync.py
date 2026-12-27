@@ -2718,7 +2718,7 @@ def test_conversation_refresh_starts_over_when_the_previous_walk_completed(monke
 
 
 def test_coverage_rotation_prefers_the_stage_that_has_waited_longest(monkeypatch):
-    # Coverage rotates over seven stages on a wall-clock slot, and a run that
+    # Coverage rotated over its stages on a wall-clock slot, and a run that
     # loses the shared Slack lock still returns a green MaterializeResult having
     # done nothing -- so that stage's slot is simply forfeited. Measured in
     # production over six hours, 38 of 54 coverage runs (70%) were lock-skipped
@@ -2734,7 +2734,8 @@ def test_coverage_rotation_prefers_the_stage_that_has_waited_longest(monkeypatch
             ("zrl", "T1", "coverage_stage", "mpim"): {"updated_at": now - timedelta(minutes=5)},
             ("zrl", "T1", "coverage_stage", "private_channel"): {"updated_at": now - timedelta(minutes=20)},
             ("zrl", "T1", "coverage_stage", "private_channel_archived"): {"updated_at": now - timedelta(minutes=30)},
-            ("zrl", "T1", "coverage_stage", "public_channel_archived_zero"): {"updated_at": now - timedelta(minutes=40)},
+            # A stage that no longer exists: its row stays in the table and is never picked.
+            ("zrl", "T1", "coverage_stage", "a_removed_stage"): {"updated_at": now - timedelta(days=9)},
             ("zrl", "T1", "coverage_stage", "public_channel_archived"): {"updated_at": now - timedelta(minutes=50)},
             ("zrl", "T1", "coverage_stage", "im"): {"updated_at": now - timedelta(hours=1)},
         }

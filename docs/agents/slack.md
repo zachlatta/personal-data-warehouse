@@ -297,6 +297,7 @@ poll also erased the `full` mark that said which histories were complete. Now:
   conversations do not wait for this: the freshness pass and the sweep read them.
 - **What bounds it:** `SLACK_HISTORY_START_PAGES_PER_READ` (10) pages per conversation and
   `SLACK_ASSET_COVERAGE_PAGE_LIMIT` (60) per run, inside the shared rate-limit budget.
+  `SLACK_FORCE_FULL_SYNC` lifts both: it starts at the top every time and reads to the end.
 - **Files: a row for a message of the last 30 days, none for an older one**
   (`SLACK_RECENT_HISTORY_WINDOW`, the line [the thread walk](#threads-stored-in-part) draws),
   whichever job reads it first. A row makes the image fingerprint job fetch the picture's

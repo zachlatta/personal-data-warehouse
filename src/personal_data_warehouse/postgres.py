@@ -2079,7 +2079,7 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "slack_sync_state",
         "CREATE INDEX IF NOT EXISTS slack_sync_state_conversation_list_idx ON @slack_sync_state (object_type, object_id) WHERE object_type = 'conversation_list'",
     ),
-    # Same reason, for the seven coverage-stage rows the coverage rotation reads
+    # Same reason, for the few coverage-stage rows the coverage rotation reads
     # every seven minutes. A separate partial index rather than a widened
     # predicate: CREATE INDEX IF NOT EXISTS cannot express "the predicate moved",
     # so changing an existing one leaves production on the old definition.
