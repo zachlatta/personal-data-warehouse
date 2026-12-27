@@ -2,10 +2,10 @@
 // the feed_* tools) and the engagement the phone app and the web page record on them.
 //
 // It is a self-contained module. Everything it needs is in this directory;
-// it hooks into the app at exactly one line (server.go calls Register), and
-// PDW_FEED_ENABLED=0 turns it off. The tables and marts views are declared
-// once, in src/personal_data_warehouse/feed.py. docs/feed.md lists every file
-// and registration line to delete to remove the feature.
+// it hooks into the app at exactly one line (server.go calls Register). The
+// tables and marts views are declared once, in
+// src/personal_data_warehouse/feed.py. docs/feed.md lists every file and
+// registration line to delete to remove the feature.
 package feed
 
 import (

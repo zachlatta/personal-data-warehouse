@@ -20,21 +20,16 @@ func TestSetRefusesFramingAndEverythingUnnamed(t *testing.T) {
 	}
 }
 
-func TestTheSwitchTurnsEveryHeaderOff(t *testing.T) {
-	for _, value := range []string{"0", "false", "off", "no", " OFF "} {
-		t.Setenv(EnabledEnv, value)
-		rec := httptest.NewRecorder()
-		Set(rec, "style-src 'self'")
-		if len(rec.Header()) != 0 {
-			t.Errorf("%q left %v", value, rec.Header())
-		}
-	}
-	for _, value := range []string{"", "1", "on", "offf"} {
-		t.Setenv(EnabledEnv, value)
+// A policy that breaks a page is reverted; no setting takes the headers off.
+func TestNoSettingTurnsTheHeadersOff(t *testing.T) {
+	for _, value := range []string{"", "0", "false", "off", "no"} {
+		t.Setenv("PDW_PAGE_SECURITY_HEADERS", value)
 		rec := httptest.NewRecorder()
 		Set(rec)
-		if rec.Header().Get("Content-Security-Policy") == "" {
-			t.Errorf("%q turned the headers off", value)
+		for _, name := range []string{"Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy"} {
+			if rec.Header().Get(name) == "" {
+				t.Errorf("%q took %s off", value, name)
+			}
 		}
 	}
 }

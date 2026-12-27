@@ -757,7 +757,7 @@ export function mount(container, ctx) {
         metadata: { trigger, ok: false, status: e.status || 0, error: String(e.message).slice(0, 300) },
       });
       if (dead) return;
-      if (!cards.length) showMessage(e.status === 404 ? "The feed is off." : e.message + " Press r to try again.", "bad");
+      if (!cards.length) showMessage(e.status === 404 ? "This PDW server has no Feed." : e.message + " Press r to try again.", "bad");
       else if (!undo) showBar("Could not reload: " + e.message);
     } finally {
       loading = false;

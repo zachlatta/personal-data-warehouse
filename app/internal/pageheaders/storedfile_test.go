@@ -72,16 +72,6 @@ func TestSetStoredFileKeepsAnyFilename(t *testing.T) {
 	}
 }
 
-// The page switch is for policies a page may trip over. Stored files are not pages.
-func TestThePageSwitchLeavesStoredFileHeadersOn(t *testing.T) {
-	t.Setenv(EnabledEnv, "0")
-	rec := httptest.NewRecorder()
-	SetStoredFile(rec, "text/html", "")
-	if rec.Header().Get("Content-Security-Policy") != "sandbox" || rec.Header().Get("Content-Disposition") != "attachment" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("headers = %v", rec.Header())
-	}
-}
-
 // Opened on its own, audio or video is fetched a second time by the browser's
 // player, from the sandbox's origin, which is "null".
 func TestSetStoredFileLetsTheBrowsersPlayerFetchItsMedia(t *testing.T) {

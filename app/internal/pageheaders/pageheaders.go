@@ -14,31 +14,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
-	"os"
 	"strings"
 )
-
-// EnabledEnv turns every header Set writes off when set to 0, false, off or
-// no: the fast way back if a policy breaks a page. Anything else, including a
-// typo, leaves the headers on.
-const EnabledEnv = "PDW_PAGE_SECURITY_HEADERS"
-
-// Enabled reads the switch.
-func Enabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnabledEnv))) {
-	case "0", "false", "off", "no":
-		return false
-	}
-	return true
-}
 
 // Set writes the headers of a page nobody may frame. sources are the CSP
 // directives naming what the page loads; everything they do not name is
 // refused. X-Frame-Options repeats frame-ancestors for browsers that predate it.
 func Set(w http.ResponseWriter, sources ...string) {
-	if !Enabled() {
-		return
-	}
 	policy := append([]string{"default-src 'none'"}, sources...)
 	policy = append(policy, "base-uri 'none'", "frame-ancestors 'none'")
 	h := w.Header()

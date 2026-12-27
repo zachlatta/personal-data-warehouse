@@ -14,7 +14,6 @@ import { prefetchMutationRequest } from '@/lib/review-prefetch';
 import { decisions } from '@/lib/undo-decision';
 import { applyUpdateNow } from '@/lib/updates';
 import { SessionProvider, useSession } from '@/lib/session';
-import { FEED_ENABLED } from '@/features/feed';
 import { refreshOfflineCopy } from '@/features/feed/offline-sync';
 import { TrackedBrowserHost } from '@/features/feed/tracked-browser';
 
@@ -71,7 +70,7 @@ function Root() {
   // foreground; at most every 30 minutes unless the cards changed), so the
   // Feed reads current on a plane even when he only opened Review.
   useEffect(() => {
-    if (!ready || !config || !FEED_ENABLED) return;
+    if (!ready || !config) return;
     void refreshOfflineCopy(config, 'foreground');
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') void refreshOfflineCopy(config, 'foreground');

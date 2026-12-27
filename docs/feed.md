@@ -460,16 +460,16 @@ An order list puts those cards above every card you did not list, best first; us
 ## Turning it off
 
 - **Kindle shelf (`pdw feed shelf`)**: builds one daily reflowable AZW3 digest (`pdw-feed-shelf-YYYY-MM-DD.azw3`, titled `Feed: Thu Dec 10`) in `/mnt/us/documents` from the top unseen `picks` cards in Feed order whose readable article (`GET /api/feed/article`) is at least 600 words (up to 5 articles, with a contents page and each card's title, site, word count, `metadata.why`, and text), keeps the 7 newest shelf documents without touching other files, and logs a cardless `ui` event (`action: "kindle_shelf"`, `item_ids`, `document`) without marking cards seen. On the Kindle (`ops/kindle/pdw-feed-shelf.conf` / `pdw-feed-shelf.sh`), it runs at most once every 20 hours while awake and on Wi-Fi; turn it off by touching `/var/local/kindle-pdw/feed-shelf.paused` or running `initctl stop pdw-feed-shelf`.
-- Server: set `PDW_FEED_ENABLED=0` on the app deployment. No routes, no tools; the phone's
-  tab and the web page then say the feed is off.
-- Phone: `FEED_ENABLED = false` in `mobile/src/features/feed/index.tsx` hides the tab
-  (an OTA update).
+- The Feed itself has no off switch: it is part of the app and of the phone. To take it out,
+  follow [Removing it](#removing-it). On a server without it, or without a database, the phone's
+  tab says so, and the rest of the phone app works as before.
 
 ## Removing it
 
 Delete these files and directories:
 
-- `app/internal/feed/` (store, HTTP API, tools, rich cards and X embeds, tests)
+- `app/internal/feed/` (store, HTTP API, tools, rich cards and X embeds, tests),
+  `app/internal/server/feed_route_test.go`
 - `app/cmd/pdw-cli/feed.go`, `app/cmd/pdw-cli/feed_test.go`
 - `app/internal/guide/topics/feed.md`
 - `app/internal/webapp/static/feed.js`, `feed_log.js`, `feed_card.js`, `tests/feed.test.mjs`

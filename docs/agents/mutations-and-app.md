@@ -635,8 +635,7 @@ Every page a person opens (`/`, the web app's routes, `/pipelines`, `/oauth/auth
 `pageheaders.Set` (`app/internal/pageheaders`) with the sources it loads, and gets a
 Content-Security-Policy that refuses everything else, `X-Frame-Options: DENY` with
 `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
-A new page calls it too. `PDW_PAGE_SECURITY_HEADERS=0` on the app deployment, then a restart,
-takes all of them off.
+A new page calls it too. No setting takes them off: revert a policy that breaks a page.
 
 - **The two pages shown inside cards never call it**: `/mutation-review/inline/requests/<id>` and
   `/inline-review/approval-tokens/<id>`. A chat app's sandboxed frame has no origin to allow, so
