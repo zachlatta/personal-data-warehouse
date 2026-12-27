@@ -69,7 +69,8 @@ function queryString(params) {
 export async function request(path, options = {}) {
   const client = options.client || clientName;
   const headers = new Headers(options.headers || {});
-  headers.set("Authorization", "Bearer " + client + ":" + getToken());
+  const sentToken = getToken();
+  headers.set("Authorization", "Bearer " + client + ":" + sentToken);
   headers.set("X-PDW-Client", client);
   headers.set("Accept", "application/json");
   const init = { method: options.method || "GET", headers };
@@ -83,7 +84,10 @@ export async function request(path, options = {}) {
   let parsed = null;
   try { parsed = text ? JSON.parse(text) : null; } catch (e) { parsed = null; }
   if (response.status === 401 || response.status === 403) {
-    document.dispatchEvent(new CustomEvent("pdw:unauthorized"));
+    // The gate handles its own probes so it can also check the submit order.
+    if (!options.checkingToken && sentToken === getToken()) {
+      document.dispatchEvent(new CustomEvent("pdw:unauthorized"));
+    }
     throw new ApiError(response.status, "unauthorized");
   }
   if (!response.ok) {
@@ -240,4 +244,4 @@ export function splitRef(ref) {
 }
 
 // A cheap authenticated probe used by the token gate.
-export function probe() { return request("/api/timeline", { params: { limit: 1 } }); }
+export function probe() { return request("/api/timeline", { params: { limit: 1 }, checkingToken: true }); }

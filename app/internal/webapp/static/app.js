@@ -99,17 +99,24 @@ function openGate(rejected) {
 }
 function closeGate() { el("gate").classList.remove("open"); }
 
+let signInAttempt = 0;
 el("gateform").addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  const attempt = ++signInAttempt;
   setToken(el("gatetoken").value);
+  const submitted = getToken();
   el("gatetoken").value = "";
+  let rejected = false;
   try {
     await probe();
   } catch (e) {
-    if (e && e.status === 401) { openGate(true); return; }
+    rejected = e?.status === 401 || e?.status === 403;
     // Any other failure (no timeline configured) still lets the user in; the
     // view reports the API's error where it happens.
   }
+  // A retry can even submit the same token while the first probe is in flight.
+  if (attempt !== signInAttempt || submitted !== getToken()) return;
+  if (rejected) { openGate(true); return; }
   closeGate();
   if (current.cleanup) { try { current.cleanup(); } catch (e) { console.error(e); } }
   current = NOTHING;
