@@ -81,7 +81,7 @@ class FakeDocker:
 
     def __call__(self, command, **_kwargs):
         self.commands.append(command)
-        if "pdw-agent:test" in command:
+        if self._is_agent(command):
             for name, text in self._files.items():
                 (self._run_dir / name).write_text(text, encoding="utf-8")
             return self._completed
@@ -91,8 +91,13 @@ class FakeDocker:
             )
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
+    @staticmethod
+    def _is_agent(command: list[str]) -> bool:
+        # The look at the login's expiry runs the same image, without a name.
+        return "pdw-agent:test" in command and "--name" in command
+
     def agent_command(self) -> list[str]:
-        return next(command for command in self.commands if "pdw-agent:test" in command)
+        return next(command for command in self.commands if self._is_agent(command))
 
 
 # --- Off, which is what production runs ------------------------------------

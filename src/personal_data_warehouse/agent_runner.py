@@ -59,12 +59,9 @@ DEFAULT_AGENT_INPUTS_DIR_NAME = "inputs"
 DEFAULT_AGENT_TOOL_MANIFEST_NAME = "TOOLS.md"
 DEFAULT_AGENT_MEMORY = "4g"
 
-# AGENT_AUTH_LOCK_MODE governs how agent runs stage and refresh the provider credential:
-# "exclusive" (default) keeps the historical one-run-at-a-time behavior;
-# "auto" lets runs overlap using disposable credential snapshots while the
-# codex access token is comfortably far from expiry, going exclusive within
-# the refresh margin so one run can rotate and persist the refresh token.
-AGENT_AUTH_LOCK_MODE_ENV = "AGENT_AUTH_LOCK_MODE"
+# Agent runs overlap, each on a disposable credential snapshot, while the codex
+# access token is comfortably far from expiry. Within this margin a run takes
+# the lock alone, so that one run can rotate and persist the refresh token.
 AGENT_AUTH_REFRESH_MARGIN_SECONDS_ENV = "AGENT_AUTH_REFRESH_MARGIN_SECONDS"
 DEFAULT_AGENT_AUTH_REFRESH_MARGIN_SECONDS = 90 * 60
 _AUTH_EXP_CACHE_TTL_SECONDS = 600
@@ -565,12 +562,9 @@ class ContainerAgentRunner:
         )
 
     def _auth_lock_must_be_exclusive(self, provider: str) -> bool:
-        mode = (os.getenv(AGENT_AUTH_LOCK_MODE_ENV) or "exclusive").strip().lower()
-        if mode != "auto":
-            return True
         if provider != "codex":
-            # Only codex's auth expiry is understood; other providers keep the
-            # historical one-run-at-a-time behavior.
+            # Only codex's auth expiry is understood, so any other provider's
+            # run might refresh its login and has to run alone.
             return True
         exp = self._shared_auth_token_exp(provider)
         if exp is None:
