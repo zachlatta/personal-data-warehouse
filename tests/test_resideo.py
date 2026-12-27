@@ -16,6 +16,7 @@ from psycopg2.extensions import make_dsn
 import pytest
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.lock_waits import waits_for_a_lock
 
 from personal_data_warehouse.defs.upstream_mutations import (
     CloudMutationExecutors,
@@ -579,8 +580,7 @@ def test_two_racing_refreshes_spend_the_refresh_token_once(warehouse) -> None:
     second = threading.Thread(target=race, args=(slow_rotate,))
     second.start()
     # The second caller is parked on the row lock, not calling Auth0.
-    second.join(0.3)
-    assert second.is_alive()
+    assert waits_for_a_lock(second)
     release.set()
     first.join(5)
     second.join(5)
