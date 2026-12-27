@@ -259,6 +259,11 @@ def _run(warehouse, *, gmail=None, calendar=None, drive=None, calendar_ids=("pri
     return stored
 
 
+def _why(row) -> tuple[dict, dict]:
+    """Counts per reason of the gaps, and of the differences proven harmless."""
+    return tuple(json.loads(row.get(name) or "{}") for name in ("gap_reasons_json", "explained_json"))
+
+
 def _status(warehouse, source):
     return warehouse._query_dicts("SELECT * FROM @marts_google_reconciliation WHERE source = %s", (source,))
 
@@ -285,13 +290,15 @@ def warehouse():
         cleanup_test_warehouse(wh)
 
 
-def _hold_mail(warehouse, messages: dict[str, datetime], *, account=ACCOUNT) -> None:
+def _hold_mail(
+    warehouse, messages: dict[str, datetime], *, account=ACCOUNT, labels=(), synced_at=NOW - timedelta(days=1)
+) -> None:
     warehouse.insert_messages(
         [
             message_to_row(
                 account=account,
-                message={"id": i, "internalDate": str(int(at.timestamp() * 1000))},
-                synced_at=NOW - timedelta(days=1),
+                message={"id": i, "internalDate": str(int(at.timestamp() * 1000)), "labelIds": list(labels)},
+                synced_at=synced_at,
             )
             for i, at in messages.items()
         ]
@@ -444,6 +451,66 @@ def test_gaps_past_the_lookup_limit_are_counted_and_said_to_be_unchecked(warehou
     [shown] = _status(warehouse, "gmail")
     assert shown["missing_at_google_unchecked"] == 3
     assert shown["status_reason"] == "gmail: 0 missing in PDW, 5 missing at Google (3 not looked up)"
+
+
+PURGED = {"synced_at": NOW - timedelta(days=30, seconds=1)}
+
+
+@pytest.mark.parametrize("label", ["SPAM", "TRASH"])
+def test_spam_and_trash_google_purged_are_counted_apart(warehouse, label):
+    _hold_mail(warehouse, _mail(1, 2))
+    _hold_mail(warehouse, _mail(0, 3), labels=[label, "UNREAD"], **PURGED)
+    before = warehouse._query("SELECT m.*::text FROM @gmail_messages m ORDER BY message_id")
+    row = _run(warehouse, gmail={ACCOUNT: FakeGmail(_mail(1, 2))})[("gmail", ACCOUNT, "")]
+    assert _why(row) == ({}, {"purged_spam_trash": 2})
+    assert (row["google_count"], row["pdw_count"], row["missing_at_google"]) == (2, 2, 0)
+    assert row["google_oldest_at"] == row["pdw_oldest_at"] == _mail(1)["m1"], "purged mail sets no oldest date"
+    [shown] = _status(warehouse, "gmail")
+    assert (shown["status"], shown["explained"], shown["gap_reasons"]) == ("ok", {"purged_spam_trash": 2}, {})
+    assert warehouse._query("SELECT m.*::text FROM @gmail_messages m ORDER BY message_id") == before
+
+
+def test_a_real_mail_gap_stands_out_beside_explained_ones(warehouse):
+    _hold_mail(warehouse, _mail(1))
+    _hold_mail(warehouse, _mail(2, 3), labels=["SPAM"], **PURGED)
+    _hold_mail(warehouse, _mail(4), labels=["SPAM"], synced_at=NOW - timedelta(days=30))  # not past it
+    _hold_mail(warehouse, _mail(5), labels=["INBOX"], **PURGED)
+    _hold_mail(warehouse, _mail(6), **PURGED)  # PDW holds no label of it
+    row = _run(warehouse, gmail={ACCOUNT: FakeGmail(_mail(1))})[("gmail", ACCOUNT, "")]
+    assert _why(row) == (
+        {"google_404:not_spam_or_trash": 2, "google_404:in_spam_or_trash_under_30_days": 1},
+        {"purged_spam_trash": 2},
+    )
+    assert (row["pdw_count"], row["missing_at_google"]) == (4, 3)
+    [shown] = _status(warehouse, "gmail")
+    assert shown["status"] == "attention"
+    assert shown["status_reason"] == "gmail: 0 missing in PDW, 3 missing at Google"
+
+
+def test_old_spam_google_did_not_answer_404_for_is_never_explained(warehouse, monkeypatch):
+    monkeypatch.setattr(module, "CONFIRM_LIMIT", 1)
+    _hold_mail(warehouse, _mail(1))
+    _hold_mail(warehouse, _mail(2, 3), labels=["SPAM"], **PURGED)
+    row = _run(warehouse, gmail={ACCOUNT: FakeGmail(_mail(1))})[("gmail", ACCOUNT, "")]
+    assert _why(row) == ({"not_looked_up": 1}, {"purged_spam_trash": 1})
+    assert (row["missing_at_google"], row["missing_at_google_unchecked"]) == (1, 1)
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_refused_mail_lookup_explains_nothing(warehouse, monkeypatch, status):
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    _hold_mail(warehouse, _mail(1))
+    _hold_mail(warehouse, _mail(2), labels=["SPAM"], **PURGED)
+    google = FakeGmail(_mail(1))
+
+    def refuse(method, kwargs):
+        if method == "messages.get" and kwargs["id"] == "m2":
+            raise http_error(status)
+
+    google.before_answer = refuse
+    row = _run(warehouse, gmail={ACCOUNT: google})[("gmail", ACCOUNT, "")]
+    _assert_no_total(warehouse, row, f"google_http_{status}")
+    assert _why(row) == ({}, {})
 
 
 @pytest.mark.parametrize("cancelled, lost", [("a", "b"), ("b", "a")], ids=["cancelled-first", "cancelled-last"])
@@ -1189,6 +1256,48 @@ def test_a_cancellation_without_a_date_on_either_side_proves_nothing(warehouse, 
     assert (row["missing_at_google"], row["pdw_cancelled_series_copies"]) == (2, 0)
 
 
+def test_each_calendar_gap_says_what_google_answered_and_what_was_not_shown(warehouse):
+    earlier = {"status": "cancelled", "updated": (CANCELLED_AT - timedelta(days=30)).isoformat()}
+    [first, *others] = _old_copies()
+    _hold_events(warehouse, [_event("by-name"), _event("one"), _cancelled_series(), first, *others])
+    _hold_events(warehouse, [_copy(CANCELLED_AT - timedelta(days=9))])
+    for series in ("forgotten", "live", "undated"):
+        _hold_events(warehouse, [_cancelled_series(series), *_old_copies(2, series=series)])
+    google = FakeCalendar(
+        [{**_event("by-name"), "status": "cancelled"}, _cancelled_series()],
+        instances={first["id"]: earlier, "live": {"status": "confirmed"}, "undated": {"status": "cancelled"}},
+    )
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    reasons, explained = _why(row)
+    assert reasons == {
+        "google_lists_it_cancelled": 1,
+        "google_404:not_an_old_series_copy": 1,
+        "google_cancelled:before_its_series": 1,
+        "google_404:not_before_the_sync_window": 1,
+        "google_404:series_404": 2,
+        "google_404:series_live": 2,
+        "google_404:series_undated": 2,
+    }
+    assert sum(reasons.values()) == row["missing_at_google"]
+    assert explained == {"cancelled_series_copies": 2}
+    [shown] = _status(warehouse, "google_calendar")
+    assert (shown["status"], shown["gap_reasons"]) == ("attention", reasons)
+
+
+def test_a_gap_that_closes_before_the_run_ends_takes_its_reason_with_it(warehouse):
+    _hold_files(warehouse, [_file("f1"), _file("f2")])
+
+    def drive_sync_runs(method, _kwargs):
+        if method == "getProfile":
+            _hold_files(warehouse, [_file("f1", trashed=True)])
+
+    google = FakeGmail({})
+    google.before_answer = drive_sync_runs
+    row = _run(warehouse, gmail={ACCOUNT: google}, drive={ACCOUNT: FakeDrive([])})[("google_drive", ACCOUNT, "")]
+    assert row["missing_at_google"] == 1
+    assert _why(row) == ({"google_404": 1}, {})
+
+
 def test_two_undated_events_of_a_series_are_not_taken_for_expanded_ones(warehouse):
     _hold_events(warehouse, [{**_event("s", summary="Desk"), "updated": ""}, *_old_copies(2, updated="")])
     row = _run(warehouse, calendar={ACCOUNT: FakeCalendar([_event("s")])})[("google_calendar", ACCOUNT, "primary")]
@@ -1287,7 +1396,7 @@ def test_the_view_marks_the_newest_run_and_ages_a_scope_nobody_compares(warehous
     base = {f.name: None for f in fields(ReconciliationRow)} | {
         "source": "gmail", "account": ACCOUNT, "calendar_id": "", "listing_complete": 1, "incomplete_reason": "",
         "pages_read": 1, "google_items_read": 1, "google_count": 1, "pdw_count": 1, "missing_in_pdw": 0,
-        "missing_at_google": 0,
+        "missing_at_google": 0, "gap_reasons_json": "", "explained_json": "",
     }  # fmt: skip
     today = datetime.now(tz=UTC)
 
