@@ -144,7 +144,6 @@ func TestAPolicySpecIsValidatedStrictly(t *testing.T) {
 }
 
 func TestPolicyChangesEndToEnd(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	agent := auth.WithPrincipal(ctx, auth.Principal{Scope: auth.ScopeAgent, TokenID: f.tokenID, ClientName: "wf:heating-winter"})
@@ -243,7 +242,6 @@ func TestPolicyChangesEndToEnd(t *testing.T) {
 // policy and grants it to a workflow token. It waits for Zach whole; his
 // approval applies both, in order.
 func TestANewPolicyAndItsGrantTravelInOneRequest(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	agent := auth.WithPrincipal(ctx, auth.Principal{Scope: auth.ScopeFull, TokenID: "tok_host", ClientName: "test-host"})
@@ -286,7 +284,6 @@ func TestANewPolicyAndItsGrantTravelInOneRequest(t *testing.T) {
 // whichever runs second sees the other's result: the grant ends at the
 // earlier expiry, and a change that no longer narrows waits for Zach.
 func TestConcurrentGrantNarrowingsNeverLengthenTheGrant(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	agent := auth.WithPrincipal(ctx, auth.Principal{Scope: auth.ScopeAgent, TokenID: f.tokenID, ClientName: "wf:heating-winter"})

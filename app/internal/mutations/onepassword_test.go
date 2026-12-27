@@ -67,7 +67,6 @@ func TestOnePasswordPayloadAndPreviewContainMetadataOnly(t *testing.T) {
 }
 
 func TestOnePasswordApprovalLifecycleIntegration(t *testing.T) {
-	t.Parallel()
 	store := testStore(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	svc := NewService(store, Config{

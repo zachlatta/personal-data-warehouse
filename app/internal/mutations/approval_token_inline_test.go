@@ -134,7 +134,6 @@ func inlineForm(exp, sig, secret string, payload any) url.Values {
 var archiveAndSend = ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{GmailArchiveOperation, GmailSendEmailOperation}}
 
 func TestShowApprovalTokenEmbedsOnlyWhilePending(t *testing.T) {
-	t.Parallel()
 	e := newInlineApprovalEnv(t)
 	id := e.request(archiveAndSend)
 	view, err := e.svc.ShowApprovalToken(e.agentCtx(), ShowApprovalTokenInput{ID: id[:6]})
@@ -203,7 +202,6 @@ func TestShowApprovalTokenEmbedsOnlyWhilePending(t *testing.T) {
 }
 
 func TestApprovalTokenInlineLinkAloneCannotDecide(t *testing.T) {
-	t.Parallel()
 	e := newInlineApprovalEnv(t)
 	id := e.request(archiveAndSend)
 	exp, sig := e.signed(id)
@@ -277,7 +275,6 @@ func TestApprovalTokenInlineLinkAloneCannotDecide(t *testing.T) {
 }
 
 func TestApprovalTokenInlineSecretLocksAfterFiveWrongAttempts(t *testing.T) {
-	t.Parallel()
 	e := newInlineApprovalEnv(t)
 	id := e.request(ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{GmailArchiveOperation}})
 	exp, sig := e.signed(id)
@@ -319,7 +316,6 @@ func TestApprovalTokenInlineSecretLocksAfterFiveWrongAttempts(t *testing.T) {
 // The web-inline bearer: the stored SPA token authenticates on the review
 // API through the ordinary static bearer, and nothing else does.
 func TestWebInlineBearerDecidesThroughTheReviewAPI(t *testing.T) {
-	t.Parallel()
 	e := newInlineApprovalEnv(t)
 	id := e.request(ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{GmailArchiveOperation}})
 	call := func(bearer string, body string, origin ...string) int {
@@ -368,7 +364,6 @@ func TestWebInlineBearerDecidesThroughTheReviewAPI(t *testing.T) {
 // confirmation step for high-risk grants, and without a stored bearer offers
 // PDW first and the secret fallback second.
 func TestApprovalTokenInlineFrameDefaultsAndDecisionPaths(t *testing.T) {
-	t.Parallel()
 	e := newInlineApprovalEnv(t)
 	id := e.request(archiveAndSend)
 	exp, sig := e.signed(id)
@@ -457,7 +452,6 @@ if (form.get("secret") !== "typed-secret" || !form.get("sig") || !form.get("exp"
 // The frame names who a high-risk operation reaches, and an allowlist typed
 // there is what the confirmation says and what the approval sends.
 func TestApprovalTokenInlineFrameLimitsTargets(t *testing.T) {
-	t.Parallel()
 	e := newInlineApprovalEnv(t)
 	id := e.request(ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{AndroidMessagesSendMessageOperation}})
 	exp, sig := e.signed(id)
@@ -493,7 +487,6 @@ if (JSON.stringify(body.constraints) !== '{"android_messages.send_message":{"rec
 }
 
 func TestApprovalTokenDetailCountsThisTokensUnclaimedApprovals(t *testing.T) {
-	t.Parallel()
 	e := newApprovalEnv(t)
 	tokenID, raw := e.grant(baseRequest(nil), map[string]any{})
 	other := e.seed("someone", "", archive)
@@ -526,7 +519,6 @@ func TestApprovalTokenDetailCountsThisTokensUnclaimedApprovals(t *testing.T) {
 // The approval token card opens in a chat app, on a desktop and on a phone,
 // inside a sandboxed frame with no origin of its own. Nothing is decided.
 func TestTheApprovalTokenCardOpensInAChatAppInABrowser(t *testing.T) {
-	t.Parallel()
 	e := newInlineApprovalEnv(t)
 	id := e.request(ApprovalTokenSpec{Scope: ApprovalScopeOperations, Operations: []string{GmailArchiveOperation}})
 	const origin = "https://pdw.example.test"

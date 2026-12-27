@@ -64,7 +64,6 @@ func TestScheduleValidation(t *testing.T) {
 }
 
 func TestAScheduledStepIsStoredAndCanBeCancelledByItsProposerOnly(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	at := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
@@ -115,7 +114,6 @@ func TestAScheduledStepIsStoredAndCanBeCancelledByItsProposerOnly(t *testing.T) 
 }
 
 func TestARunningStepCannotBeCancelled(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 60)
@@ -163,7 +161,6 @@ func TestAPreconditionIsRefusedOnATypeWhoseWorkerDoesNotCheckIt(t *testing.T) {
 // leaves a failed request, not one stuck "approved" with nothing to run, and
 // the request's mutation_statuses say what each step ended as.
 func TestCancellingRollsTheRequestUpWithTheSharedLadder(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	at := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
@@ -228,7 +225,6 @@ func TestRequestLevelTimesAreSetOnlyWhenEveryStepHasOne(t *testing.T) {
 // then updates the request when it sends one back). Overlapping, the cancel
 // waits instead of deadlocking.
 func TestCancelAndAClaimSendingBackDoNotDeadlock(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 60)
@@ -280,7 +276,6 @@ func expandForTest(statement string) string { return warehouse.ExpandRelations(s
 // a deny overlapping a transaction that holds the request's mutations and
 // then updates the request waits, and neither deadlocks.
 func TestARequestDecisionTakesTheWorkersLockOrder(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 61)

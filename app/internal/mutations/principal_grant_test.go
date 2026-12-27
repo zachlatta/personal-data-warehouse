@@ -107,7 +107,6 @@ func TestAProposalRecordsTheAssertedPrincipal(t *testing.T) {
 // End to end in Postgres: a grant naming the workflow approves a run token
 // carrying it, and the request row keeps the principal.
 func TestAPrincipalGrantApprovesInTheProposalTransaction(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeEnforce)
 	ctx := context.Background()
 	principal := "workflow:" + strings.ToLower(strings.ReplaceAll(randomSuffix(t), "_", "-"))

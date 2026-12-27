@@ -66,7 +66,6 @@ func claimAgo(t *testing.T, f policyFixture, requestID string, age time.Duration
 }
 
 func TestOnlyAReviewerClosesAnUnknownOutcomeAndClosingRunsNothing(t *testing.T) {
-	t.Parallel()
 	f := newPolicyFixture(t, PolicyModeDryRun)
 	ctx := context.Background()
 	proposal, err := f.propose(t, f.tokenID, 60)

@@ -121,7 +121,6 @@ func TestRecordBrowserChangeStoresNothingWithoutTheSecretCheck(t *testing.T) {
 }
 
 func TestPostgresRecordBrowserChangeAppendsOnceAndStaysOutOfTheMutationQueue(t *testing.T) {
-	t.Parallel()
 	store := testStore(t)
 	ctx := context.Background()
 	service := browserService(store)

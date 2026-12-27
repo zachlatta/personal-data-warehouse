@@ -31,7 +31,6 @@ func TestAProposalRecordsTheAuthenticatedTokenBesideTheChosenName(t *testing.T) 
 }
 
 func TestTheStorePersistsTheProposingTokenID(t *testing.T) {
-	t.Parallel()
 	store := testStore(t)
 	ctx := context.Background()
 	request, err := store.CreateRequest(ctx, CreateRequestInput{
