@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -387,9 +386,6 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	if !pageheaders.Enabled() {
-		logger.Warn("page security headers are off", "env", pageheaders.EnabledEnv)
-	}
 	for _, deprecated := range cfg.DeprecatedEnvVars {
 		logger.Warn("ignoring deprecated environment variable", "variable", deprecated)
 	}
@@ -604,8 +600,8 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 			logger.Info("source observation ingestion enabled", "endpoint", sourceObservationEndpoint)
 		}
 	}
-	// The Feed tab (docs/feed.md): an optional module, off with PDW_FEED_ENABLED=0.
-	extra = append(extra, feed.Register(mux, feed.Options{DatabaseURL: cfg.PostgresDatabaseURL, Timeout: cfg.QueryTimeout, Auth: authSvc.RequireStaticBearer(), Getenv: os.Getenv, Logger: logger})...)
+	// The Feed tab (docs/feed.md).
+	extra = append(extra, feed.Register(mux, feed.Options{DatabaseURL: cfg.PostgresDatabaseURL, Timeout: cfg.QueryTimeout, Auth: authSvc.RequireStaticBearer(), Logger: logger})...)
 	registry, _ := buildRegistry(runner, queryOpts, mutationSvc, slog.Default(), extra...)
 	nativeResources := nativeAppResources(mutationSvc)
 	mcpServer := newMCPServerFromRegistry(registry, slog.Default(), nativeResources...)

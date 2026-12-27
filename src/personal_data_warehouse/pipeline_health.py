@@ -899,7 +899,7 @@ PIPELINES: tuple[Pipeline, ...] = (
             "no expectation: items arrive when an agent writes the feed and events"
             " only when Zach opens the feed, so a quiet week is not an outage"
         ),
-        note="optional module (docs/feed.md); PDW_FEED_ENABLED=0 turns the app side off",
+        note="the Feed module (docs/feed.md)",
         exemption=(
             "PDW is the source: agents and the app write the feed directly, so there is "
             "nothing upstream to compare with"

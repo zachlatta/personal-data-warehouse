@@ -164,32 +164,27 @@ func TestRankNeverRunsOneSourceThreeInARowWhileAnotherWaits(t *testing.T) {
 	}
 }
 
-func TestEnabledFlag(t *testing.T) {
-	for value, want := range map[string]bool{"": true, "1": true, "true": true, "0": false, "false": false, "OFF": false, "no": false} {
-		if got := Enabled(func(string) string { return value }); got != want {
-			t.Errorf("%q: got %v", value, got)
-		}
+func TestRegisterMountsNothingWithoutADatabase(t *testing.T) {
+	mux := http.NewServeMux()
+	if tools := Register(mux, Options{Auth: func(h http.Handler) http.Handler { return h }}); tools != nil {
+		t.Fatal("a module with no database returned tools")
+	}
+	if _, pattern := mux.Handler(&http.Request{Method: "GET", URL: mustURL(t, APIPath)}); pattern != "" {
+		t.Fatalf("a module with no database mounted %q", pattern)
 	}
 }
 
-func TestRegisterMountsNothingWhenDisabled(t *testing.T) {
+func TestRegisterMountsTheFeedAndItsTools(t *testing.T) {
 	mux := http.NewServeMux()
-	tools := Register(mux, Options{DatabaseURL: "postgres://unused", Getenv: func(string) string { return "0" },
-		Auth: func(h http.Handler) http.Handler { return h }})
-	if tools != nil {
-		t.Fatal("disabled module returned tools")
-	}
-	if _, pattern := mux.Handler(&http.Request{Method: "GET", URL: mustURL(t, APIPath)}); pattern != "" {
-		t.Fatalf("disabled module mounted %q", pattern)
-	}
-	enabled := Register(http.NewServeMux(), Options{DatabaseURL: "postgres://unused", Getenv: func(string) string { return "" },
-		Auth: func(h http.Handler) http.Handler { return h }})
 	names := []string{}
-	for _, tl := range enabled {
+	for _, tl := range Register(mux, Options{DatabaseURL: "postgres://unused", Auth: func(h http.Handler) http.Handler { return h }}) {
 		names = append(names, tl.Name())
 	}
 	if strings.Join(names, ",") != "feed_push,feed_get,feed_update,feed_remove,feed_restore,feed_history,feed_rank,feed_list,feed_save,feed_stats,feed_events" {
 		t.Fatalf("tools: %v", names)
+	}
+	if _, pattern := mux.Handler(&http.Request{Method: "GET", URL: mustURL(t, APIPath)}); pattern == "" {
+		t.Fatal("the Feed's routes are not mounted")
 	}
 }
 

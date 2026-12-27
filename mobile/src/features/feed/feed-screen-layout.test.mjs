@@ -36,3 +36,11 @@ test('the new-cards pill is anchored inside the list wrapper, not the screen tha
   assert.ok(find(wrapper, (n) => isElement(n) && tagName(n) === 'FlatList'), 'pill wrapper must also hold the FlatList');
   assert.ok(!find(wrapper, (n) => ts.isJsxExpression(n) && n.expression?.getText() === 'header'), 'header must stay outside the pill wrapper');
 });
+
+test('a server with no Feed answers 404, and the screen says so instead of failing', () => {
+  const marks = find(source, (n) => ts.isIfStatement(n) && n.thenStatement.getText() === 'setDisabled(true);');
+  assert.equal(marks?.expression.getText(), 'e instanceof FeedApiError && e.status === 404');
+  const shown = find(source, (n) => ts.isConditionalExpression(n) && n.condition.getText() === 'disabled');
+  assert.match(shown.whenTrue.getText(), /has no Feed/);
+  assert.doesNotMatch(shown.whenTrue.getText(), /PDW_[A-Z_]+/, 'there is no setting to name');
+});
