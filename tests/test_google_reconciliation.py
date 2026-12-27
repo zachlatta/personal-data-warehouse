@@ -1206,13 +1206,83 @@ def test_a_copy_is_a_gap_unless_both_sides_say_its_series_is_cancelled(warehouse
     assert (row["missing_in_pdw"], row["missing_at_google"], row["pdw_cancelled_series_copies"]) == (1, 12, 0)
 
 
-def test_a_copy_is_a_gap_when_google_no_longer_knows_its_series(warehouse):
-    """A 404 for the series is not Google saying it was cancelled."""
-    _hold_events(warehouse, [_cancelled_series(), *_old_copies(2)])
+def _marked_series(warehouse, series="s"):
+    """A series Google sent as confirmed, whose row our own sync then marked cancelled."""
+    _hold_events(warehouse, [{**_cancelled_series(series), "status": "confirmed"}])
+    warehouse.mark_calendar_events_deleted(account=ACCOUNT, calendar_id="primary", event_ids=[series], synced_at=NOW)
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_old_copies_of_a_series_google_said_was_cancelled_and_then_forgot_are_counted_by_themselves(warehouse, status):
+    _hold_events(warehouse, [_event("one"), _cancelled_series(), *_old_copies(2)])
+    google = FakeCalendar([_event("one")])
+
+    def forgotten(method, _kwargs):
+        if method == "events.get":
+            raise http_error(status)
+
+    google.before_answer = forgotten
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert _why(row) == ({}, {"forgotten_series_copies": 2})
+    assert (row["missing_at_google"], row["pdw_cancelled_series_copies"], row["pdw_count"]) == (0, 0, 1)
+    assert google.count("events.get") == 3
+    [shown] = _status(warehouse, "google_calendar")
+    assert (shown["status"], shown["explained"]) == ("ok", {"forgotten_series_copies": 2})
+
+
+@pytest.mark.parametrize("stored", ["marked-by-our-sync", "no-time"])
+def test_a_copy_is_a_gap_when_google_no_longer_knows_its_series(warehouse, stored):
+    """A 404 for the series is not Google saying it was cancelled, and neither is a row that only looks so."""
+    if stored == "no-time":
+        _hold_events(warehouse, [{**_cancelled_series(), "updated": ""}])
+    else:
+        _marked_series(warehouse)
+    _hold_events(warehouse, _old_copies(2))
     google = FakeCalendar([])
     row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
     assert (row["missing_at_google"], row["pdw_cancelled_series_copies"], row["pdw_count"]) == (2, 0, 2)
+    assert _why(row) == ({"google_404:series_404": 2}, {})
     assert google.count("events.get") == 3
+
+
+def test_a_forgotten_series_explains_only_its_old_unedited_copies_google_has_forgotten_too(warehouse):
+    [live, cancelled, *forgotten] = _old_copies(4)
+    recent = _copy(CANCELLED_AT - timedelta(days=364))
+    edited = _copy(_OLD, summary="Desk, edited")
+    _hold_events(warehouse, [_cancelled_series(), live, cancelled, *forgotten, recent, edited])
+    google = FakeCalendar(
+        [], instances={live["id"]: live, cancelled["id"]: {"status": "cancelled", "updated": CANCELLED_AT.isoformat()}}
+    )
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    assert _why(row) == (
+        {
+            "google_cancelled:series_404": 1,
+            "google_404:not_before_the_sync_window": 1,
+            "google_404:not_an_old_series_copy": 1,
+        },
+        {"forgotten_series_copies": 2},
+    )
+    # Google has the live one, so it is no gap and needs no explanation.
+    assert (row["missing_at_google"], row["pdw_expanded_left_out"]) == (3, 1)
+
+
+@pytest.mark.parametrize("refused, status", [("events.list", 404), ("series", 403), ("series", 500)])
+def test_a_forgotten_series_explains_nothing_when_google_did_not_answer_in_full(
+    warehouse, monkeypatch, refused, status
+):
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    _hold_events(warehouse, [_cancelled_series(), *_old_copies()])
+    google = FakeCalendar([_event("a"), _event("b"), _event("c")])
+
+    def refuse(method, kwargs):
+        lost = method == refused and kwargs.get("pageToken")
+        if lost or (refused == "series" and kwargs.get("eventId") == "s"):
+            raise http_error(status)
+
+    google.before_answer = refuse
+    row = _run(warehouse, calendar={ACCOUNT: google})[("google_calendar", ACCOUNT, "primary")]
+    _assert_no_total(warehouse, row, f"google_http_{status}")
+    assert _why(row) == ({}, {})
 
 
 @pytest.mark.parametrize(
@@ -1261,7 +1331,9 @@ def test_each_calendar_gap_says_what_google_answered_and_what_was_not_shown(ware
     [first, *others] = _old_copies()
     _hold_events(warehouse, [_event("by-name"), _event("one"), _cancelled_series(), first, *others])
     _hold_events(warehouse, [_copy(CANCELLED_AT - timedelta(days=9))])
-    for series in ("forgotten", "live", "undated"):
+    _marked_series(warehouse, "marked")
+    _hold_events(warehouse, _old_copies(2, series="marked"))
+    for series in ("live", "undated"):
         _hold_events(warehouse, [_cancelled_series(series), *_old_copies(2, series=series)])
     google = FakeCalendar(
         [{**_event("by-name"), "status": "cancelled"}, _cancelled_series()],
