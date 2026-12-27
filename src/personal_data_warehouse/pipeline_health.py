@@ -69,7 +69,11 @@ from personal_data_warehouse.relations import (
     CATALOG,
     relation as canonical_relation,
 )
-from personal_data_warehouse.source_sla import SOURCE_UPSTREAM_HEALTH_VIEW
+from personal_data_warehouse.source_sla import (
+    CONTAINER_COPY_SETTLE,
+    FIRST_CONTAINER_COPY_LIMIT,
+    SOURCE_UPSTREAM_HEALTH_VIEW,
+)
 from personal_data_warehouse.screen_self_audit import run_screen_self_audit
 
 logger = logging.getLogger(__name__)
@@ -619,6 +623,9 @@ UPLOADER_RUN_INTERVAL = 30 * MINUTE
 
 FIRST_AGENT_REPORT = (
     ". Each host has 15 minutes from local output or the first container copy to report."
+    f" The first container copy itself may take {FIRST_CONTAINER_COPY_LIMIT // HOUR} hours from the first"
+    " container output, and a container session must have a copy"
+    f" {CONTAINER_COPY_SETTLE // MINUTE} minutes after its run finished: past either the host reads unknown."
     " A laptop that sleeps during grace can be away for up to four days."
     " The host list must be readable and at most 30 minutes old"
 )

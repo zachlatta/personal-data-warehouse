@@ -18,6 +18,7 @@ import psycopg2
 from psycopg2.extras import Json
 import pytest
 
+from personal_data_warehouse import intelligence_sync
 from personal_data_warehouse.defs import intelligence_sync as intelligence_defs
 from personal_data_warehouse.intelligence_sync import (
     COMMS_MESSAGE_BLOCK_IDS,
@@ -31,7 +32,7 @@ from personal_data_warehouse.postgres import _bot_turn_header_ids_sql
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
 from tests.local_test_runtime import provisions_template
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
-from tests.test_source_sla import _health, _landed, _observe, _provision_everything
+from tests.test_source_sla import _box, _health, _landed, _observe, _provision_everything, _wiped
 
 ACCOUNT = "owner@example.com"
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -229,7 +230,9 @@ def _seed_fleet(stand_in: Upstream) -> Upstream:
                             intermittent boolean, online_since timestamptz);
         CREATE TABLE host_status (name text, online boolean);
         CREATE TABLE audit_log (action text, result text, object_type text, object_id text, created_at timestamptz);
-        CREATE TABLE transcripts (host text, agent_id text);
+        CREATE TABLE transcripts (host text, agent_id text, synced_at timestamptz);
+        CREATE TABLE gateway_requests (run_id uuid, provider text, client_session text DEFAULT '',
+                                       output_tokens bigint DEFAULT 0, generation_kind text DEFAULT 'unrecorded');
         CREATE TABLE run_agent_sessions (host text, provider text, first_seen_at timestamptz,
                                          run_id uuid, session_id text, agent_id text);
         CREATE TABLE run_agent_transcripts (host text, provider text, run_id uuid, session_id text,
@@ -355,27 +358,414 @@ def _run_removed_host_final_look(warehouse, fleet, online):
     assert (row["status"], row["ended_at"]) == ("ended", removed)
 
 
-def test_container_copy_is_matched_to_the_session_and_first_use_survives(warehouse, fleet):  # noqa: F811
-    def host():
-        return warehouse.load_intelligence_hosts(ACCOUNT)["host-beta"]
+def _host(warehouse, name: str = "host-beta") -> dict:  # noqa: F811
+    return warehouse.load_intelligence_hosts(ACCOUNT)[name]
 
-    session = dict(host="host-beta", provider="codex", run_id=ALPHA)
+
+def _uncopied(warehouse, name: str = "host-beta") -> dict[str, str]:  # noqa: F811
+    """The host's container sessions with no copy, and what each reads."""
+    return {session["session_id"]: session["state"] for session in _host(warehouse, name)["uncopied_sessions"]}
+
+
+def _container_session(fleet, session: str = "one", *, run: str = ALPHA, provider: str = "codex",
+                       asked: bool = True) -> dict:
+    """A session of a run's agent on host-beta, which called a model unless not ``asked``."""
+    key = dict(provider=provider, run_id=run)
+    fleet.add("run_agent_sessions", **key, host="host-beta", first_seen_at=NOW, session_id=session,
+              agent_id=f"agent-{session}")
+    if asked:
+        fleet.add("gateway_requests", **key, client_session=session)
+    return key
+
+
+def test_container_copy_is_matched_to_the_session_and_first_use_survives(warehouse, fleet):  # noqa: F811
     fleet.add("workflow_runs", id=ALPHA)
-    fleet.add("run_agent_sessions", **session, first_seen_at=NOW, session_id="one", agent_id="agent")
+    session = dict(_container_session(fleet), host="host-beta")
     fleet.add("run_agent_transcripts", **session, client_session="other", first_copied_at=NOW)
     _sync(warehouse, fleet)
-    assert host()["codex_copy_state"] == "pending" and host()["codex_available_at"] == EPOCH
-    fleet.run("UPDATE workflow_runs SET finished_at = %s", (NOW + timedelta(hours=1),))
-    _sync(warehouse, fleet, minutes=5)
-    assert host()["codex_copy_state"] == "missing"
+    host = _host(warehouse)
+    assert host["codex_copy_state"] == "pending" and host["codex_available_at"] == EPOCH
     copied = NOW + timedelta(minutes=66)
     fleet.add("run_agent_transcripts", **session, session_id="file", client_session="one", first_copied_at=copied)
     _sync(warehouse, fleet, minutes=10)
-    assert host()["codex_copy_state"] == ""
-    assert host()["first_codex_at"] == NOW and host()["codex_available_at"] == copied
+    host = _host(warehouse)
+    assert host["codex_copy_state"] == ""
+    assert host["first_codex_at"] == NOW and host["codex_available_at"] == copied
     fleet.run("DELETE FROM run_agent_transcripts")
     _sync(warehouse, fleet, minutes=15)
-    assert host()["codex_available_at"] == copied and host()["codex_copy_state"] == ""
+    host = _host(warehouse)
+    assert host["codex_available_at"] == copied and host["codex_copy_state"] == ""
+
+
+def test_a_finished_container_session_without_a_copy_is_recorded_until_it_arrives(warehouse, fleet):  # noqa: F811
+    fleet.add("workflow_runs", id=ALPHA)
+    session = _container_session(fleet)
+    _container_session(fleet, "two")
+    fleet.add("run_agent_transcripts", **session, host="host-beta", client_session="two", first_copied_at=NOW)
+    # An open run may keep a later session for days.
+    _sync(warehouse, fleet)
+    assert _uncopied(warehouse) == {"one": "waiting"}
+    finished = NOW + timedelta(hours=1)
+    fleet.run("UPDATE workflow_runs SET finished_at = %s", (finished,))
+    _sync(warehouse, fleet, minutes=15)
+    assert _uncopied(warehouse) == {"one": "waiting"}
+    # A copy of another session of the same run and tool, on record, vouches for nothing.
+    _sync(warehouse, fleet, minutes=16)
+    (lost,) = _host(warehouse)["uncopied_sessions"]
+    assert (lost["provider"], lost["run_id"], lost["session_id"]) == ("codex", ALPHA, "one")
+    assert lost["state"] == "lost"
+    assert datetime.fromisoformat(lost["finished_at"]) == finished
+    assert _uncopied(warehouse, "host-alpha") == {}
+    fleet.add("run_agent_transcripts", **session, host="host-beta", client_session="one", first_copied_at=finished)
+    _sync(warehouse, fleet, minutes=20)
+    assert _uncopied(warehouse) == {}
+
+
+def test_the_first_copy_of_a_finished_run_is_waited_for_and_then_recorded_as_lost(warehouse, fleet):  # noqa: F811
+    fleet.add("workflow_runs", id=ALPHA, finished_at=NOW + timedelta(hours=1))
+    _container_session(fleet)
+    _sync(warehouse, fleet, minutes=5)
+    assert _host(warehouse)["codex_copy_state"] == "pending"
+    _sync(warehouse, fleet, minutes=16)
+    host = _host(warehouse)
+    assert host["codex_copy_state"] == "" and _uncopied(warehouse) == {"one": "lost"}
+
+
+def test_a_lost_copy_outlives_its_pruned_run_but_not_a_run_that_goes_on(warehouse, fleet):  # noqa: F811
+    for run, session in ((ALPHA, "one"), (BETA, "two")):
+        fleet.add("workflow_runs", id=run, finished_at=NOW)
+        _container_session(fleet, session, run=run)
+    _sync(warehouse, fleet)
+    assert _uncopied(warehouse) == {"one": "lost", "two": "lost"}
+    fleet.run("UPDATE workflow_runs SET finished_at = NULL WHERE id = %s", (BETA,))
+    for table in ("run_agent_sessions", "gateway_requests"):
+        fleet.run(f"DELETE FROM {table} WHERE run_id = %s", (ALPHA,))
+    fleet.run("DELETE FROM workflow_runs WHERE id = %s", (ALPHA,))
+    for minutes in (5, 10):
+        _sync(warehouse, fleet, minutes=minutes)
+        assert _uncopied(warehouse) == {"one": "lost", "two": "waiting"}
+
+
+def test_an_unfinished_run_that_is_pruned_cannot_be_verified(warehouse, fleet):  # noqa: F811
+    fleet.add("workflow_runs", id=ALPHA)
+    _container_session(fleet)
+    _sync(warehouse, fleet)
+    for table in ("run_agent_sessions", "workflow_runs"):
+        fleet.run(f"DELETE FROM {table}")
+    _sync(warehouse, fleet, minutes=5)
+    host = _host(warehouse)
+    assert host["codex_copy_state"] == "unverified" and _uncopied(warehouse) == {"one": "unverified"}
+
+
+@pytest.mark.parametrize(("request_row", "expected"), [
+    (None, 0),
+    # Another session's own call says nothing about this one.
+    ({"client_session": "other", "output_tokens": 5}, 0),
+    ({"generation_kind": "checkpoint", "output_tokens": 5}, 0),
+    ({}, 0),
+    # An answer the gateway could not name may be this session's.
+    ({"output_tokens": 5}, 1),
+])
+def test_a_container_session_that_made_nothing_is_not_expected(warehouse, fleet, request_row, expected):  # noqa: F811
+    fleet.add("workflow_runs", id=ALPHA, finished_at=NOW)
+    session = _container_session(fleet, asked=False)
+    if request_row is not None:
+        fleet.add("gateway_requests", **session, **request_row)
+    _sync(warehouse, fleet)
+    host = _host(warehouse)
+    assert len(host["uncopied_sessions"]) == expected
+    assert (host["first_codex_at"] > EPOCH) == bool(expected)
+
+
+def test_a_session_copied_on_the_host_its_run_moved_to_is_not_lost(warehouse, fleet):  # noqa: F811
+    fleet.add("workflow_runs", id=ALPHA, finished_at=NOW)
+    session = _container_session(fleet)
+    fleet.add("run_agent_transcripts", **session, host="host-alpha", client_session="one", first_copied_at=NOW)
+    _sync(warehouse, fleet)
+    host = _host(warehouse)
+    assert _uncopied(warehouse) == {} and host["first_codex_at"] == EPOCH
+
+
+BOX = "example-box-20260102-0a1b2c"
+
+
+@pytest.fixture()
+def judged_fleet(warehouse):  # noqa: F811
+    """A fleet whose sync is judged by the detector view, under the account the reports use."""
+    _provision_everything(warehouse)
+    fleet = Upstream(warehouse._database_url)
+    fleet.add_bot(ALPHA, "alpha")
+    fleet.add_bot(BETA, "beta")
+    _seed_fleet(fleet)
+    runner = IntelligenceSyncRunner(warehouse=warehouse, client=fleet, account="a@x.test")
+
+    def read(minutes: int, *, fails: bool = False) -> None:
+        fleet.broken = "hosts" if fails else ""
+        assert bool(runner._sync_hosts(START + timedelta(minutes=minutes), 1000 + minutes)) == fails
+
+    fleet.read = read
+    try:
+        yield fleet
+    finally:
+        fleet.close()
+
+
+START = NOW + timedelta(hours=1)
+
+
+def _codex(warehouse, host: str = "host-beta") -> dict | None:  # noqa: F811
+    return _health(warehouse).get(("codex", f"a@x.test/{host}"))
+
+
+def _held(warehouse, host: str = "host-beta") -> dict[str, str]:  # noqa: F811
+    row = warehouse.load_intelligence_hosts("a@x.test")[host]
+    return {session["session_id"]: session["state"] for session in row["uncopied_sessions"]}
+
+
+def _healthy_history(warehouse, fleet, host: str) -> None:  # noqa: F811
+    """An earlier container session that was copied, and a last report that landed."""
+    fleet.add("workflow_runs", id=BETA, finished_at=NOW)
+    good = _container_session(fleet, "good", run=BETA)
+    fleet.add("run_agent_transcripts", **good, host=host, client_session="good", first_copied_at=NOW)
+    _landed(warehouse, "codex", "good", NOW, device=host)
+
+
+@pytest.mark.parametrize("gone", ["removed", "wiped"])
+@pytest.mark.parametrize("bad", ["none", "seen before the finish", "never seen", "open"])
+def test_a_host_that_is_gone_is_still_judged_on_its_container_sessions(warehouse, judged_fleet, gone, bad):  # noqa: F811
+    fleet, host = judged_fleet, "host-beta" if gone == "removed" else BOX
+    for table in ("hosts", "host_status"):
+        fleet.run(f"UPDATE {table} SET name = %s WHERE name = 'host-beta'", (host,))
+    _healthy_history(warehouse, fleet, host)
+    fleet.run("UPDATE hosts SET last_seen = %s", (START,))
+
+    def lose() -> None:
+        fleet.add("workflow_runs", id=ALPHA, finished_at=None if bad == "open" else START)
+        _container_session(fleet, "bad")
+
+    if bad in ("seen before the finish", "open"):
+        lose()
+    fleet.run("UPDATE run_agent_sessions SET host = %s", (host,))
+    fleet.read(5)
+    if bad == "never seen":
+        lose()
+        fleet.run("UPDATE run_agent_sessions SET host = %s", (host,))
+    left = START + timedelta(minutes=8)
+    for table in ("hosts", "host_status"):
+        fleet.run(f"DELETE FROM {table} WHERE name = %s", (host,))
+    if gone == "removed":
+        fleet.add("audit_log", action="host.remove", object_type="host", object_id=host, result="done", created_at=left)
+    else:
+        _box(warehouse, host, **_wiped(left))
+    _observe(warehouse, "codex", f"a@x.test/{host}", newest_at=NOW, newest_id="good", observed_at=left)
+    fleet.read(10)
+    if bad == "none":
+        for minutes in (10, 60):
+            fleet.read(minutes)
+            assert _codex(warehouse, host)["status"] == "ended"
+        return
+    assert _held(warehouse, host) == {"bad": "waiting"}
+    row = _codex(warehouse, host)
+    assert row["status"] == "unknown" and "when the host went" in row["status_reason"]
+    assert row["uncopied_since"] == NOW
+    fleet.run("UPDATE workflow_runs SET finished_at = %s WHERE id = %s", (START, ALPHA))
+    fleet.read(20, fails=True)
+    for minutes in (25, 60):
+        fleet.read(minutes)
+        assert _held(warehouse, host) == {"bad": "lost"}
+        row = _codex(warehouse, host)
+        assert row["status"] == "unknown" and "finished without" in row["status_reason"]
+        assert row["uncopied_since"] == START
+    # A copy clears it, though the host is gone.
+    fleet.add("run_agent_transcripts", provider="codex", run_id=ALPHA, host="host-alpha", client_session="bad",
+              first_copied_at=START)
+    fleet.read(65)
+    row = _codex(warehouse, host)
+    assert _held(warehouse, host) == {} and (row["status"], row["uncopied_since"]) == ("ended", None)
+
+
+@pytest.mark.parametrize("reports", [False, True])
+@pytest.mark.parametrize("first_seen", ["waiting", "lost"])
+def test_a_session_copied_where_its_run_moved_leaves_nothing_on_the_first_host(
+    warehouse, judged_fleet, first_seen, reports  # noqa: F811
+):
+    fleet = judged_fleet
+    fleet.add("workflow_runs", id=ALPHA, finished_at=NOW if first_seen == "lost" else None)
+    session = _container_session(fleet)
+    if reports:
+        now = warehouse._query("SELECT now()")[0][0]
+        _observe(warehouse, "codex", "a@x.test/host-beta", newest_at=None, observed_at=now)
+    fleet.read(0)
+    assert _held(warehouse) == {"one": first_seen}
+    fleet.read(5, fails=True)
+    assert _held(warehouse) == {"one": first_seen}
+    fleet.add("run_agent_transcripts", **session, host="host-alpha", client_session="one", first_copied_at=START)
+    fleet.run("UPDATE workflow_runs SET finished_at = %s", (START,))
+    for minutes in (10, 60):
+        fleet.read(minutes)
+        host = warehouse.load_intelligence_hosts("a@x.test")["host-beta"]
+        assert (host["codex_copy_state"], host["uncopied_sessions"], host["first_codex_at"]) == ("", [], EPOCH)
+        row = _codex(warehouse)
+        assert row["status"] == "ok" if reports else row is None
+        # The file is on the new host, which has to report it.
+        assert _codex(warehouse, "host-alpha")["status"] == "unknown"
+    # The same host's next session is expected as if it were the first.
+    fleet.add("workflow_runs", id=BETA)
+    _container_session(fleet, "two", run=BETA)
+    fleet.read(65)
+    assert warehouse.load_intelligence_hosts("a@x.test")["host-beta"]["codex_copy_state"] == "pending"
+
+
+@pytest.mark.parametrize("earlier_copy", [False, True])
+def test_a_pruned_open_run_stays_unverified_while_another_session_moves(warehouse, judged_fleet, earlier_copy):  # noqa: F811
+    fleet = judged_fleet
+    if earlier_copy:
+        fleet.add("transcripts", host="host-beta", agent_id="local")
+        fleet.add("transcript_entries", host="host-beta", agent_id="local", kind="tool_call", provider="codex", at=NOW)
+    for run, name in ((ALPHA, "moves"), (BETA, "pruned")):
+        fleet.add("workflow_runs", id=run)
+        _container_session(fleet, name, run=run)
+    now = warehouse._query("SELECT now()")[0][0]
+    _observe(warehouse, "codex", "a@x.test/host-beta", newest_at=None, observed_at=now)
+    fleet.read(0)
+    fleet.add("run_agent_transcripts", run_id=ALPHA, provider="codex", host="host-alpha", client_session="moves",
+              first_copied_at=START)
+    for table, column in (("run_agent_sessions", "run_id"), ("workflow_runs", "id")):
+        fleet.run(f"DELETE FROM {table} WHERE {column} = %s", (BETA,))
+    for minutes in (5, 60):
+        fleet.read(minutes)
+        assert _held(warehouse) == {"pruned": "unverified"}
+        row = _codex(warehouse)
+        assert row["status"] == "unknown" and "cannot be verified" in row["status_reason"]
+        assert row["uncopied_since"] == NOW
+
+
+def test_a_loss_survives_a_host_that_goes_and_comes_back(warehouse, judged_fleet):  # noqa: F811
+    fleet = judged_fleet
+    fleet.add("workflow_runs", id=ALPHA, finished_at=START)
+    session = _container_session(fleet)
+    fleet.read(5)
+    fleet.run("DELETE FROM hosts WHERE name = 'host-beta'")
+    # Gone with no removal record yet; the record is read late.
+    fleet.read(20)
+    host = warehouse.load_intelligence_hosts("a@x.test")["host-beta"]
+    assert _held(warehouse) == {"one": "lost"}
+    assert (host["lifecycle"], host["ingested_at"]) == ("ready", START + timedelta(minutes=5))
+    fleet.add("audit_log", action="host.remove", object_type="host", object_id="host-beta", result="done",
+              created_at=START + timedelta(minutes=6))
+    fleet.read(25)
+    assert warehouse.load_intelligence_hosts("a@x.test")["host-beta"]["lifecycle"] == "removed"
+    fleet.add("hosts", name="host-beta", last_seen=START, lifecycle="ready", intermittent=False)
+    fleet.read(30)
+    assert _held(warehouse) == {"one": "lost"} and _codex(warehouse)["status"] == "unknown"
+    # Its gateway record may be pruned: a session once seen to work is still judged.
+    fleet.run("DELETE FROM gateway_requests")
+    fleet.read(35)
+    assert _held(warehouse) == {"one": "lost"}
+    fleet.add("run_agent_transcripts", **session, host="host-beta", client_session="one", first_copied_at=START)
+    fleet.read(40)
+    host = warehouse.load_intelligence_hosts("a@x.test")["host-beta"]
+    assert _held(warehouse) == {} and host["codex_available_at"] == START and host["first_codex_at"] == NOW
+
+
+@pytest.mark.parametrize("second_seen", ["at once", "later"])
+def test_a_session_under_two_agents_keeps_its_first_start(warehouse, judged_fleet, second_seen):  # noqa: F811
+    fleet = judged_fleet
+    fleet.add("workflow_runs", id=ALPHA)
+    session = _container_session(fleet)
+    if second_seen == "later":
+        fleet.read(0)
+    fleet.add("run_agent_sessions", **session, host="host-beta", first_seen_at=NOW + timedelta(hours=5),
+              session_id="one", agent_id="agent-two")
+    fleet.read(5)
+    host = warehouse.load_intelligence_hosts("a@x.test")["host-beta"]
+    assert host["first_codex_at"] == NOW and host["codex_copy_state"] == "pending"
+
+
+def test_a_long_list_of_uncopied_sessions_is_asked_about_newest_first(
+    warehouse, judged_fleet, monkeypatch, caplog  # noqa: F811
+):
+    fleet = judged_fleet
+    monkeypatch.setattr(intelligence_sync, "MAX_UNCOPIED_ASKED", 1)
+    for run, name, started in ((ALPHA, "older", NOW), (BETA, "newer", NOW + timedelta(minutes=1))):
+        fleet.add("workflow_runs", id=run)
+        _container_session(fleet, name, run=run)
+        fleet.run("UPDATE run_agent_sessions SET first_seen_at = %s WHERE session_id = %s", (started, name))
+    fleet.read(0)
+    fleet.read(5)
+    # One with no copy is found whether PDW asks about it or not.
+    assert _held(warehouse) == {"newer": "waiting", "older": "waiting"}
+    assert "asks about 1 of 2 container sessions" in caplog.text
+    for run, name in ((ALPHA, "older"), (BETA, "newer")):
+        fleet.add("run_agent_transcripts", run_id=run, provider="codex", host="host-beta", client_session=name,
+                  first_copied_at=START)
+    # The copy of one not asked about is not seen yet, and that is never `ok`.
+    fleet.read(10)
+    assert _held(warehouse) == {"older": "unverified"} and _codex(warehouse)["status"] == "unknown"
+    fleet.read(15)
+    assert _held(warehouse) == {}
+
+
+def test_the_longest_host_list_query_fits_the_request_limit():
+    ids = [f"{number:036}" for number in range(intelligence_sync.MAX_UNCOPIED_ASKED)]
+    sql = intelligence_sync.hosts_sql(ids[:50], NOW, [(one, "antigravity", one) for one in ids])
+    assert len(json.dumps({"query": sql, "limit": 10_000})) < 60_000
+
+
+def test_no_host_rows_is_a_failed_read_though_sessions_name_their_hosts(warehouse, judged_fleet):  # noqa: F811
+    fleet = judged_fleet
+    fleet.add("workflow_runs", id=ALPHA)
+    _container_session(fleet)
+    fleet.read(0)
+    before = warehouse.load_intelligence_hosts("a@x.test")
+    fleet.run("DELETE FROM hosts")
+    runner = IntelligenceSyncRunner(warehouse=warehouse, client=fleet, account="a@x.test")
+    assert runner._sync_hosts(START + timedelta(hours=1), 9) == "host list was empty or truncated"
+    assert warehouse.load_intelligence_hosts("a@x.test") == before
+
+
+def test_a_known_hosts_transcripts_are_read_again_only_when_they_changed(warehouse, fleet):  # noqa: F811
+    def ran(host, agent, provider, synced):
+        fleet.add("transcripts", host=host, agent_id=agent, synced_at=synced)
+        fleet.add("transcript_entries", host=host, agent_id=agent, kind="tool_call", provider=provider, at=NOW)
+
+    long_ago = NOW - timedelta(days=9)
+    ran("host-alpha", "one", "claude", long_ago)
+    fleet.run("DELETE FROM hosts WHERE name = 'host-beta'")
+    _sync(warehouse, fleet)
+    # The last read was at NOW + 1 h, and a read goes back an hour more.
+    ran("host-alpha", "two", "codex", NOW - timedelta(minutes=1))
+    ran("host-alpha", "three", "antigravity", NOW + timedelta(minutes=1))
+    ran("host-beta", "four", "codex", long_ago)
+    fleet.add("hosts", name="host-beta", last_seen=NOW, lifecycle="ready", intermittent=False)
+    _sync(warehouse, fleet, minutes=5)
+    alpha = _host(warehouse, "host-alpha")
+    assert alpha["first_claude_at"] == alpha["first_antigravity_at"] == NOW
+    assert alpha["first_codex_at"] == EPOCH
+    # A host PDW does not know yet is read whole.
+    assert _host(warehouse)["first_codex_at"] == NOW
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_failed_host_read_is_tried_once_more_and_says_why(warehouse, fleet, failures, caplog):  # noqa: F811
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    reads = []
+
+    class Flaky:
+        def query(self, sql, *, limit=1000):
+            if "FROM hosts h" in sql:
+                reads.append(sql)
+                if len(reads) <= failures:
+                    raise IntelligenceError(f"HTTP 400: statement timeout near {secret}")
+            return fleet.query(sql, limit=limit)
+
+    with caplog.at_level("WARNING"):
+        _sync(warehouse, Flaky())
+    assert len(reads) == 2
+    assert bool(_state(warehouse)["hosts_error"]) == (failures == 2)
+    logged = [r.getMessage() for r in caplog.records if "Intelligence hosts" in r.getMessage()]
+    assert len(logged) == failures
+    assert all("statement timeout" in line and secret not in line for line in logged)
 
 
 def test_a_reconnect_only_renews_unspent_laptop_grace(warehouse, fleet):  # noqa: F811

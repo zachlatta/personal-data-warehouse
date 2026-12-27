@@ -4045,6 +4045,9 @@ INTELLIGENCE_HOST_COLUMNS = (
     "first_claude_at", "claude_available_at", "claude_grace_at", "claude_copy_state",
     "first_codex_at", "codex_available_at", "codex_grace_at", "codex_copy_state",
     "first_antigravity_at", "antigravity_available_at", "antigravity_grace_at", "antigravity_copy_state",
+    # Container sessions with no copy: {provider, run_id, session_id, started_at, finished_at, state},
+    # where state is waiting, lost or unverified.
+    "uncopied_sessions",
     "ingested_at", "sync_version",
 )
 
