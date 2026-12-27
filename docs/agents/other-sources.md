@@ -236,6 +236,12 @@ names the file it came from, recorded as `thumbnail_source_sha256` when the thum
 For older thumbnails the view uses the only distinct still file, or `''` if ambiguous.
 Lookalike files can share a photo and `best_file_sha256` can change after rendering.
 
+A reading crosses between a thumbnail and an original only when every photo with that thumbnail
+has that one known original, because different files can render to the same bytes. Only a reading
+paid for on that form crosses, never a copy (`is_reused = 1`): its row does not say where it came
+from. Otherwise the file is read. Identical bytes always share one reading, so a photo whose
+thumbnail matches another photo's shows the text already stored for that thumbnail.
+
 Before paying, `FileAttachmentEnrichmentRunner` claims the original's checksum (the thumbnail's
 if unknown) under `original_file_reading` in `ops.ai_processing_claims`. It checks for a stored
 reading, then for a valid answer another task logged before a crash. The runner marks copies

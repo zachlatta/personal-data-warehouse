@@ -1443,14 +1443,17 @@ def c32_enrichment() -> Verdict:
               HAVING max(started_at) > now() - interval '7 days') x
         GROUP BY task_type ORDER BY task_type""")
     # A photo run's subject is a thumbnail and an attachment run's is the
-    # original, so grouping by subject cannot see one file bought by both.
+    # original, so grouping by subject cannot see one file bought by both. A
+    # thumbnail whose photos do not all have one known original is not shared,
+    # so it is not judged here either.
     originals = pdw_sql("originals paid for by two tasks", """
         SELECT count(*) AS contents, count(*) FILTER (WHERE tasks > 1) AS twice
         FROM (SELECT count(DISTINCT r.task_type) AS tasks
               FROM ops.ai_processing_agent_runs r
               LEFT JOIN (SELECT content_sha256, min(original_content_sha256) AS original
-                         FROM marts_photos.canonical_renditions
-                         WHERE original_content_sha256 <> '' GROUP BY content_sha256) p
+                         FROM marts_photos.canonical_renditions GROUP BY content_sha256
+                         HAVING min(original_content_sha256) = max(original_content_sha256)
+                            AND min(original_content_sha256) <> '') p
                 ON r.task_type = 'photo_enrichment' AND p.content_sha256 = r.subject_id
               WHERE r.status = 'completed'
                 AND r.task_type IN ('photo_enrichment', 'gmail_attachment_enrichment', 'whatsapp_media_enrichment',

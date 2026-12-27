@@ -224,12 +224,12 @@ def test_c32_names_what_it_did_not_judge(paid_once) -> None:
     assert "fixed rules" in verdict.evidence
 
 
-def _photo(wh, *stills: str, source: str = "") -> None:
-    _insert(wh, "photo_assets", photo_id="ph1", kind="image", thumbnail_content_sha256="b" * 64,
+def _photo(wh, *stills: str, source: str = "", photo_id: str = "ph1") -> None:
+    _insert(wh, "photo_assets", photo_id=photo_id, kind="image", thumbnail_content_sha256="b" * 64,
             thumbnail_source_sha256=source)
     for still in stills:
         _insert(wh, "photo_asset_files", source="example", account="a@example.com", source_native_id=still,
-                role="original", content_sha256=still, photo_id="ph1")
+                role="original", content_sha256=still, photo_id=photo_id)
 
 
 def test_c32_finds_an_original_two_tasks_paid_for(paid_once) -> None:
@@ -242,6 +242,14 @@ def test_c32_finds_an_original_two_tasks_paid_for(paid_once) -> None:
     verdict = contract_audit.c32_enrichment()
     assert verdict.status == contract_audit.RED, verdict.evidence
     assert "paid for twice: {'originals read by two tasks': 1}" in verdict.evidence
+
+
+def test_c32_does_not_blame_a_thumbnail_two_originals_share(paid_once) -> None:
+    # Neither may take the other's reading, so reading both forms is right.
+    _photo(paid_once, "d" * 64, source="d" * 64)
+    _photo(paid_once, "e" * 64, source="e" * 64, photo_id="ph2")
+    _agent_run(paid_once, "run-same", "gmail_attachment_enrichment", "d" * 64, "1 day")
+    assert contract_audit.c32_enrichment().status == contract_audit.NOT_GRADED
 
 
 @pytest.mark.parametrize(("again", "named"), [

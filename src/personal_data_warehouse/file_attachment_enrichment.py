@@ -856,7 +856,10 @@ class FileAttachmentEnrichmentRunner:
         # A forced pass skips cross-task reuse but still checks its own claim.
         if not self._force_prompt_version:
             content_sha256 = str(candidate.get("content_sha256", ""))
-            forms = sorted({content_sha256, original, *self._photo_forms(original)})
+            photo_forms = self._photo_forms(original)
+            # A thumbnail that is not provably this original's alone stands only for its own bytes.
+            linked = content_sha256 == original or content_sha256 in photo_forms
+            forms = sorted({content_sha256, original, *photo_forms}) if linked else [content_sha256]
             reading = self._finished_reading(content_sha256=content_sha256, forms=forms)
             if reading is not None:
                 if (reading["content_sha256"], reading["ai_provider"]) == (content_sha256, self.enrichment_provider):
@@ -874,20 +877,34 @@ class FileAttachmentEnrichmentRunner:
         return self._sync_candidate_with_claim(candidate)
 
     def _photo_forms(self, original: str) -> list[str]:
-        """Thumbnails rendered from exactly this file, which are what the photo task reads."""
+        """Thumbnails rendered from this file and no other, which are what the photo task reads.
+
+        Different files can render to the same bytes, and a reading of those
+        bytes does not say which file it was about. So every photo with the
+        thumbnail must be known to come from this one.
+        """
         rows = self._warehouse._query_dicts(
             """
             SELECT r.content_sha256
             FROM @photo_canonical_renditions r
-            WHERE r.photo_id IN (SELECT f.photo_id FROM @photo_files f WHERE f.content_sha256 = %s)
-              AND r.original_content_sha256 = %s
+            WHERE r.content_sha256 IN (
+                SELECT mine.content_sha256
+                FROM @photo_canonical_renditions mine
+                WHERE mine.photo_id IN (SELECT f.photo_id FROM @photo_files f WHERE f.content_sha256 = %s)
+            )
+            GROUP BY r.content_sha256
+            HAVING bool_and(r.original_content_sha256 = %s)
             """,
             (original, original),
         )
         return [str(row["content_sha256"]) for row in rows]
 
     def _finished_reading(self, *, content_sha256: str, forms: list[str]) -> dict[str, Any] | None:
-        """The best stored agent reading of any form, this candidate's own first."""
+        """The best stored agent reading of any form, this candidate's own first.
+
+        Another form's reading counts only if it was paid for there. A copy
+        came from yet another form, and its row does not say which.
+        """
         rows = self._warehouse._query_dicts(
             f"""
             SELECT content_sha256, ai_provider, text, text_extraction_status, ai_processed_at
@@ -896,6 +913,7 @@ class FileAttachmentEnrichmentRunner:
               AND starts_with(ai_provider, 'agent_')
               AND ai_prompt_version <> ''
               AND text_extraction_status = ANY(%s)
+              AND (content_sha256 = %s OR is_reused = 0)
             ORDER BY (content_sha256 = %s AND ai_provider = %s) DESC,
                      (content_sha256 = %s) DESC,
                      (text_extraction_status = %s) DESC,
@@ -905,6 +923,7 @@ class FileAttachmentEnrichmentRunner:
             (
                 forms,
                 list(COMPLETED_STATUSES),
+                content_sha256,
                 content_sha256,
                 self.enrichment_provider,
                 content_sha256,

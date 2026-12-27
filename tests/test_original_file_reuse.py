@@ -353,6 +353,95 @@ def test_an_old_photo_with_two_stills_shares_with_neither(world) -> None:
     assert len(world.paid) == 3
 
 
+def _twins() -> tuple[bytes, bytes]:
+    """Two different files that render to the same thumbnail."""
+    first = _png(7)
+    with Image.open(BytesIO(first)) as image:
+        image.putpixel((0, 0), (1, 0, 0))
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+    second = buffer.getvalue()
+    assert first != second and normalized_model_image(first) == normalized_model_image(second)
+    return first, second
+
+
+@pytest.mark.parametrize("before", ["attachment", "photo"])
+def test_a_thumbnails_reading_does_not_reach_an_original_that_joined_it_later(world, before) -> None:
+    first, second = _twins()
+    thumb = world.add_photo("ph1", first)
+    one = world.add_gmail(first, name="1.png")
+    order = [GMAIL_SOURCE, PHOTOS_SOURCE] if before == "attachment" else [PHOTOS_SOURCE, GMAIL_SOURCE]
+    for source in order:
+        world.sync(source)
+    assert len(world.paid) == 1
+    assert world.add_photo("ph2", second) == thumb
+    two = world.add_gmail(second, name="2.png")
+    world.visible_text = "Only in the second."
+
+    world.sync(GMAIL_SOURCE)
+
+    assert world.paid == [order[0].task_type, GMAIL_SOURCE.task_type]
+    assert world.reading(two)["is_reused"] == 0
+    assert "Only in the second." not in world.reading(one)["text"]
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["other-original", "unknown-original"])
+def test_a_shared_thumbnail_takes_no_attachments_reading(world, recorded) -> None:
+    first, second = _twins()
+    thumb = world.add_photo("ph1", first)
+    if recorded:
+        world.add_photo("ph2", second)
+    else:
+        world.add_photo("ph2", second, _png(8), recorded=False)
+    world.add_gmail(first, name="1.png")
+    world.add_gmail(second, name="2.png")
+
+    world.sync(GMAIL_SOURCE)
+    world.sync(PHOTOS_SOURCE)
+
+    assert world.paid == [GMAIL_SOURCE.task_type] * 2 + [PHOTOS_SOURCE.task_type]
+    assert world.reading(thumb)["is_reused"] == 0
+
+
+@pytest.mark.parametrize("died", [PHOTOS_SOURCE, GMAIL_SOURCE], ids=["photo-died", "attachment-died"])
+def test_a_dead_workers_answer_does_not_cross_a_shared_thumbnail(world, died) -> None:
+    first, second = _twins()
+    thumb = world.add_photo("ph1", first)
+    if died is GMAIL_SOURCE:
+        world.add_gmail(first)
+    world.sync_and_die(died, logged=True)
+    world.add_photo("ph2", second)
+
+    if died is PHOTOS_SOURCE:
+        two = world.add_gmail(second)
+        world.sync(GMAIL_SOURCE, at=LATER)
+        assert world.reading(two)["is_reused"] == 0
+    else:
+        world.sync(PHOTOS_SOURCE, at=LATER)
+        assert world.reading(thumb)["is_reused"] == 0
+    assert len(world.paid) == 2
+
+
+def test_a_copied_reading_is_not_copied_on_to_another_form(world) -> None:
+    # The first photo's thumbnail is itself saved as a file and photographed again.
+    original = Image.effect_noise((1400, 1400), 80)
+    buffer = BytesIO()
+    original.save(buffer, format="PNG")
+    thumbnail = normalized_model_image(buffer.getvalue())
+    thumb = world.add_photo("ph1", buffer.getvalue())
+    world.add_gmail(buffer.getvalue())
+    world.sync(GMAIL_SOURCE)
+    world.sync(PHOTOS_SOURCE)
+    assert world.reading(thumb)["is_reused"] == 1
+
+    again = world.add_photo("ph2", thumbnail)
+    assert again != thumb
+    world.sync(PHOTOS_SOURCE)
+
+    assert world.reading(again)["is_reused"] == 0
+    assert world.paid == [GMAIL_SOURCE.task_type, PHOTOS_SOURCE.task_type]
+
+
 def test_a_reading_copied_to_a_photo_is_redacted(world) -> None:
     original = _png(7)
     thumb = world.add_photo("ph1", original)
