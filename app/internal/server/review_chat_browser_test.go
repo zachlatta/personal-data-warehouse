@@ -741,6 +741,46 @@ func TestTheInlineReviewPageMayBeFramed(t *testing.T) {
 	}
 }
 
+func TestChatReviewHeightInABrowser(t *testing.T) {
+	k := formKind{name: "sample", provider: "google_calendar", operation: mutations.CalendarCreateEventOperation,
+		payload: map[string]any{"event": map[string]any{"summary": "Example"}},
+		preview: map[string]any{"event": map[string]any{"summary": "Example"}}}
+	c := openChat(t, k.request("yes"), k.request("no"))
+	c.page.Resize(800, 1200)
+	c.firstOnly.Store(true) // Inspect the decision before the next poll can remove the frame.
+	measure := func(step string) float64 {
+		t.Helper()
+		c.page.Eval("new Promise(resolve => setTimeout(resolve, 200))")
+		got := c.page.FrameValue(step, `document.getElementById("box") && [innerHeight, Math.ceil(document.getElementById("box").getBoundingClientRect().height)]`).([]any)
+		resizes := c.page.FrameValue("resize count", "document.getElementById('inline-frame') && [self.resizes]").([]any)[0]
+		if got[0] != got[1] || resizes.(float64) > 12 {
+			t.Errorf("%s: frame %v, content %v, resize messages %v", step, got[0], got[1], resizes)
+		}
+		return got[0].(float64)
+	}
+	for _, id := range []string{"yes", "no"} {
+		c.show(id)
+		c.inView("resize counter", "(self.resizes=0, addEventListener('message', e=>{if(e.data?.state==='resized') self.resizes++}), true)")
+		initial := measure("initial")
+		c.press("Edit this change")
+		if measure("editing") <= initial {
+			t.Error("editor did not grow")
+		}
+		c.press("Close")
+		measure("closed")
+		c.press("Edit this change")
+		if id == "yes" {
+			c.press("Approve")
+			c.press("Confirm approve: it runs")
+		} else {
+			c.press("Reject")
+			c.press("Confirm reject")
+		}
+		c.inFrame("decision", "!!document.querySelector('.ok-msg')")
+		measure(id)
+	}
+}
+
 func TestCalendarReviewBoundaryZonesInABrowser(t *testing.T) {
 	for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {
 		t.Run(zone, func(t *testing.T) {

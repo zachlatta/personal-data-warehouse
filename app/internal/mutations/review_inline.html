@@ -86,11 +86,9 @@
   });
 
   function measureHeight() {
-    var boxH = box && typeof box.scrollHeight === "number" ? box.scrollHeight : 0;
-    var docH = document.documentElement && typeof document.documentElement.scrollHeight === "number"
-      ? document.documentElement.scrollHeight
-      : 0;
-    return Math.ceil(Math.max(boxH, docH, 40));
+    // The document is at least as tall as the frame, even after the form closes.
+    var height = box.getBoundingClientRect ? box.getBoundingClientRect().height : 0;
+    return Math.ceil(Math.max(height, box.scrollHeight || 0, 40));
   }
 
   function tell(state, extra) {
