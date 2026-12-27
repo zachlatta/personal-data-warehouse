@@ -204,7 +204,11 @@ class FakeWarehouse:
         )
 
     def existing_attachment_keys(self, *, account, message_ids):
-        return {(mid, "1", "report.pdf") for mid in message_ids if mid == "with-file"}
+        parts = {"with-file": "1", "two-files": "12"}
+        marked = {(row["message_id"], row["part_id"]) for row in self.attachments if row["is_deleted"]}
+        return {
+            (mid, part, "report.pdf") for mid in message_ids for part in parts.get(mid, "") if (mid, part) not in marked
+        }
 
     def _query(self, sql, params):
         """The one query the full load makes itself: a page of an account's live ids."""
@@ -577,6 +581,51 @@ def test_mail_deleted_while_the_cursor_expired_is_marked_like_any_deletion(setti
     assert (file["message_id"], file["part_id"]) == ("with-file", "1")
     # What the listing lacked, then the reconcile pass's look at the newest message.
     assert mailbox.gets == ["skipped", "with-file", "kept"]
+
+
+@pytest.mark.parametrize("table", ["insert_attachments", "insert_messages"])
+def test_marks_that_were_cut_short_are_finished_by_the_next_pass(settings, table) -> None:
+    mailbox, warehouse, _logger, tick = _full_load(settings, "kept", "two-files")
+    mailbox.purge("two-files")
+    store = getattr(warehouse, table)
+
+    def cut_short(rows):
+        if any(row["is_deleted"] for row in rows):
+            store(rows[:1] if len(rows) > 1 else [])
+            raise OSError("connection lost")
+        store(rows)
+
+    setattr(warehouse, table, cut_short)
+    with pytest.raises(RuntimeError):
+        tick()
+    setattr(warehouse, table, store)
+    tick()
+
+    assert _deleted(warehouse) == {(ACCOUNT, "two-files")}
+    # Each file once: the second pass marks what the first left, not what it did.
+    assert sorted(row["part_id"] for row in warehouse.attachments if row["is_deleted"]) == ["1", "2"]
+
+
+def test_a_mark_carries_the_time_it_was_made_and_not_the_time_the_pass_began(settings, monkeypatch) -> None:
+    """The timeline reads forward by ``synced_at``, and a pass can take longer than it looks back."""
+    mailbox, warehouse, _logger, tick = _full_load(settings, "kept", "two-files", "with-file")
+    mailbox.purge("two-files", "with-file")
+    answered: dict[str, datetime] = {}
+    fetch = gmail_sync.fetch_message_or_none
+
+    def timed(service, message_id, **kwargs):
+        message = fetch(service, message_id, **kwargs)
+        answered[message_id] = datetime.now(tz=UTC)
+        return message
+
+    monkeypatch.setattr(gmail_sync, "fetch_message_or_none", timed)
+    tick()
+
+    marks = [row for row in [*warehouse.messages.values(), *warehouse.attachments] if row["is_deleted"]]
+    assert len(marks) == 5
+    for mark in marks:
+        assert mark["synced_at"] >= max(answered["two-files"], answered["with-file"])
+        assert mark["sync_version"] == int(mark["synced_at"].timestamp() * 1000)
 
 
 @pytest.mark.parametrize(
