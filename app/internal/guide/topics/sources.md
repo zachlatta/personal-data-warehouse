@@ -74,6 +74,8 @@ and state the window and freshness.
   Folder rows include My Drive and configured shared-drive roots, refresh every sync,
   and have `exclude_reason='folder_metadata'` (background, no extracted text).
   Filter out `mime_type='application/vnd.google-apps.folder'` to count content files.
+  Files others shared with Zach, and files in shared drives, are not synced on purpose:
+  they are other people's.
 - `base_apple_notes.notes`, `.revisions`, `.attachments` (call recordings and voicemails are
   audio attachments and are transcribed through the voice pipeline).
 - `marts_photos.photos` — one row per deduplicated logical photo with its AI caption;
