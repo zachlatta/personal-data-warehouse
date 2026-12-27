@@ -267,6 +267,27 @@ func TestLoadFromEnvFallsBackToMCPSecretToken(t *testing.T) {
 	}
 }
 
+func TestBaseURLIsPDWAPIURLAndFallsBackToTheOlderName(t *testing.T) {
+	for name, tc := range map[string]struct{ current, older, want string }{
+		"both set":             {"https://pdw.example.com/", "https://mcp.example.com", "https://pdw.example.com"},
+		"only the current":     {" https://pdw.example.com ", "", "https://pdw.example.com"},
+		"only the older":       {"", "https://mcp.example.com/", "https://mcp.example.com"},
+		"the current is blank": {" \t", "https://mcp.example.com", "https://mcp.example.com"},
+		"neither":              {"", "", ""},
+	} {
+		env := map[string]string{
+			"POSTGRES_DATABASE_URL": "postgres://default:secret@example.com/default",
+			"PDW_SECRET_TOKEN":      "0123456789abcdef0123456789abcdef",
+			"PDW_API_URL":           tc.current,
+			"MCP_BASE_URL":          tc.older,
+		}
+		cfg, err := LoadFromEnv(func(key string) string { return env[key] })
+		if err != nil || cfg.BaseURL != tc.want {
+			t.Errorf("%s: BaseURL = %q (%v), want %q", name, cfg.BaseURL, err, tc.want)
+		}
+	}
+}
+
 func TestLoadFromEnvErrorMentionsPDWSecretToken(t *testing.T) {
 	_, err := LoadFromEnv(func(string) string { return "" })
 	if err == nil {

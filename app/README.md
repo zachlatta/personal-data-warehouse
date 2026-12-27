@@ -21,7 +21,7 @@ Required:
 POSTGRES_DATABASE_URL=...
 PDW_QUERY_POSTGRES_URL=postgresql://dedicated_query_login:...@host/database
 PDW_SECRET_TOKEN=...
-MCP_BASE_URL=https://your-public-coolify-domain
+PDW_API_URL=https://your-public-coolify-domain
 ```
 
 Optional:
@@ -119,7 +119,7 @@ Items and must not be used to replace an unsupported Item.
 cd app
 set -a; source ../.env; set +a
 export PDW_SECRET_TOKEN=choose-a-random-local-secret-at-least-32-chars
-export MCP_BASE_URL=http://localhost:8080
+export PDW_API_URL=http://localhost:8080
 go run ./cmd/pdw-mcp
 ```
 
@@ -159,8 +159,11 @@ Set:
 ```bash
 POSTGRES_DATABASE_URL=...
 PDW_SECRET_TOKEN=...
-MCP_BASE_URL=https://your-public-coolify-domain
+PDW_API_URL=https://your-public-coolify-domain
 ```
+
+`PDW_API_URL` is the app's own public address. The older name `MCP_BASE_URL` is read when
+`PDW_API_URL` is unset or blank.
 
 Do not reuse the root `Dockerfile`; that one runs Dagster.
 

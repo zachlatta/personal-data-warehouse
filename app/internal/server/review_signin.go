@@ -30,7 +30,7 @@ func enableReviewSignIn(cfg config.Config, authSvc *pdwauth.Service, grants *acc
 		logger.Error("review sign-in is off: PDW_REVIEW_PAGE_ORIGIN or PDW_REVIEW_PAGE_REDIRECT_URI is not usable", "error", err.Error())
 	case page == nil:
 	case mutationSvc == nil || cfg.BaseURL == "":
-		logger.Error("review sign-in is off: it needs mutation review and MCP_BASE_URL")
+		logger.Error("review sign-in is off: it needs mutation review and PDW_API_URL (or legacy MCP_BASE_URL)")
 	default:
 		authSvc.SetReviewSignIn(page, grants)
 		logger.Info("review sign-in enabled", "origin", page.Origin)
