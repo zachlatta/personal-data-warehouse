@@ -1826,3 +1826,19 @@ export function printDocumentPDFLink(mutation) {
   const doc = asMap(preview.print_document);
   return safeReviewMediaURL(doc.pdf_url);
 }
+
+export function screenPurgeDetails(payload, preview) {
+  const count = preview.screenshots?.length;
+  const copies = preview.same_content_frames;
+  return [
+    ["Permanently delete", count == null ? "Screenshot count unknown" : count + " screenshot" + plural(count)],
+    ["Device", payload.device], ["Captured", payload.captured_at],
+    ["Scope", payload.display_index ? "Display " + payload.display_index : "All displays"],
+    ["Reason", payload.reason],
+    ["Also delete", preview.accessibility_tree ? "Accessibility tree" : ""],
+    ["Descriptions", str(preview.descriptions)], ["Agent runs cleared", str(preview.agent_runs)],
+    ["Claims deleted", str(preview.agent_claims)],
+    ["Timeline event", preview.removes_timeline == null ? "" : preview.removes_timeline ? "Deleted" : "Recomputed"],
+    ["Kept", copies == null ? "" : copies + " other identical screenshot" + plural(copies)],
+  ];
+}

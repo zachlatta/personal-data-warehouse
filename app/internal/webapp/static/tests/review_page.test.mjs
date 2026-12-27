@@ -487,3 +487,31 @@ test("deciding updates grouped badges separately from a removed thread", async (
   await new Promise((resolve) => setTimeout(resolve));
   assert.deepEqual(box.all((n) => n.className.startsWith("mpill ")).map((n) => n.textContent), ["Approved", "Removed"]);
 });
+
+test("screen capture deletion spells out permanent scope and preserves the evidence as text", async () => {
+  const example = "<img src=x onerror=alert(1)>";
+  for (const count of [0, 1, 2]) {
+    const request = structuredClone(pendingEvent);
+    const m = request.mutations[0];
+    m.provider = "screen_timelapse";
+    m.operation = "screen_timelapse.purge_moment";
+    m.payload = { device: example, captured_at: "2032-02-09T08:43:16.432Z", reason: "Discard test material", ...(count === 1 ? { display_index: 3 } : {}) };
+    m.preview = { screen_timelapse_purge: {
+      screenshots: Array.from({ length: count }, () => ({ storage_file_id: "sample-file" })),
+      same_content_frames: 5, accessibility_tree: { storage_file_id: "sample-tree" },
+      descriptions: 3, agent_runs: 2, agent_claims: 1, removes_timeline: count === 2,
+      effect: "Stored files are deleted.", extra: "sample-future-field",
+    } };
+    const { container, view } = open({ ahead: Promise.resolve(request) });
+    await view.ready;
+    const info = container.all((n) => n.tagName === "DL").map((n) => n.textContent).join(" ");
+    for (const fact of [example, m.payload.captured_at, m.payload.reason, count === 1 ? "Display 3" : "All displays",
+      count + (count === 1 ? " screenshot" : " screenshots"), "5 other", "Permanently"]) assert.ok(info.includes(fact), fact + " missing in " + info);
+    assert.match(container.textContent, /Stored files are deleted/);
+    assert.equal(container.all((n) => n.tagName === "IMG" || n.innerHTML.includes(example)).length, 0);
+    const raw = container.all((n) => n.tagName === "DETAILS").map((n) => n.textContent).join(" ");
+    assert.match(raw, /sample-future-field/);
+    assert.match(raw, /sample-tree/);
+    if (count) assert.match(raw, /sample-file/);
+  }
+});

@@ -723,6 +723,10 @@ function renderMutationCard(request, mutation, actions) {
   if (V.isTextMessageMutation(mutation)) return renderTextMessage(request, mutation, actions);
   if (V.isSlackMarkReadMutation(mutation)) return renderSlackMarkRead(request, mutation);
   if (V.isSlackSendMessageMutation(mutation)) return renderSlackSendMessage(request, mutation, actions);
+  if (mutation.operation === "screen_timelapse.purge_moment") {
+    const preview = V.asMap(V.asMap(mutation.preview).screen_timelapse_purge);
+    return renderDevice(mutation, actions, "Screen capture", V.screenPurgeDetails(V.asMap(mutation.payload), preview), preview);
+  }
   if (mutation.operation === "printer.print_document") return renderPrintDocument(mutation, actions);
   if (mutation.operation === "resideo.set_thermostat") return renderThermostat(mutation, actions);
   if (mutation.provider === "google_drive") return renderDrive(mutation, actions);
