@@ -785,13 +785,16 @@ run and mailbox, owned calendar or Drive account, with counts and dates only.
   Google does not have the instance or cancelled it with its series, both sides say the series
   is cancelled and when, the instance ended before the window at that time, and it is an unedited
   copy from before then (its series' slot, length and content, and the `updated` of another such
-  instance). A series Google answers 404 for, an occurrence cancelled by itself, edited or
-  moved, one without such a twin and one with a missing date stay gaps. Drive: the sync's own
-  file query, so files the account owns, without folders or trash, dated by `createdTime`.
+  instance). An occurrence cancelled by itself, edited or moved, one without such a twin and one
+  with a missing date stay gaps. Drive: the sync's own file query, so files the account owns,
+  without folders or trash, dated by `createdTime`.
 - **Every gap says why, and only proof takes one out.** `gap_reasons` counts what Google
   answered for each item of `missing_at_google` and what could not be shown
   (`google_404:not_spam_or_trash`, `google_404:series_404`, `not_looked_up`). `explained` counts
-  the differences proven harmless: `cancelled_series_copies` (above) and `purged_spam_trash`,
+  the differences proven harmless: `cancelled_series_copies` (above); `forgotten_series_copies`,
+  the same when Google answers 404 or 410 for both series and instance, but the series event it
+  sent before (`raw_json`) says cancelled and when, which a row the sync marked itself does not
+  (a series restored and removed again looks the same if PDW missed both); and `purged_spam_trash`,
   mail Google answers 404 for that PDW last stored in spam or trash over 30 days ago. The 404 is
   the proof: Google may keep such mail longer. Those leave both totals and the status `ok`. No id
   and no allowed number is written down, and a lookup that fails leaves the listing incomplete.
