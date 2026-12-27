@@ -18,6 +18,7 @@ import psycopg2.errors
 import pytest
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.lock_waits import waits_for_a_lock
 from tests.warehouse_source import warehouse_method_source
 
 from personal_data_warehouse.postgres import ADVISORY_LOCK_FUNCTIONS, PostgresWarehouse
@@ -307,7 +308,8 @@ def test_bouncing_a_revoked_request_never_deadlocks_against_a_cancel(warehouse) 
             cursor.execute(f"SELECT id FROM {mutations} WHERE id = %s FOR UPDATE", (request_id + "_m0",))
             worker = threading.Thread(target=claim)
             worker.start()
-            worker.join(timeout=0.5)
+            # The claim ends by itself; one that waited for M0 would deadlock below.
+            waits_for_a_lock(worker)
             try:
                 cursor.execute(f"SELECT id FROM {mutations} WHERE id = %s FOR UPDATE", (request_id + "_m1",))
             except psycopg2.Error as exc:
