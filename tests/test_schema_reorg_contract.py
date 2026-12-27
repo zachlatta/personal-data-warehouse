@@ -333,8 +333,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         "timeline": 12,
         # +1 ops / +1 private: whoop_private's sync state and its rotating
         # browser-session credential. Search convergence adds one ops row;
-        # slack_sessions adds the captured Slack client session that lets the
-        # sync ask client.counts what changed instead of polling everything.
+        # slack_sessions adds the pasted Slack web session that reviewed Slack
+        # writes spend.
         # +1 ops: ops.uploader_heartbeats, the run verdict every remote-device
         # uploader posts, which is the first in-warehouse heartbeat those
         # pipelines have had.

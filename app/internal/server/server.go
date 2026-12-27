@@ -539,8 +539,8 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 			logger.Info("whoop private session publishing enabled", "endpoint", whoopsession.Endpoint)
 		}
 
-		// Slack polling and reviewed writes use a real client session, pasted by
-		// Zach. Same signed-publish shape.
+		// Reviewed Slack writes use a real client session, pasted by Zach. Same
+		// signed-publish shape.
 		slackStore, sderr := slacksession.NewPostgresStore(cfg.PostgresDatabaseURL, cfg.QueryTimeout)
 		if sderr != nil {
 			logger.Error("slack session store failed to initialize; session publishing disabled", "error", sderr.Error())

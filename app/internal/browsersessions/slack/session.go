@@ -1,11 +1,9 @@
 // Package slack publishes a Slack web session that Zach copies by hand from a
 // browser (`pdw slack publish-session`).
 //
-// The warehouse polls Slack with a signed-in session (Slack rate-limits it far
-// less than the workspace token) and reviewed writes spend it too. It is two
-// pieces that are useless apart: an `xoxc-` token kept in the web client's
-// localStorage and the HttpOnly `d` cookie. (`client.counts` refuses this
-// session with team_is_restricted since 2026-10-01; history reads do not.)
+// Reviewed Slack writes spend this signed-in session; the warehouse polls with
+// the workspace token. It is two pieces that are useless apart: an `xoxc-`
+// token kept in the web client's localStorage and the HttpOnly `d` cookie.
 //
 // Until 2026-09-29 this package read both out of the Slack DESKTOP app on
 // crobat every hour and called auth.test + client.counts with them to pick the
