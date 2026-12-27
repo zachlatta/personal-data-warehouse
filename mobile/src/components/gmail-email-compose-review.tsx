@@ -10,7 +10,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useReviewDraftState } from '@/hooks/use-review-draft-state';
-import { getEmailAttachment, type Mutation, type UpdateEmailMutationInput } from '@/lib/api';
+import { getEmailAttachment, type Mutation } from '@/lib/api';
 import { emailEditorResetKey, stripTrailingEmptyBlocksHtml } from '@/lib/email-editor';
 import { cleanSnippet, formatWhen } from '@/lib/format';
 import { useConfig } from '@/lib/session';
@@ -19,7 +19,8 @@ import {
   splitIncomingEmailText,
   gmailEmailEditsFor,
   gmailEmailReview,
-  gmailEmailUpdateInput,
+  gmailEmailEditFields,
+  type EmailEditFields,
   type GmailEmailEdits,
   type GmailEmailReplyThread,
   type GmailEmailVariant,
@@ -163,9 +164,9 @@ export function GmailEmailComposeCard({
   pending: boolean;
   busy: boolean;
   onRemove: () => void;
-  onPendingChange?: (input: UpdateEmailMutationInput | null) => void;
+  onPendingChange?: (fields: EmailEditFields | null) => void;
   onEditorToolbarChange?: (exec: ((command: string) => void) | null) => void;
-  onRegisterEmailFlush?: (flush: (() => Promise<UpdateEmailMutationInput | null>) | null) => void;
+  onRegisterEmailFlush?: (flush: (() => Promise<EmailEditFields | null>) | null) => void;
   requestReason?: string;
   alone?: boolean;
   locked?: boolean;
@@ -199,8 +200,8 @@ export function GmailEmailComposeCard({
   const showBcc = copiesOpen || Boolean(current.bcc.trim());
   const signatureSummary = emailSignatureSummary(variant.signatureText);
 
-  const pendingInput = useMemo(
-    () => (editable && dirty ? gmailEmailUpdateInput(variant, current, deliveryMode) : null),
+  const pendingFields = useMemo(
+    () => (editable && dirty ? gmailEmailEditFields(variant, current, deliveryMode) : null),
     [editable, dirty, variant, current, deliveryMode],
   );
   // The callback is held in a ref: the parent passes a fresh closure every
@@ -211,8 +212,8 @@ export function GmailEmailComposeCard({
     report.current = onPendingChange;
   }, [onPendingChange]);
   useEffect(() => {
-    report.current?.(pendingInput);
-  }, [pendingInput]);
+    report.current?.(pendingFields);
+  }, [pendingFields]);
   useEffect(() => {
     const reporter = report;
     return () => reporter.current?.(null);
@@ -228,7 +229,7 @@ export function GmailEmailComposeCard({
     registerFlushRef.current = onRegisterEmailFlush;
   }, [onRegisterEmailFlush]);
   useEffect(() => {
-    const flush = async (): Promise<UpdateEmailMutationInput | null> => {
+    const flush = async (): Promise<EmailEditFields | null> => {
       const s = latestFlushState.current;
       if (!s.editable) return null;
       let nextCurrent = s.current;
@@ -243,7 +244,7 @@ export function GmailEmailComposeCard({
         };
       }
       const isDirty = !sameEdits(nextCurrent, s.baselineEdit) || s.selectedId !== s.review.selectedVariantId || s.deliveryMode !== s.review.deliveryMode;
-      return isDirty ? gmailEmailUpdateInput(s.variant, nextCurrent, s.deliveryMode) : null;
+      return isDirty ? gmailEmailEditFields(s.variant, nextCurrent, s.deliveryMode) : null;
     };
     registerFlushRef.current?.(flush);
     const reg = registerFlushRef;

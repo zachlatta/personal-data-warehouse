@@ -14,7 +14,8 @@ import {
   formatGmailLabel,
   gmailBatchSummary,
   gmailEmailReview,
-  gmailEmailUpdateInput,
+  gmailEmailEditFields,
+  gmailEmailEditsFor,
   hasGmailThreadMutations,
   gmailSenderName,
   gmailThreadDayGroups,
@@ -39,7 +40,10 @@ import {
   requestDecision,
   gmailRequestSummary,
   mergeMutationPage,
+  shownRevision,
   withMutationStatus,
+  withOwnChange,
+  withSavedEdit,
   requestKindLabel,
   isTextMessageSendMutation,
   textMessageReview,
@@ -825,7 +829,7 @@ test('a send_email mutation becomes an editable composer: variants, the selected
   assert.equal(review.deliveryMode, 'send');
   assert.equal(review.variants[0].from, 'Ada Example <sender@example.test>');
   assert.deepEqual(
-    gmailEmailUpdateInput(review.variants[0], { to: '"Doe, Jane" <jane@example.test>, Ada Example <ada@example.test>', cc: '', bcc: '', subject: 'Re: quote', editorHTML: '<p>Hi</p>', bodyEdited: true }, 'send').message.to,
+    gmailEmailEditFields(review.variants[0], { to: '"Doe, Jane" <jane@example.test>, Ada Example <ada@example.test>', cc: '', bcc: '', subject: 'Re: quote', editorHTML: '<p>Hi</p>', bodyEdited: true }, 'send')['message.to'],
     ['"Doe, Jane" <jane@example.test>', 'Ada Example <ada@example.test>'],
   );
   assert.equal(review.hasVariants, true);
@@ -840,7 +844,6 @@ test('a send_email mutation becomes an editable composer: variants, the selected
   assert.equal(softer.quotedText, 'older');
   assert.deepEqual(softer.cc, ['boss@example.test']);
   assert.equal(softer.replyToThreadId, 't-9');
-  assert.deepEqual(softer.references, ['<m1@example.test>']);
   assert.equal(review.replyThreads.length, 1);
   assert.equal(review.replyThreads[0].subject, 'quote');
   assert.equal(review.replyThreads[0].messages[0].senderName, 'Vendor');
@@ -901,27 +904,59 @@ test('the edited rich HTML is assembled into the body the server splits again: e
   assert.equal(bare.body_text, 'Just this.\n');
 });
 
-test('the update input carries the recipients split, rich HTML body, and preserves untouched body on metadata edits', () => {
-  const review = gmailEmailReview(sendEmailMutation());
-  const input = gmailEmailUpdateInput(review.variants[1], { to: 'a@example.test, b@example.test\nc@example.test', cc: '', bcc: ' d@example.test ', subject: '  Re: quote  ', editorHTML: '<p>Maybe <strong>not</strong>.</p>', bodyEdited: true }, 'draft');
-  assert.equal(input.delivery_mode, 'draft');
-  assert.equal(input.selected_variant_id, 'variant-2');
-  assert.equal(input.editor_format, 'html');
-  assert.equal(input.body_edited, true);
-  assert.deepEqual(input.message.to, ['a@example.test', 'b@example.test', 'c@example.test']);
-  assert.deepEqual(input.message.cc, []);
-  assert.deepEqual(input.message.bcc, ['d@example.test']);
-  assert.equal(input.message.subject, 'Re: quote');
-  assert.equal(input.message.body_html, '<p>Maybe <strong>not</strong>.</p><div><br></div><div class="gmail_signature"><b>Zach</b></div><div><br></div><div class="gmail_quote">older</div>');
-  assert.equal(input.message.body_text, 'Maybe not.\n\nZach\n\nolder\n');
-  assert.equal(input.message.reply_to_thread_id, 't-9');
-  assert.equal(input.message.in_reply_to, '<m1@example.test>');
-  assert.deepEqual(input.message.references, ['<m1@example.test>']);
+test('an email edit names only what changed, by path, as the web composer does', () => {
+  const softer = gmailEmailReview(sendEmailMutation()).variants[1];
+  const shown = gmailEmailEditsFor(softer);
+  assert.deepEqual(
+    gmailEmailEditFields(softer, { to: 'a@example.test, b@example.test\nc@example.test', cc: '', bcc: ' d@example.test ', subject: '  Re: price  ', editorHTML: '<p>Maybe <strong>not</strong>.</p>', bodyEdited: true }, 'draft'),
+    {
+      delivery_mode: 'draft',
+      selected_variant_id: 'variant-2',
+      'message.to': ['a@example.test', 'b@example.test', 'c@example.test'],
+      'message.cc': [],
+      'message.bcc': ['d@example.test'],
+      'message.subject': 'Re: price',
+      'message.body_html': '<p>Maybe <strong>not</strong>.</p><div><br></div><div class="gmail_signature"><b>Zach</b></div><div><br></div><div class="gmail_quote">older</div>',
+      'message.body_text': 'Maybe not.\n\nZach\n\nolder\n',
+      editor_format: 'html',
+      body_edited: true,
+    },
+  );
+  // The body, the thread and the files stay the server's when only the subject changed.
+  assert.deepEqual(gmailEmailEditFields(softer, { ...shown, subject: 'New subject' }, 'send'),
+    { delivery_mode: 'send', selected_variant_id: 'variant-2', 'message.subject': 'New subject' });
+  // An email with one version has no version to name.
+  const only = sendEmailMutation();
+  only.email = { ...only.email, has_variants: false, variants: [] };
+  const variant = gmailEmailReview(only).variants[0];
+  assert.deepEqual(gmailEmailEditFields(variant, gmailEmailEditsFor(variant), 'draft'), { delivery_mode: 'draft' });
+});
 
-  // Metadata-only edit (bodyEdited: false) keeps original body untouched.
-  const metaOnly = gmailEmailUpdateInput(review.variants[1], { to: 'a@example.test', cc: '', bcc: '', subject: 'New subject', editorHTML: review.variants[1].editorHTML, bodyEdited: false }, 'send');
-  assert.equal(metaOnly.body_edited, false);
-  assert.equal(metaOnly.message.subject, 'New subject');
+test('a row kept under a newer header is still edited at the revision it was read at', () => {
+  const loaded = mergeMutationPage(pagedArchiveRequest(0, 50, 120, { revision: 3 }), pagedArchiveRequest(50, 50, 120, { revision: 3 }));
+  assert.equal(shownRevision(loaded, 'm0'), 3);
+  assert.equal(shownRevision(loaded, 'm60'), 3);
+  // Someone else changed the request, and only the first page was read again.
+  const fresh = mergeMutationPage(loaded, pagedArchiveRequest(0, 50, 120, { revision: 5 }));
+  assert.equal(shownRevision(fresh, 'm0'), 5);
+  assert.equal(shownRevision(fresh, 'm60'), 3);
+  // Or a later page was read after the change: what was on screen is the older one.
+  const later = mergeMutationPage(loaded, pagedArchiveRequest(100, 20, 120, { revision: 5 }));
+  assert.equal(shownRevision(later, 'm0'), 3);
+  assert.equal(shownRevision(later, 'm110'), 5);
+  // Reading a row again brings it up to date.
+  assert.equal(shownRevision(mergeMutationPage(fresh, pagedArchiveRequest(50, 50, 120, { revision: 5 })), 'm60'), 5);
+});
+
+test('the phone follows its own changes to a request, and never takes over another one', () => {
+  const request = pagedArchiveRequest(0, 3, 3, { revision: 4 });
+  assert.equal(shownRevision(withOwnChange(request), 'm0'), 5);
+  const saved = (revision) => withSavedEdit(request, { mutation: { ...request.mutations[1], title: 'Edited' }, revision });
+  assert.equal(saved(5).mutations[1].title, 'Edited');
+  assert.equal(saved(5).mutations[0], request.mutations[0]);
+  assert.equal(saved(5).revision, 5);
+  assert.equal(saved(4).revision, 4, 'an edit that changed nothing raises nothing');
+  assert.equal(saved(6).revision, 5, 'the other step is someone else\u2019s');
 });
 
 test('requestLifecycle reports an agent withdrawal with its reason and replacement', () => {
@@ -994,9 +1029,9 @@ test('email review exposes attachments without losing them on a body edit', () =
   const { data_base64: _, ...named } = attachment;
   const lean = gmailEmailReview({ provider: 'gmail', operation: 'gmail.send_email', email: { message: { attachments: [{ ...named, size_bytes: 5 }] } } });
   assert.deepEqual(lean.variants[0].attachments, [{ ...named, size_bytes: 5 }]);
-  const input = gmailEmailUpdateInput(review.variants[0], { to: 'a@example.test', cc: '', bcc: '', subject: 'Edited', editorHTML: '<p>Edited</p>', bodyEdited: true }, 'draft');
+  const fields = gmailEmailEditFields(review.variants[0], { to: 'a@example.test', cc: '', bcc: '', subject: 'Edited', editorHTML: '<p>Edited</p>', bodyEdited: true }, 'draft');
   // Omit attachment edits on mobile: the server preserves the selected variant's bytes.
-  assert.equal(Object.hasOwn(input.message, 'attachments'), false);
+  assert.equal(Object.hasOwn(fields, 'message.attachments'), false);
 });
 
 // --- the decision a request asks for -----------------------------------------

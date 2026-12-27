@@ -21,7 +21,7 @@ import { TextMessageCard } from '@/components/text-message-review';
 import { UndoBar, useDecidedRequestIds } from '@/components/undo-bar';
 import { StaleClaimBar } from '@/components/stale-claim-bar';
 import { StatusPill } from '@/components/status-pill';
-import { approveMutationRequest, cancelMutationRequest, closeUnknownMutationRequest, undoMutationRequest, getMutationRequest, listMutationRequests, rejectMutationRequest, removeMutation, restoreMutation, updateEmailMutation, updateSlackMessageMutation, updateTextMessageMutation, type Mutation, type MutationRequest, type UpdateEmailMutationInput, type UpdateSlackMessageMutationInput, type UpdateTextMessageMutationInput } from '@/lib/api';
+import { approveMutationRequest, cancelMutationRequest, closeUnknownMutationRequest, editMutation, undoMutationRequest, getMutationRequest, listMutationRequests, rejectMutationRequest, removeMutation, restoreMutation, type Mutation, type MutationRequest } from '@/lib/api';
 import { approvalTokenActorBadge } from '@/lib/approval-tokens';
 import { formatWhen, pretty } from '@/lib/format';
 import {
@@ -57,8 +57,14 @@ import {
   withMutationStatus,
   gmailThreadToggle,
   gmailVisibleThreads,
+  shownRevision,
+  withOwnChange,
+  withSavedEdit,
   REMOVED_DURING_REVIEW,
+  type EmailEditFields,
   type GmailThreadReview,
+  type MessageEditFields,
+  type MutationEditFields,
 } from '@/lib/mutation-review';
 import { peekMutationRequest, peekReviewQueue, rememberMutationRequest, rememberMutationRequests } from '@/lib/mutation-cache';
 import { nextPendingRequestId, pendingReviewCount } from '@/lib/review-queue';
@@ -98,7 +104,7 @@ const HEADLINE_KEYS = ['recipient', 'chat', 'text', 'service', 'to', 'cc', 'bcc'
 
 // An edit on screen that approval has to save first: approval runs the stored
 // version, never the screen's.
-type PendingEdit = { kind: 'email'; input: UpdateEmailMutationInput } | { kind: 'slack'; input: UpdateSlackMessageMutationInput } | { kind: 'text'; input: UpdateTextMessageMutationInput };
+type PendingEdit = { kind: 'email'; fields: EmailEditFields } | { kind: 'message'; fields: MessageEditFields };
 
 // A step's card with its own schedule above it (runs at, deadline,
 // precondition), when it has one.
@@ -118,12 +124,12 @@ function MutationCard(props: Parameters<typeof MutationCardBody>[0]) {
   );
 }
 
-function MutationCardBody({ mutation, pending, busy, onRemove, onSaveSlackMessage, onSaveTextMessage, onPendingChange, onEditorToolbarChange, onRegisterEmailFlush, requestReason, alone, locked }: { mutation: Mutation; pending: boolean; busy: boolean; onRemove: () => void; onSaveSlackMessage: (input: UpdateSlackMessageMutationInput) => Promise<void>; onSaveTextMessage?: (input: UpdateTextMessageMutationInput) => Promise<void>; onPendingChange?: (edit: PendingEdit | null) => void; onEditorToolbarChange?: (exec: ((command: string) => void) | null) => void; onRegisterEmailFlush?: (flush: (() => Promise<UpdateEmailMutationInput | null>) | null) => void; requestReason?: string; alone?: boolean; locked?: boolean }) {
+function MutationCardBody({ mutation, pending, busy, onRemove, onSaveMessage, onPendingChange, onEditorToolbarChange, onRegisterEmailFlush, requestReason, alone, locked }: { mutation: Mutation; pending: boolean; busy: boolean; onRemove: () => void; onSaveMessage: (fields: MessageEditFields) => Promise<void>; onPendingChange?: (edit: PendingEdit | null) => void; onEditorToolbarChange?: (exec: ((command: string) => void) | null) => void; onRegisterEmailFlush?: (flush: (() => Promise<EmailEditFields | null>) | null) => void; requestReason?: string; alone?: boolean; locked?: boolean }) {
   const theme = useTheme();
-  if (isGmailSendEmailMutation(mutation)) return <GmailEmailComposeCard mutation={mutation} pending={pending} busy={busy} onRemove={onRemove} onPendingChange={(input) => onPendingChange?.(input ? { kind: 'email', input } : null)} onEditorToolbarChange={onEditorToolbarChange} onRegisterEmailFlush={onRegisterEmailFlush} requestReason={requestReason} alone={alone} locked={locked} />;
+  if (isGmailSendEmailMutation(mutation)) return <GmailEmailComposeCard mutation={mutation} pending={pending} busy={busy} onRemove={onRemove} onPendingChange={(fields) => onPendingChange?.(fields ? { kind: 'email', fields } : null)} onEditorToolbarChange={onEditorToolbarChange} onRegisterEmailFlush={onRegisterEmailFlush} requestReason={requestReason} alone={alone} locked={locked} />;
   if (isSlackMarkReadMutation(mutation)) return <SlackMarkReadCard mutation={mutation} requestReason={requestReason} defaultExpanded={alone} />;
-  if (isSlackSendMessageMutation(mutation)) return <SlackSendMessageCard mutation={mutation} pending={pending} busy={busy} onSave={onSaveSlackMessage} onPendingChange={(input) => onPendingChange?.(input ? { kind: 'slack', input } : null)} requestReason={requestReason} locked={locked} alone={alone} />;
-  if (isTextMessageSendMutation(mutation)) return <TextMessageCard mutation={mutation} pending={pending} busy={busy} onSave={onSaveTextMessage} onPendingChange={(input) => onPendingChange?.(input ? { kind: 'text', input } : null)} requestReason={requestReason} locked={locked} alone={alone} />;
+  if (isSlackSendMessageMutation(mutation)) return <SlackSendMessageCard mutation={mutation} pending={pending} busy={busy} onSave={onSaveMessage} onPendingChange={(fields) => onPendingChange?.(fields ? { kind: 'message', fields } : null)} requestReason={requestReason} locked={locked} alone={alone} />;
+  if (isTextMessageSendMutation(mutation)) return <TextMessageCard mutation={mutation} pending={pending} busy={busy} onSave={onSaveMessage} onPendingChange={(fields) => onPendingChange?.(fields ? { kind: 'message', fields } : null)} requestReason={requestReason} locked={locked} alone={alone} />;
   if (isGmailSettingsMutation(mutation)) return <GmailSettingsCard mutation={mutation} requestReason={requestReason} />;
   if (isCalendarCreateMutation(mutation)) return <CalendarMutationCard mutation={mutation} requestReason={requestReason} />;
   if (isContactMutation(mutation)) return <ContactMutationCard mutation={mutation} pending={pending} onRemove={onRemove} requestReason={requestReason} />;
@@ -374,8 +380,8 @@ function MutationReview({ id }: { id: string | undefined }) {
   // a ref (they change on every keystroke); the summary the button reads is
   // state, and changes only when the count or the draft mode does.
   const pendingEdits = useRef<Record<string, PendingEdit>>({});
-  const emailFlushers = useRef<Record<string, () => Promise<UpdateEmailMutationInput | null>>>({});
-  const registerEmailFlush = useCallback((mutationId: string, flush: (() => Promise<UpdateEmailMutationInput | null>) | null) => {
+  const emailFlushers = useRef<Record<string, () => Promise<EmailEditFields | null>>>({});
+  const registerEmailFlush = useCallback((mutationId: string, flush: (() => Promise<EmailEditFields | null>) | null) => {
     if (flush) emailFlushers.current[mutationId] = flush;
     else delete emailFlushers.current[mutationId];
   }, []);
@@ -388,7 +394,7 @@ function MutationReview({ id }: { id: string | undefined }) {
     if (edit) pendingEdits.current[mutationId] = edit;
     else delete pendingEdits.current[mutationId];
     const edits = Object.values(pendingEdits.current);
-    const next = { count: edits.length, draft: edits.length > 0 && edits.every((item) => item.kind === 'email' && item.input.delivery_mode === 'draft') };
+    const next = { count: edits.length, draft: edits.length > 0 && edits.every((item) => item.kind === 'email' && item.fields.delivery_mode === 'draft') };
     setPendingSummary((prev) => (prev.count === next.count && prev.draft === next.draft ? prev : next));
   }, []);
   const scroll = useScrollLock();
@@ -514,6 +520,14 @@ function MutationReview({ id }: { id: string | undefined }) {
     else router.replace('/mutations');
   };
 
+  // Saves one edit over the version this screen showed. A refused save throws
+  // and leaves the screen, and what was typed on it, as it is.
+  const saveEdit = async (shown: MutationRequest, mutationId: string, fields: MutationEditFields) => {
+    const saved = await editMutation(config, shown.id, mutationId, fields, shownRevision(shown, mutationId));
+    setRequest((held) => (held ? rememberMutationRequest(withSavedEdit(held, saved)) : held));
+    return saved;
+  };
+
   // Edits on screen are saved first, because approval runs the stored
   // version, never the screen's; the note is built from the saved request so
   // it names the recipients that will actually receive it.
@@ -526,7 +540,7 @@ function MutationReview({ id }: { id: string | undefined }) {
     const flushed: Record<string, PendingEdit> = { ...pendingEdits.current };
     for (const [mutationId, flush] of Object.entries(emailFlushers.current)) {
       const latest = await flush();
-      if (latest) flushed[mutationId] = { kind: 'email', input: latest };
+      if (latest) flushed[mutationId] = { kind: 'email', fields: latest };
       else delete flushed[mutationId];
     }
     const edits = Object.entries(flushed);
@@ -534,9 +548,7 @@ function MutationReview({ id }: { id: string | undefined }) {
       setBusy(true);
       try {
         for (const [mutationId, edit] of edits) {
-          if (edit.kind === 'email') await updateEmailMutation(config, request.id, mutationId, edit.input);
-          else if (edit.kind === 'text') await updateTextMessageMutation(config, request.id, mutationId, edit.input);
-          else await updateSlackMessageMutation(config, request.id, mutationId, edit.input);
+          current = withSavedEdit(current, await saveEdit(current, mutationId, edit.fields));
         }
         current = rememberMutationRequest(await getMutationRequest(config, request.id));
         setRequest(current);
@@ -614,7 +626,7 @@ function MutationReview({ id }: { id: string | undefined }) {
         const changed = keep
           ? await removeMutation(config, requestId, review.mutationId)
           : await restoreMutation(config, requestId, review.mutationId);
-        setRequest((current) => (current ? withMutationStatus(current, changed) : current));
+        setRequest((current) => (current ? withOwnChange(withMutationStatus(current, changed)) : current));
         setError(null);
       } catch (e) {
         setRequest((current) => (current ? withMutationStatus(current, prior) : current));
@@ -631,21 +643,11 @@ function MutationReview({ id }: { id: string | undefined }) {
     }
     void run();
   };
-  const saveSlackMessage = async (mutation: Mutation, input: UpdateSlackMessageMutationInput) => {
+  const saveMessage = async (mutation: Mutation, fields: MessageEditFields) => {
     if (!request) return;
     setBusy(true);
     try {
-      await updateSlackMessageMutation(config, request.id, mutation.id, input);
-      await load();
-    } finally {
-      setBusy(false);
-    }
-  };
-  const saveTextMessage = async (mutation: Mutation, input: UpdateTextMessageMutationInput) => {
-    if (!request) return;
-    setBusy(true);
-    try {
-      await updateTextMessageMutation(config, request.id, mutation.id, input);
+      await saveEdit(request, mutation.id, fields);
       await load();
     } finally {
       setBusy(false);
@@ -663,7 +665,7 @@ function MutationReview({ id }: { id: string | undefined }) {
           setBusy(true);
           try {
             const removed = await removeMutation(config, request.id, mutation.id);
-            setRequest((current) => (current ? withMutationStatus(current, removed) : current));
+            setRequest((current) => (current ? withOwnChange(withMutationStatus(current, removed)) : current));
             await load();
           } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
@@ -787,8 +789,7 @@ function MutationReview({ id }: { id: string | undefined }) {
                   <ThemedText type="subtitle">Other actions · {otherMutations.length}</ThemedText>
                   <ThemedText type="small" themeColor="textSecondary">Approval includes these actions too.</ThemedText>
                   {otherMutations.map((mutation) => (
-                    <MutationCard key={mutation.id} mutation={mutation} pending={pending} busy={busy} onRemove={() => remove(mutation)} onSaveSlackMessage={(input) => saveSlackMessage(mutation, input)}
-                onSaveTextMessage={(input) => saveTextMessage(mutation, input)} onPendingChange={(edit) => markPending(mutation.id, edit)} onEditorToolbarChange={handleEditorToolbarChange} onRegisterEmailFlush={(flush) => registerEmailFlush(mutation.id, flush)} requestReason={request.reason} locked={scroll.locked} />
+                    <MutationCard key={mutation.id} mutation={mutation} pending={pending} busy={busy} onRemove={() => remove(mutation)} onSaveMessage={(fields) => saveMessage(mutation, fields)} onPendingChange={(edit) => markPending(mutation.id, edit)} onEditorToolbarChange={handleEditorToolbarChange} onRegisterEmailFlush={(flush) => registerEmailFlush(mutation.id, flush)} requestReason={request.reason} locked={scroll.locked} />
                   ))}
                 </View>
               ) : null}
@@ -852,8 +853,7 @@ function MutationReview({ id }: { id: string | undefined }) {
                 pending={pending}
                 busy={busy}
                 onRemove={() => remove(mutation)}
-                onSaveSlackMessage={(input) => saveSlackMessage(mutation, input)}
-                onSaveTextMessage={(input) => saveTextMessage(mutation, input)}
+                onSaveMessage={(fields) => saveMessage(mutation, fields)}
                 onPendingChange={(edit) => markPending(mutation.id, edit)}
                 onEditorToolbarChange={handleEditorToolbarChange}
                 onRegisterEmailFlush={(flush) => registerEmailFlush(mutation.id, flush)}
