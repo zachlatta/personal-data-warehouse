@@ -3,11 +3,11 @@ package scripts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestWorkerDeath(t *testing.T) {
@@ -42,11 +42,11 @@ func TestExclusionsApplyBeforeProjection(t *testing.T) {
 func TestTimeoutCancelsOutstandingBrokerWork(t *testing.T) {
 	t.Parallel()
 	started := make(chan struct{})
-	cancelled := make(chan struct{})
+	cancelled := make(chan error, 1)
 	s := newTestService(func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
 		close(started)
 		<-ctx.Done()
-		close(cancelled)
+		cancelled <- ctx.Err()
 		return nil, ctx.Err()
 	}, true, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -54,23 +54,19 @@ func TestTimeoutCancelsOutstandingBrokerWork(t *testing.T) {
 	go func() { done <- s.Run(ctx, Input{Code: `return await pdw.sql({sql:'select 1'});`}) }()
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case r := <-done:
 		cancel()
-		t.Fatal("worker did not dispatch")
+		t.Fatalf("worker did not dispatch: %+v", r)
 	}
 	cancel()
-	select {
-	case <-cancelled:
-	case <-time.After(time.Second):
-		t.Fatal("query not cancelled")
+	// The service ends a query it was not told to cancel at its own deadline,
+	// and says so: the reason tells the two apart on a machine of any speed.
+	if err := <-cancelled; !errors.Is(err, context.Canceled) {
+		t.Fatalf("query not cancelled: %v", err)
 	}
-	select {
-	case r := <-done:
-		if r.Error == nil {
-			t.Fatal("cancel succeeded")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("worker not reaped")
+	// Run returns only once its worker has been reaped.
+	if r := <-done; r.Error == nil {
+		t.Fatal("cancel succeeded")
 	}
 }
 func TestPlaceholdersAreLiteralData(t *testing.T) {

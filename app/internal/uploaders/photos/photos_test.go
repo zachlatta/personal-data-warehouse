@@ -17,6 +17,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
@@ -880,7 +881,7 @@ func TestExportTimesOutWaitingForTheHelper(t *testing.T) {
 // returns its pid; the caller decides whether the exporter kills it.
 func spawnSleeper(t *testing.T) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command("sleep", "300")
+	cmd := exec.Command("sleep", "60")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -909,38 +910,38 @@ func TestExportKillsAHelperThatOutlivesItsDeadline(t *testing.T) {
 	}
 	// A killed child is a zombie until it is reaped, and kill(pid, 0) still
 	// succeeds on a zombie, so wait for the exit rather than probing.
-	exited := make(chan error, 1)
-	go func() { exited <- sleeper.Wait() }()
-	select {
-	case <-exited:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("helper pid %d survived the export deadline", sleeper.Process.Pid)
+	// Left alone it would end by itself, without a signal.
+	if err := sleeper.Wait(); err == nil || err.Error() != "signal: killed" {
+		t.Fatalf("helper pid %d survived the export deadline: %v", sleeper.Process.Pid, err)
 	}
 }
 
+// The bubble's clock stands still while the exporter works, so only its waits count.
 func TestExportFailsFastWhenTheHelperDiesWithoutOutput(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	gone := exec.Command("true")
-	if err := gone.Run(); err != nil {
-		t.Fatal(err)
-	}
-	runner := func(command []string, timeout time.Duration) (CommandResult, error) {
-		if err := os.WriteFile(argAfter(command, "--pid-path"), []byte(fmt.Sprintf("%d\n", gone.Process.Pid)), 0o644); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		gone := exec.Command("true")
+		if err := gone.Run(); err != nil {
 			t.Fatal(err)
 		}
-		return CommandResult{}, nil
-	}
-	exporter := &PhotoKitExporter{HelperPath: filepath.Join(dir, HelperAppName), CommandRunner: runner, Timeout: 10 * time.Second,
-		LookPath: func(string) (string, error) { return "/usr/bin/open", nil }}
-	started := time.Now()
-	_, err := exporter.Export(exporterCandidate("original"), dir)
-	if err == nil || !strings.Contains(err.Error(), "exited without reporting a result") {
-		t.Fatalf("err = %v", err)
-	}
-	if time.Since(started) > 3*time.Second {
-		t.Fatalf("waited %s for a helper that had already exited", time.Since(started))
-	}
+		runner := func(command []string, timeout time.Duration) (CommandResult, error) {
+			if err := os.WriteFile(argAfter(command, "--pid-path"), []byte(fmt.Sprintf("%d\n", gone.Process.Pid)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return CommandResult{}, nil
+		}
+		exporter := &PhotoKitExporter{HelperPath: filepath.Join(dir, HelperAppName), CommandRunner: runner, Timeout: 10 * time.Second,
+			LookPath: func(string) (string, error) { return "/usr/bin/open", nil }}
+		started := time.Now()
+		_, err := exporter.Export(exporterCandidate("original"), dir)
+		if err == nil || !strings.Contains(err.Error(), "exited without reporting a result") {
+			t.Fatalf("err = %v", err)
+		}
+		if time.Since(started) > 3*time.Second {
+			t.Fatalf("waited %s for a helper that had already exited", time.Since(started))
+		}
+	})
 }
 
 func TestExportReportsAMissingGrantAsAnAccessError(t *testing.T) {
@@ -1245,24 +1246,26 @@ func TestProbeOpenableFailsFastWhenOpenBlocks(t *testing.T) {
 
 func TestProbeOpenableConvertsOpenErrorsToPermissionErrors(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	readable := filepath.Join(dir, "ok.sqlite")
-	if err := os.WriteFile(readable, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := probeOpenable(readable, 2*time.Second); err != nil {
-		t.Fatalf("a readable file must pass: %v", err)
-	}
-	err := probeOpenable(filepath.Join(dir, "missing.sqlite"), 2*time.Second)
-	var perm *common.PermissionError
-	if !errors.As(err, &perm) || !strings.Contains(err.Error(), "Full Disk Access") {
-		t.Fatalf("err = %v", err)
-	}
-	// SnapshotStore is where the probe runs, so the same guidance reaches a
-	// run whose library is unreadable.
-	if _, err := SnapshotStore(filepath.Join(dir, "Nope.photoslibrary"), dir); err == nil || !strings.Contains(err.Error(), "Full Disk Access") {
-		t.Fatalf("snapshot err = %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		readable := filepath.Join(dir, "ok.sqlite")
+		if err := os.WriteFile(readable, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := probeOpenable(readable, 2*time.Second); err != nil {
+			t.Fatalf("a readable file must pass: %v", err)
+		}
+		err := probeOpenable(filepath.Join(dir, "missing.sqlite"), 2*time.Second)
+		var perm *common.PermissionError
+		if !errors.As(err, &perm) || !strings.Contains(err.Error(), "Full Disk Access") {
+			t.Fatalf("err = %v", err)
+		}
+		// SnapshotStore is where the probe runs, so the same guidance reaches a
+		// run whose library is unreadable.
+		if _, err := SnapshotStore(filepath.Join(dir, "Nope.photoslibrary"), dir); err == nil || !strings.Contains(err.Error(), "Full Disk Access") {
+			t.Fatalf("snapshot err = %v", err)
+		}
+	})
 }
 
 func TestRunHelpGoesToStdoutLikeArgparse(t *testing.T) {
