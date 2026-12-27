@@ -113,7 +113,7 @@ const pipelinesPageHTML = `<!doctype html>
     quiet: "past its usual gap: for a usage-driven source, Zach not using it; for a contact book, nobody editing a contact while its upstream check agrees and its run is current. The run heartbeat and upstream check are the detectors",
     paused: "intentionally paused — enable the experiment on the notifications page",
     no_data: "nothing has ever arrived",
-    unknown: "the snapshot is stale, the host list is unavailable, or a source report is overdue or never arrived. Check the row for the reason",
+    unknown: "the snapshot is stale, the host list is unavailable, a source report is overdue or never arrived, or a container session was never copied out. Check the row for the reason",
     away: "a laptop asleep or offline, for no longer than one may be: nothing is being observed from it. A pipeline reads away only when it has no other host",
     ended: "a burst dev box that Intelligence wiped or a host it archived, retired or removed, with its final report accounted for. A pipeline reads ended only when it has no other host",
     backfilling: "still working through its historical backlog",

@@ -91,6 +91,19 @@ LAPTOP_WAKE_GAP = HOUR
 #: file to read: one scheduled run plus the same margin a woken laptop gets.
 FIRST_REPORT_GRACE = 5 * MINUTE + LAPTOP_WAKE_MARGIN
 
+#: How long a computer's first container copy may take, from its first container
+#: output. A run copies its sessions out when a step ends and when it is removed,
+#: so the first copy waits for the first step: minutes as a rule, a few hours for
+#: a long one. This is over twice the longest wait measured before it was set.
+#: Only the first copy: a later session of a long run may wait for days.
+FIRST_CONTAINER_COPY_LIMIT = 6 * HOUR
+
+#: How long after its run finished a container session may still have no copy. The
+#: last copy is made as the container is removed, within a minute of the finish in
+#: every run measured before this was set. The rest is for a slow removal, and a
+#: host list read that failed.
+CONTAINER_COPY_SETTLE = 15 * MINUTE
+
 #: A burst dev box lives for hours and is then wiped, so its scope goes silent for
 #: good. Silence alone never says so: the box is ``ended`` only on Intelligence's
 #: own record (``@intelligence_devboxes``) that its disk was wiped, and only when
@@ -674,7 +687,9 @@ def _utc_sql(at: str) -> str:
 
 
 def _expected_scopes_sql(epoch: str) -> str:
-    """Independent witnesses for scopes that have never sent an observation."""
+    """Independent witnesses: hosts that have never reported a tool, and container
+    sessions that never reached their host, whether it reported or not."""
+    copy_limit = _seconds(FIRST_CONTAINER_COPY_LIMIT)
     grace = f"make_interval(secs => {_seconds(FIRST_REPORT_GRACE)})"
     max_away = f"make_interval(secs => {_seconds(LAPTOP_MAX_AWAY)})"
     return f"""
@@ -689,15 +704,28 @@ def _expected_scopes_sql(epoch: str) -> str:
                         WHEN h.retired_at > {epoch} THEN 'retired'
                         WHEN h.removed_at > {epoch} THEN 'removed' END AS closure,
                    pipeline, first_at, copy_state,
+                   CASE WHEN lost.sessions > 0 THEN
+                            lost.sessions || ' container session' || CASE WHEN lost.sessions = 1 THEN '' ELSE 's' END
+                            || ' finished without a recorded copy, the first at ' || {_utc_sql("lost.since")}
+                        WHEN copy_state = 'pending' AND now() - first_at > make_interval(secs => {copy_limit}) THEN
+                            'no container copy arrived within {copy_limit // 3600} hours'
+                        WHEN copy_state = 'unverified' THEN 'the container run and copy cannot be verified'
+                   END AS copy_problem,
+                   coalesce(lost.since, first_at) AS uncopied_since,
                    coalesce(NULLIF(available, {epoch}), first_at) AS available_at,
                    coalesce(NULLIF(wake, {epoch}), NULLIF(available, {epoch}), first_at) AS grace_at
             FROM @intelligence_hosts h
             CROSS JOIN LATERAL (VALUES
-                ('claude_code', h.first_claude_at, h.claude_available_at, h.claude_grace_at, h.claude_copy_state),
-                ('codex', h.first_codex_at, h.codex_available_at, h.codex_grace_at, h.codex_copy_state),
-                ('argon', h.first_antigravity_at, h.antigravity_available_at,
+                ('claude_code', 'claude', h.first_claude_at, h.claude_available_at, h.claude_grace_at, h.claude_copy_state),
+                ('codex', 'codex', h.first_codex_at, h.codex_available_at, h.codex_grace_at, h.codex_copy_state),
+                ('argon', 'antigravity', h.first_antigravity_at, h.antigravity_available_at,
                  h.antigravity_grace_at, h.antigravity_copy_state)
-            ) used(pipeline, first_at, available, wake, copy_state)
+            ) used(pipeline, provider, first_at, available, wake, copy_state)
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS sessions, min((copy ->> 'finished_at')::timestamptz) AS since
+                FROM jsonb_array_elements(h.lost_copies) AS copies(copy)
+                WHERE copy ->> 'provider' = used.provider
+            ) lost
             WHERE used.first_at > {epoch}
         ),
         inventory AS (
@@ -719,7 +747,7 @@ def _expected_scopes_sql(epoch: str) -> str:
         ),
         unreported AS (
             SELECT t.*,
-                   CASE WHEN closed_at IS NOT NULL OR copy_state IN ('missing', 'unverified') THEN 'unknown'
+                   CASE WHEN closed_at IS NOT NULL OR copy_problem IS NOT NULL THEN 'unknown'
                         WHEN copy_state = 'pending' THEN 'ok'
                         WHEN now() - available_at BETWEEN interval '0' AND {grace} THEN 'ok'
                         WHEN intermittent = 1 AND now() - available_at BETWEEN {grace} AND {max_away}
@@ -733,14 +761,15 @@ def _expected_scopes_sql(epoch: str) -> str:
         missing AS (
             SELECT pipeline, scope, status,
                    CASE WHEN status = 'away' THEN last_seen_at END AS away_since,
+                   CASE WHEN copy_problem IS NOT NULL THEN uncopied_since END AS uncopied_since,
                    'host ' || host_name || ' first ran '
                    || CASE pipeline WHEN 'claude_code' THEN 'Claude Code' WHEN 'codex' THEN 'Codex'
                                     ELSE 'Antigravity' END || ' at ' || {_utc_sql("first_at")}
                    || CASE WHEN available_at > first_at THEN ' and the first local or copied file was available at '
                                 || {_utc_sql("available_at")} ELSE '' END
-                   || CASE WHEN copy_state = 'missing' THEN ' but the run finished without a recorded container copy'
-                           WHEN copy_state = 'unverified' THEN ' but the container run and copy cannot be verified'
-                           WHEN copy_state = 'pending' THEN ' and is waiting for the first container copy'
+                   || CASE WHEN copy_problem IS NOT NULL THEN ' but ' || copy_problem
+                           WHEN copy_state = 'pending' THEN ' and is waiting for the first container copy,'
+                                || ' for up to {copy_limit // 3600} hours from then'
                            WHEN status = 'ok' THEN ' and has 15 minutes from then to report'
                            WHEN status = 'away' AND now() <= grace_at + {grace} THEN ' and woke at '
                                 || {_utc_sql("grace_at")} || ' with 15 minutes to report'
@@ -753,11 +782,11 @@ def _expected_scopes_sql(epoch: str) -> str:
                            ELSE '' END AS reason
             FROM unreported
             UNION ALL
-            SELECT p.pipeline, i.account, 'unknown', NULL, i.reason
+            SELECT p.pipeline, i.account, 'unknown', NULL, NULL, i.reason
             FROM inventory i CROSS JOIN (VALUES ('claude_code'), ('codex'), ('argon')) p(pipeline)
             WHERE i.reason IS NOT NULL
             UNION ALL
-            SELECT 'mac_screenshots', b.scope, 'unknown', NULL,
+            SELECT 'mac_screenshots', b.scope, 'unknown', NULL, NULL,
                    'Mac ' || split_part(b.scope, '/', 2) || ' has a browser uploader but has never reported screenshots'
             FROM @source_upstream_observations b
             WHERE b.pipeline = 'browser_history' AND split_part(b.scope, '/', 2) <> ''
@@ -825,7 +854,8 @@ def source_upstream_health_view_sql() -> str:
                 -- writes unless the last live snapshot already saw it offline.
                 greatest(CASE WHEN t.closure = 'removed' AND NOT t.offline_before_removal THEN t.closed_at
                               ELSE least(t.closed_at, t.last_seen_at) END, t.available_at) AS written_until,
-                t.closure, t.copy_state,
+                t.closure, t.copy_state, t.copy_problem,
+                CASE WHEN t.copy_problem IS NOT NULL THEN t.uncopied_since END AS uncopied_since,
                 t.host_name, t.first_at
             FROM observed
             LEFT JOIN tools t USING (pipeline, scope)
@@ -981,8 +1011,16 @@ def source_upstream_health_view_sql() -> str:
                     WHEN now() - pending_since > make_interval(secs => tolerance_seconds)
                         THEN 'late'
                     ELSE 'ok'
-                END AS status
+                END AS observed_status
             FROM woken
+        ),
+        rated AS (
+            -- What the host reports cannot vouch for a session that never reached
+            -- it. A fault the comparison itself found is worse, and stays.
+            SELECT classified.*,
+                   CASE WHEN copy_problem IS NOT NULL AND observed_status IN ('ok', 'away', 'ended')
+                        THEN 'unknown' ELSE observed_status END AS status
+            FROM classified
         )
         SELECT
             pipeline,
@@ -1006,10 +1044,10 @@ def source_upstream_health_view_sql() -> str:
             NULLIF(concat_ws('; ', missing_days, 'could not be read: ' || read_error, CASE
                 WHEN closed_at IS NOT NULL THEN
                     'host ' || host_name || ' was ' || closure || ' by ' || {_utc_sql("closed_at")}
-                    || CASE WHEN status = 'ended' THEN ' and its last known session is in PDW'
+                    || CASE WHEN observed_status = 'ended' THEN ' and its last known session is in PDW'
                             WHEN NOT landed THEN ' and its last known session is missing'
                             ELSE ' without a confirmed final session upload' END
-                WHEN status = 'ended' THEN
+                WHEN observed_status = 'ended' THEN
                     'dev box ' || box || ' was wiped at ' || {_utc_sql("box_ended_at")}
                     || ' and no longer exists; its last known item is in PDW'
                 WHEN box_ended_at IS NOT NULL THEN
@@ -1020,7 +1058,7 @@ def source_upstream_health_view_sql() -> str:
                         || {_utc_sql("box_written_until")} || ', so sessions may be missing' END
                 WHEN NOT blind THEN NULL
                 WHEN observed_at IS NULL THEN 'never observed'
-                WHEN status = 'away' THEN
+                WHEN observed_status = 'away' THEN
                     'laptop ' || laptop || ' away since ' || {_utc_sql("observed_at")}
                     || CASE
                         WHEN now() - woke_at <= make_interval(secs => grace_seconds) THEN
@@ -1034,7 +1072,7 @@ def source_upstream_health_view_sql() -> str:
                     'laptop ' || laptop || ' was awake at ' || {_utc_sql("awake_since")}
                     || ' (last sign of life ' || {_utc_sql("seen_at")}
                     || ') but this uploader has been silent since ' || {_utc_sql("observed_at")}
-                WHEN laptop IS NOT NULL AND status = 'unknown' THEN
+                WHEN laptop IS NOT NULL AND observed_status = 'unknown' THEN
                     'laptop ' || laptop || ' has not reported since ' || {_utc_sql("observed_at")}
                     || ', longer than the {max_away_words} a laptop may be away'
                 WHEN box IS NOT NULL THEN
@@ -1049,13 +1087,15 @@ def source_upstream_health_view_sql() -> str:
                 ELSE 'not observed since ' || {_utc_sql("observed_at")}
                     || ', past the ' || round(expected_observation_seconds / 3600.0, 1)::float8
                     || ' hours allowed'
-            END, explained_days), '') AS status_reason,
-            CASE WHEN status = 'ended' THEN coalesce(box_ended_at, closed_at) END AS ended_at
-        FROM classified
+            END, 'host ' || host_name || ': ' || copy_problem, explained_days), '') AS status_reason,
+            CASE WHEN status = 'ended' THEN coalesce(box_ended_at, closed_at) END AS ended_at,
+            -- Since when a container session of this host and tool has had no copy.
+            uncopied_since
+        FROM rated
         UNION ALL
         -- No uploader clock, item or gap to invent. These rows never enter the observation ledger.
         SELECT pipeline, scope, status, 0,
-               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, away_since, reason, NULL
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, away_since, reason, NULL, uncopied_since
         FROM missing
     """
 

@@ -429,8 +429,11 @@ file copied to the host, whichever comes first. A container can run until a
 checkpoint or teardown before it exports anything. Match `run_agent_transcripts.first_copied_at`
 to the session by run, host, provider and session ID (including `client_session`).
 While the only evidence is a running container with no copy, the row reads `ok`
-and says it is waiting for the copy. A finished run without a copy, or a run
-that cannot be verified, reads `unknown` when no file has reached the host.
+and says it is waiting for the copy, for at most `FIRST_CONTAINER_COPY_LIMIT`
+(6 hours) from the first container output; then it reads `unknown`. The first copy
+waits for the run's first step to end, so the limit is over twice the longest such
+wait measured. A run that cannot be verified reads `unknown` too. The reason names
+the host each time.
 
 During the 15 minutes the row reads `ok` with a reason, then `unknown`. If an
 intermittent host was last seen within that window, it can instead read `away`
@@ -440,6 +443,28 @@ start of a new connection (`online_since`) gives the laptop 15 minutes to report
 while it still reads `away`. This never extends the four-day limit. A laptop seen
 awake past its deadline stays `unknown` even if it later sleeps or reconnects.
 Once the uploader reports, the laptop rules below use its observation history.
+
+**A container session that is never copied out.** Each read of the host list records in
+`base_intelligence.hosts.lost_copies` every container session whose run finished more
+than `CONTAINER_COPY_SETTLE` (15 minutes) ago and that has no copy on any host. The last
+copy is made as the container is removed, seconds after the finish; the rest covers a slow
+removal and a failed read. From then the host's row for that tool reads `unknown`, whether
+or not the uploader reports, with the finish time in `status_reason` and `uncopied_since`.
+`failing` and `late` outrank it.
+
+- It clears when the copy arrives, or if the run is open again. A pruned run proves
+  neither, so its session stays recorded.
+- A session whose agent never called a model wrote no file, so it is not expected. The
+  gateway's requests say so, by session id. A model answer the gateway could not name may
+  be any session's, so it counts for every uncopied session of that run and tool.
+- A session still uncopied in an open run is not a fault: on a long run its first copy can
+  take days. It is judged when the run finishes.
+- An archived, retired or removed host with a lost copy reads `unknown`, never `ended`.
+
+**Reading the host list.** Intelligence stops a query after 5 seconds. Looking up the first
+output of every transcript was nearly all of the cost, so `hosts_sql` looks only at
+transcripts synced since the last good read (an hour of overlap), and whole at a host PDW
+does not know yet. A failed read logs the error's text, masked, and is tried once more.
 
 A missing first report has `landed = 0` and NULL `observed_at` and
 `missing_seconds`. The view adds these rows without writing observations. A real

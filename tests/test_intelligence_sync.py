@@ -7,10 +7,12 @@ import re
 from typing import Any
 
 import pytest
+import requests
 
 from personal_data_warehouse.intelligence_sync import (
     EPOCH,
     IntelligenceError,
+    IntelligenceSqlClient,
     IntelligenceSyncRunner,
     intelligence_session_id_for_turn,
     normalize_bot_message_row,
@@ -146,6 +148,29 @@ def test_incomplete_host_inventory_is_never_published(rows, truncated):
 
     runner = IntelligenceSyncRunner(warehouse=Warehouse(), client=Client(), account="a@x.test")
     assert "host list" in runner._sync_hosts(datetime(2025, 1, 1, tzinfo=UTC), 1)
+
+
+@pytest.mark.parametrize("answer", ["refused header", "HTTP 400", "error payload"])
+def test_a_client_error_never_carries_the_key(answer):
+    key = "example-host-key-0123456789"
+
+    class Response:
+        status_code = 400 if answer == "HTTP 400" else 200
+        text = f"statement timeout {key}"
+
+        def json(self):
+            return {"error": self.text}
+
+    class Session:
+        def post(self, url, **_):
+            if answer == "refused header":
+                raise requests.exceptions.InvalidHeader(f"statement timeout {key}")
+            return Response()
+
+    client = IntelligenceSqlClient(base_url="https://intelligence.example.com", api_key=key, session=Session())
+    with pytest.raises(IntelligenceError, match="statement timeout") as raised:
+        client.query("SELECT 1")
+    assert key not in str(raised.value) and raised.value.__cause__ is None
 
 
 def test_normalizers_redact_credentials_and_preserve_structure() -> None:

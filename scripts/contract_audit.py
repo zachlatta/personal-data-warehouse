@@ -1611,7 +1611,7 @@ def c34_agent_sessions() -> Verdict:
     listed = ", ".join(f"'{provider}'" for provider in (*AGENT_PROVIDERS, "muse_code"))
     uploads = pdw_sql("agent transcripts per host", f"""
         SELECT pipeline, substr(scope, length(split_part(scope, '/', 1)) + 2) AS device, status, landed,
-               observed_at IS NOT NULL AS observed
+               observed_at IS NOT NULL AS observed, uncopied_since IS NOT NULL AS uncopied
         FROM marts_ops.source_upstream_health WHERE pipeline IN ({listed}) ORDER BY pipeline, scope""")
     # A second witness of what exists: where Intelligence says its bots ran.
     turns = pdw_sql("agents that ran per host", """
@@ -1656,8 +1656,9 @@ def c34_agent_sessions() -> Verdict:
             bad.append(f"{r['pipeline']}: Intelligence host list unavailable")
             continue
         # Nothing looks at a wiped box again, so `unknown` is right for it. What
-        # counts is whether the newest event it reported had landed.
-        if r["device"] in boxes and status == "unknown" and r["observed"]:
+        # counts is whether the newest event it reported had landed, and that no
+        # container session finished there without ever being copied out.
+        if r["device"] in boxes and status == "unknown" and r["observed"] and not r["uncopied"]:
             grade, status = (GREEN, "ok") if _n(r, "landed") else (RED, "gone before its newest session landed")
         else:
             # `away` is a sleeping laptop, `unknown` a host that stopped reporting.

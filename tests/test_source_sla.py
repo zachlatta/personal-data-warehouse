@@ -8,6 +8,7 @@ and reads ``marts_ops.source_upstream_health`` back.
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,7 @@ from personal_data_warehouse.postgres import POSTGRES_TABLES, _default_sql, _pos
 from personal_data_warehouse.relations import CATALOG, relation
 from personal_data_warehouse.source_sla import (
     DEVBOX_ACTIVITY_MARGIN,
+    FIRST_CONTAINER_COPY_LIMIT,
     LAPTOP_DEVICES,
     LAPTOP_MAX_AWAY,
     LAPTOP_OBSERVATION_INTERVAL,
@@ -893,6 +895,14 @@ def test_first_laptop_report_can_wait_for_a_wake_but_only_for_four_days(warehous
     assert row()["status"] == "unknown" and "4 days" in row()["status_reason"]
 
 
+def _lost_copy(finished_at, provider="codex", session="one") -> dict:
+    return {"provider": provider, "run_id": "run", "session_id": session, "finished_at": finished_at.isoformat()}
+
+
+def _set_lost_copies(wh, *copies) -> None:
+    wh._command("UPDATE @intelligence_hosts SET lost_copies = %s::jsonb", (json.dumps(copies),))
+
+
 def test_container_grace_begins_only_when_the_host_has_the_file(warehouse):
     _provision_everything(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
@@ -903,13 +913,116 @@ def test_container_grace_begins_only_when_the_host_has_the_file(warehouse):
         return _health(warehouse)[("codex", "a@x.test/host-alpha")]
 
     assert row()["status"] == "ok" and "waiting" in row()["status_reason"]
-    warehouse._command("UPDATE @intelligence_hosts SET codex_copy_state = 'missing'")
+    assert row()["uncopied_since"] is None
+    warehouse._command("UPDATE @intelligence_hosts SET codex_copy_state = ''")
+    _set_lost_copies(warehouse, _lost_copy(now - timedelta(minutes=20)))
     assert row()["status"] == "unknown" and "finished without" in row()["status_reason"]
-    warehouse._command("UPDATE @intelligence_hosts SET codex_copy_state = '', codex_available_at = %s",
-                       (now - timedelta(minutes=10),))
+    _set_lost_copies(warehouse)
+    warehouse._command("UPDATE @intelligence_hosts SET codex_available_at = %s", (now - timedelta(minutes=10),))
     assert row()["status"] == "ok" and "copied" in row()["status_reason"] and "15 minutes" in row()["status_reason"]
+    # The first copy is inside its grace; another session's lost copy is not.
+    _set_lost_copies(warehouse, _lost_copy(now - timedelta(minutes=20)))
+    assert row()["status"] == "unknown" and "finished without" in row()["status_reason"]
+    _set_lost_copies(warehouse)
     warehouse._command("UPDATE @intelligence_hosts SET codex_available_at = %s", (now - timedelta(minutes=20),))
     assert row()["status"] == "unknown" and "never reported" in row()["status_reason"]
+
+
+@pytest.mark.parametrize("reported", [False, True])
+@pytest.mark.parametrize(("pipeline", "tool"), [("claude_code", "claude"), ("codex", "codex"), ("argon", "antigravity")])
+def test_the_wait_for_a_first_container_copy_has_a_limit(warehouse, pipeline, tool, reported):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    scope = "a@x.test/host-alpha"
+    _inventory(warehouse, now, **{f"{tool}_copy_state": "pending"})
+    if reported:
+        _observe(warehouse, pipeline, scope, newest_at=None, observed_at=now)
+
+    def row(first):
+        warehouse._command(f"UPDATE @intelligence_hosts SET first_{tool}_at = %s", (first,))
+        return _health(warehouse)[(pipeline, scope)]
+
+    assert row(now - FIRST_CONTAINER_COPY_LIMIT + timedelta(minutes=2))["status"] == "ok"
+    late = now - FIRST_CONTAINER_COPY_LIMIT - timedelta(minutes=1)
+    past = row(late)
+    assert (past["status"], past["uncopied_since"]) == ("unknown", late)
+    assert "host host-alpha" in past["status_reason"] and "within 6 hours" in past["status_reason"]
+
+
+def test_a_lost_container_copy_shows_on_a_host_that_reports(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    scope = "a@x.test/host-alpha"
+    long_ago, finished = now - timedelta(days=3), now - timedelta(hours=1)
+    _inventory(warehouse, now, first_codex_at=long_ago, codex_available_at=long_ago,
+               first_claude_at=long_ago, claude_available_at=long_ago)
+    for pipeline in ("claude_code", "codex"):
+        _observe(warehouse, pipeline, scope, newest_at=None, observed_at=now)
+    before = _health(warehouse)
+    assert before[("codex", scope)]["status"] == "ok" and before[("codex", scope)]["status_reason"] is None
+
+    _set_lost_copies(warehouse, _lost_copy(now, session="two"), _lost_copy(finished))
+    rows = _health(warehouse)
+    row = rows[("codex", scope)]
+    assert (row["status"], row["uncopied_since"]) == ("unknown", finished)
+    assert "host host-alpha: 2 container sessions finished without" in row["status_reason"]
+    assert f"{finished:%Y-%m-%d %H:%M} UTC" in row["status_reason"]
+    assert _verdict(warehouse, "codex") == ("unknown", f"{scope}: {row['status_reason']}")
+    # The other tool on the same host is judged on its own.
+    assert rows[("claude_code", scope)]["status"] == "ok"
+
+    # A fault the comparison finds is worse, and both are named.
+    _observe(warehouse, "codex", scope, newest_at=long_ago, newest_id="session", observed_at=now)
+    row = _health(warehouse)[("codex", scope)]
+    assert row["status"] == "failing" and "finished without" in row["status_reason"]
+    _landed(warehouse, "codex", "session", long_ago, device="host-alpha")
+    assert _health(warehouse)[("codex", scope)]["status"] == "unknown"
+    _set_lost_copies(warehouse)
+    row = _health(warehouse)[("codex", scope)]
+    assert (row["status"], row["status_reason"], row["uncopied_since"]) == ("ok", None, None)
+
+
+def test_a_lost_container_copy_is_not_excused_by_sleep_or_by_the_host_being_gone(warehouse):
+    _provision_everything(warehouse)
+    now = warehouse._query("SELECT now()")[0][0]
+    scope = "a@x.test/host-alpha"
+    asleep = now - timedelta(hours=8)
+    first = asleep - timedelta(hours=1)
+    _inventory(warehouse, now, first_codex_at=first, codex_available_at=first, intermittent=1, last_seen_at=asleep)
+    _landed(warehouse, "codex", "session", first, device="host-alpha")
+    _observe(warehouse, "codex", scope, newest_at=first, newest_id="session", observed_at=asleep)
+
+    def row():
+        return _health(warehouse)[("codex", scope)]
+
+    for closure, quiet in ((None, "away"), ("archived_at", "ended"), ("removed_at", "ended")):
+        if closure:
+            warehouse._command(
+                "UPDATE @intelligence_hosts SET intermittent = 0, offline_observed_at = %s,"
+                " archived_at = to_timestamp(0), removed_at = to_timestamp(0)", (asleep + timedelta(minutes=1),))
+            warehouse._command(
+                f"UPDATE @intelligence_hosts SET {closure} = %s", (now - timedelta(hours=7),))
+        _set_lost_copies(warehouse)
+        assert row()["status"] == quiet
+        _set_lost_copies(warehouse, _lost_copy(first))
+        lost = row()
+        assert (lost["status"], lost["away_since"], lost["ended_at"]) == ("unknown", None, None)
+        assert "finished without" in lost["status_reason"]
+
+
+def test_the_agent_sources_state_the_container_copy_limits():
+    for pipeline in ("claude_code", "codex", "argon"):
+        basis = PIPELINES_BY_ID[pipeline].data_basis
+        assert "may take 6 hours from the first container output" in basis
+        assert "15 minutes after its run finished" in basis
+
+
+def test_the_detector_view_builds_on_a_host_table_from_before_lost_copies(warehouse):
+    _provision_everything(warehouse)
+    warehouse._command("DROP VIEW @marts_ops_source_upstream_health")
+    warehouse._command("ALTER TABLE @intelligence_hosts DROP COLUMN lost_copies")
+    warehouse.ensure_source_upstream_health_view_if_possible()
+    assert warehouse._relation_exists("marts_ops_source_upstream_health")
 
 
 def test_intermittent_host_with_a_previous_report_can_sleep(warehouse):

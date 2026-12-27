@@ -20,7 +20,8 @@ or Bearer token.
   ``_sync_comms`` for how a change or a deletion upstream is caught.
 - ``devbox_instances`` -> ``base_intelligence.devboxes`` (each burst dev box's
   lifecycle, by the host name its agent sessions are uploaded under)
-- ``hosts`` -> ``base_intelligence.hosts`` (including first use by provider)
+- ``hosts`` -> ``base_intelligence.hosts`` (including first use by provider, and the
+  finished container sessions that were never copied to the host)
 
 All free-text and JSON fields pass through ``card_redaction.redact_row`` so
 secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
@@ -28,7 +29,7 @@ secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import json
@@ -37,8 +38,13 @@ from typing import Any
 
 import requests
 
-from personal_data_warehouse.card_redaction import redact_row
-from personal_data_warehouse.source_sla import FIRST_REPORT_GRACE, LAPTOP_WAKE_GAP, record_upstream_observation
+from personal_data_warehouse.card_redaction import redact, redact_row
+from personal_data_warehouse.source_sla import (
+    CONTAINER_COPY_SETTLE,
+    FIRST_REPORT_GRACE,
+    LAPTOP_WAKE_GAP,
+    record_upstream_observation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +59,33 @@ _HOST_PROVIDERS = ("claude", "codex", "antigravity")
 _HOST_EVIDENCE = ",\n       ".join(
     f"min(a.started_at) FILTER (WHERE a.provider = '{provider}') AS first_{provider}_at, "
     f"min(a.available_at) FILTER (WHERE a.provider = '{provider}') AS {provider}_available_at, "
-    f"bool_or(a.finished) FILTER (WHERE a.provider = '{provider}') AS {provider}_finished"
+    f"coalesce(bool_or(a.run_known) FILTER (WHERE a.provider = '{provider}'), false) AS {provider}_run_known"
     for provider in _HOST_PROVIDERS
 )
-HOSTS_SQL = f"""
+#: ``transcripts.synced_at`` is stamped before its transaction commits, so a read
+#: goes back this much further than the last one that succeeded.
+HOST_ACTIVITY_OVERLAP = timedelta(hours=1)
+
+
+def hosts_sql(known: Iterable[str], since: datetime) -> str:
+    """Every host, its first use of each tool, and the finished container sessions with no copy.
+
+    PDW keeps the earliest evidence of the hosts it knows, so of those only the
+    transcripts written ``since`` the last read can add any. Looking up the first
+    output of every transcript there is was nearly all of this query's cost.
+
+    A container session with no copy counts once its agent called a model: before
+    that it has written no file. The gateway keeps the session's id with each
+    call; a call it could not name may be any session's, so it counts for all of
+    them, except a checkpoint, which is no session's. A copy on another host (a
+    run that moved) is a copy, but no file of this host's.
+    """
+    names = ", ".join(_sql_quote(name) for name in sorted(known))
+    recent = f"(t.host NOT IN ({names}) OR t.synced_at >= {_sql_quote(since.isoformat())}) AND " if names else ""
+    return f"""
 WITH activity AS (
-    SELECT t.host, entry.provider, entry.started_at, entry.started_at AS available_at, false AS finished
+    SELECT t.host, entry.provider, entry.started_at, entry.started_at AS available_at, false AS run_known,
+           NULL::timestamptz AS finished_at, NULL::text AS run_id, NULL::text AS session_id
     FROM transcripts t
     CROSS JOIN LATERAL (
         SELECT e.provider, coalesce(e.at, e.received_at) AS started_at
@@ -67,14 +94,26 @@ WITH activity AS (
           AND e.kind IN ('assistant_message', 'reasoning', 'tool_call')
         ORDER BY e.seq_start LIMIT 1
     ) entry
-    WHERE NOT EXISTS (SELECT 1 FROM run_agent_sessions s WHERE s.host = t.host AND s.agent_id = t.agent_id)
+    WHERE {recent}NOT EXISTS (SELECT 1 FROM run_agent_sessions s WHERE s.host = t.host AND s.agent_id = t.agent_id)
     UNION ALL
-    SELECT s.host, s.provider, s.first_seen_at, c.first_copied_at,
-           CASE WHEN r.id IS NOT NULL THEN r.finished_at IS NOT NULL END
+    SELECT s.host, s.provider, s.first_seen_at, copied.here_at, r.id IS NOT NULL,
+           r.finished_at, s.run_id::text, s.session_id
     FROM run_agent_sessions s
     LEFT JOIN workflow_runs r ON r.id = s.run_id
-    LEFT JOIN run_agent_transcripts c ON c.host = s.host AND c.run_id = s.run_id AND c.provider = s.provider
-        AND (c.client_session = s.session_id OR c.session_id = s.session_id)
+    CROSS JOIN LATERAL (
+        SELECT min(c.first_copied_at) FILTER (WHERE c.host = s.host) AS here_at, count(*) AS copies
+        FROM run_agent_transcripts c
+        WHERE c.run_id = s.run_id AND c.provider = s.provider
+          AND (c.client_session = s.session_id OR c.session_id = s.session_id)
+    ) copied
+    WHERE copied.here_at IS NOT NULL OR copied.copies = 0 AND (
+        r.id IS NULL
+        OR EXISTS (SELECT 1 FROM gateway_requests g
+                   WHERE g.run_id = s.run_id AND g.provider = s.provider
+                     AND g.client_session <> '' AND g.client_session = s.session_id)
+        OR EXISTS (SELECT 1 FROM gateway_requests g
+                   WHERE g.run_id = s.run_id AND g.provider = s.provider AND g.client_session = ''
+                     AND g.output_tokens > 0 AND g.generation_kind <> 'checkpoint'))
 ), removals AS (
     SELECT object_id AS name, max(created_at) AS removed_at
     FROM audit_log WHERE action = 'host.remove' AND object_type = 'host' AND result = 'done'
@@ -83,13 +122,17 @@ WITH activity AS (
 SELECT coalesce(h.name, d.name) AS name, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
        status.online,
        CASE WHEN h.name IS NULL THEN d.removed_at END AS removed_at,
-       {_HOST_EVIDENCE}
+       {_HOST_EVIDENCE},
+       coalesce(jsonb_agg(DISTINCT jsonb_build_object(
+           'provider', a.provider, 'run_id', a.run_id, 'session_id', a.session_id, 'finished_at', a.finished_at
+       )) FILTER (WHERE a.available_at IS NULL AND a.finished_at IS NOT NULL), '[]') AS uncopied
 FROM hosts h FULL JOIN removals d USING (name)
 LEFT JOIN host_status status ON status.name = h.name
 LEFT JOIN activity a ON a.host = h.name
 GROUP BY h.name, d.name, d.removed_at, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
          status.online
 """
+
 
 #: Grace window before importing Intelligence transcript_entries for a V1 Paseo
 #: turn whose host-disk transcript has not landed in marts_ai_conversations.
@@ -241,29 +284,36 @@ class IntelligenceSqlClient:
         self._verify = verify_tls
         self._session = session or requests.Session()
 
+    def _masked(self, text: object) -> str:
+        return redact(str(text).replace(self._api_key, "[REDACTED]") if self._api_key else str(text))
+
     def query(self, sql: str, *, limit: int = DEFAULT_PAGE_SIZE) -> tuple[list[dict[str, Any]], bool]:
         clamped = max(1, min(int(limit), MAX_SQL_LIMIT))
-        response = self._session.post(
-            f"{self._base_url}/api/sql",
-            headers={
-                "Authorization": f"Bearer {self._api_key}",
-                "Content-Type": "application/json",
-            },
-            json={"query": sql, "limit": clamped},
-            timeout=self._timeout,
-            verify=self._verify,
-        )
+        try:
+            response = self._session.post(
+                f"{self._base_url}/api/sql",
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={"query": sql, "limit": clamped},
+                timeout=self._timeout,
+                verify=self._verify,
+            )
+        except requests.RequestException as exc:
+            # Some of these quote the header they refused, so the original is not chained.
+            raise IntelligenceError(f"Intelligence /api/sql: {type(exc).__name__}: {self._masked(exc)}") from None
         if response.status_code in {401, 403}:
             raise IntelligenceAuthError(f"Intelligence /api/sql returned HTTP {response.status_code}")
         if response.status_code != 200:
-            detail = response.text[:300]
+            detail = self._masked(response.text)[:300]
             raise IntelligenceError(f"Intelligence /api/sql returned HTTP {response.status_code}: {detail}")
         try:
             payload = response.json()
         except ValueError as exc:
             raise IntelligenceError(f"Intelligence /api/sql returned invalid JSON: {exc}") from exc
         if "error" in payload and payload["error"]:
-            raise IntelligenceError(f"Intelligence /api/sql error: {payload['error']}")
+            raise IntelligenceError(f"Intelligence /api/sql error: {self._masked(payload['error'])}")
         raw_cols = payload.get("columns") or []
         cols = [c["name"] if isinstance(c, dict) else str(c) for c in raw_cols]
         rows = [dict(zip(cols, row, strict=False)) for row in (payload.get("rows") or [])]
@@ -436,6 +486,11 @@ def _as_list(value: Any) -> list[Any]:
     if isinstance(value, str) and value:
         value = json.loads(value)
     return list(value or [])
+
+
+def _copy_key(copy: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The run, provider and id of a container session."""
+    return _as_str(copy.get("run_id")), _as_str(copy.get("provider")), _as_str(copy.get("session_id"))
 
 
 def _comms_channel_values(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -770,7 +825,7 @@ class IntelligenceSyncRunner:
         hosts_error = "host list could not be read"
 
         try:
-            hosts_error = self._sync_hosts(run_now, sync_version)
+            hosts_error = self._sync_hosts(run_now, sync_version, since=hosts_synced_at)
             if not hosts_error:
                 hosts_synced_at = run_now
             upstream_newest = self._record_upstream_observation(run_now)
@@ -1077,21 +1132,35 @@ class IntelligenceSyncRunner:
                 [normalize_bot_turn_row(r, account=self._account, now=now, sync_version=sync_version) for r in rows]
             )
 
-    def _sync_hosts(self, now: datetime, sync_version: int) -> str:
+    def _read_hosts(self, sql: str) -> tuple[list[dict[str, Any]], bool] | None:
+        """One query of the host list, tried twice: the first try warms what the second reads."""
+        for attempt in (1, 2):
+            try:
+                return self._client.query(sql, limit=MAX_SQL_LIMIT)
+            except (IntelligenceError, requests.RequestException) as exc:
+                self._logger.warning(
+                    "Cannot read Intelligence hosts (try %s of 2): %s: %s",
+                    attempt, type(exc).__name__, redact(str(exc))[:500],
+                )
+        return None
+
+    def _sync_hosts(self, now: datetime, sync_version: int, *, since: datetime = EPOCH) -> str:
         """Preserve evidence through pruning. Silence never retires a host.
 
         Read a single consistent snapshot. A failed or incomplete read leaves
         the previous names in place and immediately marks the list unreliable.
+        ``since`` is the last read that did not fail.
         """
-        try:
-            rows, truncated = self._client.query(HOSTS_SQL, limit=MAX_SQL_LIMIT)
-        except (IntelligenceError, requests.RequestException) as exc:
-            self._logger.warning("Cannot read Intelligence hosts: %s", type(exc).__name__)
+        previous = self._warehouse.load_intelligence_hosts(self._account)
+        # A removed host that came back is read whole, like a new one.
+        known = [name for name, host in previous.items() if host["lifecycle"] != "removed"]
+        answer = self._read_hosts(hosts_sql(known, max(EPOCH, since - HOST_ACTIVITY_OVERLAP)))
+        if answer is None:
             return "host list could not be read"
+        rows, truncated = answer
         if not rows or truncated:
             return "host list was empty or truncated"
 
-        previous = self._warehouse.load_intelligence_hosts(self._account)
         hosts = []
         for row in rows:
             name = _as_str(row.get("name")).strip()
@@ -1132,6 +1201,30 @@ class IntelligenceSyncRunner:
             }
             if row["lifecycle"] == "retired":
                 host["retired_at"] = old["retired_at"] if old.get("lifecycle") == "retired" else now
+            if not isinstance(row.get("uncopied"), (list, str)):
+                return "host list contained invalid tool activity"
+            uncopied = {_copy_key(copy): copy for copy in _as_list(row["uncopied"])}
+            lost = {key: copy for key, copy in uncopied.items()
+                    if now - _parse_ts(copy["finished_at"]) > CONTAINER_COPY_SETTLE}
+            # One recorded before and not listed now clears only on proof that it was
+            # copied, or that its run goes on: a pruned run proves neither, so it stays.
+            vanished = {key: copy for copy in old.get("lost_copies", ()) if (key := _copy_key(copy)) not in uncopied}
+            if vanished:
+                found = self._read_hosts(
+                    f"""
+                    SELECT DISTINCT s.run_id::text AS run_id, s.provider, s.session_id
+                    FROM run_agent_sessions s JOIN workflow_runs r ON r.id = s.run_id
+                    WHERE s.run_id::text IN ({', '.join(sorted({_sql_quote(key[0]) for key in vanished}))})
+                      AND (r.finished_at IS NULL OR EXISTS (
+                          SELECT 1 FROM run_agent_transcripts c
+                          WHERE c.run_id = s.run_id AND c.provider = s.provider
+                            AND (c.client_session = s.session_id OR c.session_id = s.session_id)))
+                    """
+                )
+                if found is None or found[1]:
+                    return "host list could not be read"
+                cleared = {_copy_key(copy) for copy in found[0]}
+                lost |= {key: copy for key, copy in vanished.items() if key not in cleared}
             for provider in _HOST_PROVIDERS:
                 first, available = f"first_{provider}_at", f"{provider}_available_at"
                 for key in (first, available):
@@ -1139,22 +1232,20 @@ class IntelligenceSyncRunner:
                         return "host list contained invalid tool activity"
                     times = (_parse_ts(row[key]), _parse_ts(old.get(key)))
                     host[key] = min((at for at in times if at > EPOCH), default=EPOCH)
-                finished = f"{provider}_finished"
-                if finished not in row or (row[finished] is not None and not isinstance(row[finished], bool)):
+                run_known = row.get(f"{provider}_run_known")
+                if not isinstance(run_known, bool):
                     return "host list contained invalid tool activity"
                 state = f"{provider}_copy_state"
                 host[state] = ""
-                if host[first] > EPOCH and host[available] == EPOCH:
+                if host[first] > EPOCH and host[available] == EPOCH and not any(key[1] == provider for key in lost):
                     # A vanished run no longer proves an export is in progress.
-                    if row[finished] or old.get(state) == "missing":
-                        host[state] = "missing"
-                    else:
-                        host[state] = "pending" if row[finished] is False else "unverified"
+                    host[state] = "pending" if run_known else "unverified"
                 grace = f"{provider}_grace_at"
                 host[grace] = (
                     _first_report_grace_at(host[available], online, old, grace) if host["intermittent"] else EPOCH
                 )
-            hosts.append(redact_row(host))
+            # Ids and a time, compared with the next read: masking could only break them.
+            hosts.append({**redact_row(host), "lost_copies": [lost[key] for key in sorted(lost)]})
         if not hosts:
             return "host list was empty or truncated"
         self._warehouse.insert_intelligence_hosts(hosts)

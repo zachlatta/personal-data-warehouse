@@ -4031,6 +4031,8 @@ INTELLIGENCE_HOST_COLUMNS = (
     "first_claude_at", "claude_available_at", "claude_grace_at", "claude_copy_state",
     "first_codex_at", "codex_available_at", "codex_grace_at", "codex_copy_state",
     "first_antigravity_at", "antigravity_available_at", "antigravity_grace_at", "antigravity_copy_state",
+    # Finished container sessions never copied to the host: {provider, run_id, session_id, finished_at}.
+    "lost_copies",
     "ingested_at", "sync_version",
 )
 

@@ -3536,6 +3536,7 @@ FLOAT_ARRAY_COLUMNS = {
 
 JSONB_COLUMNS_BY_TABLE = {
     "intelligence_comms_messages": {"refs"},
+    "intelligence_hosts": {"lost_copies"},
     "gmail_labels": {"raw_json"},
     "gmail_filters": {"criteria_json", "action_json", "raw_json"},
     "contact_cards": {
@@ -3686,6 +3687,7 @@ JSONB_ARRAY_COLUMNS_BY_TABLE = {
     "android_notification_events": {"text_lines", "messages", "people", "actions"},
     "android_messages": {"participants", "parts"},
     "intelligence_comms_messages": {"refs"},
+    "intelligence_hosts": {"lost_copies"},
     "manual_finance_extractions": {
         "transactions_json",
         "balances_json",
@@ -8874,6 +8876,8 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
         self.ensure_openwhoop_tables()
         if not all(self._relation_exists(table) for table in SOURCE_UPSTREAM_INPUT_TABLES):
             return
+        # The view reads a column this may be the first run to need.
+        self._ensure_table_group(["intelligence_hosts"])
         self._ensure_view("marts_ops_source_upstream_health", source_upstream_health_view_sql())
 
     def ensure_priority_benchmark_tables(self) -> None:
