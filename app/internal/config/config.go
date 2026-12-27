@@ -15,7 +15,9 @@ import (
 const MinSecretTokenLength = 32
 
 type Config struct {
-	Addr                string
+	Addr string
+	// BaseURL is the app's own public address: PDW_API_URL, the name its clients
+	// use too, or the older MCP_BASE_URL.
 	BaseURL             string
 	PostgresDatabaseURL string
 	// Dedicated unprivileged login, separate from the app's writer pool.
@@ -191,7 +193,7 @@ func (c Config) IngestEnabled() bool {
 func LoadFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		Addr:                     valueOrDefault(getenv("MCP_ADDR"), ":8080"),
-		BaseURL:                  strings.TrimRight(strings.TrimSpace(getenv("MCP_BASE_URL")), "/"),
+		BaseURL:                  strings.TrimRight(strings.TrimSpace(firstNonEmpty(getenv("PDW_API_URL"), getenv("MCP_BASE_URL"))), "/"),
 		PostgresDatabaseURL:      normalizePostgresURL(getenv("POSTGRES_DATABASE_URL")),
 		QueryPostgresRole:        valueOrDefault(strings.TrimSpace(getenv("PDW_QUERY_POSTGRES_ROLE")), "pdw_query"),
 		QueryPostgresDatabaseURL: normalizePostgresURL(getenv("PDW_QUERY_POSTGRES_URL")),

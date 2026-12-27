@@ -7,8 +7,8 @@ and a discovered tool snapshot. Tools appear on both `/mcp` and `/api/tools` (th
 
 ## Operator setup
 
-The existing application database and `PDW_SECRET_TOKEN` are required. Set `MCP_BASE_URL`
-to the external HTTPS origin, including when a reverse proxy terminates TLS. Upstream
+The existing application database and `PDW_SECRET_TOKEN` are required. Set `PDW_API_URL`
+(or its older name `MCP_BASE_URL`) to the external HTTPS origin, including when a reverse proxy terminates TLS. Upstream
 OAuth callbacks use `/connections/oauth/callback`. No additional service or deployment
 is required. The Go app provisions its table on first use; Python's health provisioning
 also creates it so the warehouse inventory stays complete.

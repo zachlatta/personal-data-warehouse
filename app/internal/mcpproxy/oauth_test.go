@@ -462,3 +462,11 @@ func TestLoopbackConnectionRefusesThePhoneAppFlow(t *testing.T) {
 		t.Fatalf("app authorize: %d %s", rr.Code, rr.Body.String())
 	}
 }
+
+// The app's address has a current and an older name; an operator may have set either.
+func TestBrowserOAuthOverPlainHTTPNamesBothSettings(t *testing.T) {
+	_, _, err := New(newMemoryStore(), "http://pdw.example.com", nil).BeginOAuth(context.Background(), "tasks")
+	if err == nil || !strings.Contains(err.Error(), "PDW_API_URL") || !strings.Contains(err.Error(), "MCP_BASE_URL") {
+		t.Fatalf("err = %v", err)
+	}
+}

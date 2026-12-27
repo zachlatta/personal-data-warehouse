@@ -168,7 +168,7 @@ func (s *Service) BeginAppOAuth(ctx context.Context, id string) (string, error) 
 
 func (s *Service) beginOAuth(ctx context.Context, id string, app bool) (authURL, browser, handoff string, err error) {
 	if err = validateResourceURL(s.baseURL); err != nil {
-		return "", "", "", errors.New("MCP_BASE_URL must be HTTPS for browser OAuth")
+		return "", "", "", errors.New("PDW_API_URL (or legacy MCP_BASE_URL) must be HTTPS for browser OAuth")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
