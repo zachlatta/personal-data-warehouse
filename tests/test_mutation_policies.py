@@ -76,28 +76,39 @@ def test_every_go_postgres_test_in_the_mutation_packages_runs() -> None:
     packages = discover_go_postgres_packages(GO_POSTGRES_ROOTS)
     assert packages, "no Postgres-backed Go mutation packages discovered"
 
-    admin = psycopg2.connect(os.environ["POSTGRES_DATABASE_URL"])
+    workers = min(len(packages), 4)
+    # Link and run every discovered Go package in parallel, each against its own
+    # disposable database so packages never contend on shared tables.
+    with ThreadPoolExecutor(max_workers=workers) as linkers:
+        list(linkers.map(compiled_go_test_binary, packages))
+
+    admin_url = os.environ["POSTGRES_DATABASE_URL"]
+    admin = psycopg2.connect(admin_url)
     admin.autocommit = True
-    database = make_test_schema("go_mutations")
-    with admin.cursor() as cursor:
-        cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+    databases = {pkg: make_test_schema("go_mutations") for pkg in packages}
+    created: list[str] = []
     try:
-        url = make_dsn(os.environ["POSTGRES_DATABASE_URL"], dbname=database)
-        env = {**os.environ, "PDW_TEST_POSTGRES_URL": url, "PDW_REQUIRE_BROWSER": "1"}
+        with admin.cursor() as cursor:
+            for database in databases.values():
+                cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+                created.append(database)
+
+        def run_package(pkg: str):
+            url = make_dsn(admin_url, dbname=databases[pkg])
+            env = {**os.environ, "PDW_TEST_POSTGRES_URL": url, "PDW_REQUIRE_BROWSER": "1"}
+            return pkg, run_go_test(pkg, env=env, verbose=True, timeout=600)
+
         passed = 0
-        # A CI machine is this run's alone, so link them side by side there; the
-        # tests themselves share one database and run in turn.
-        with ThreadPoolExecutor(max_workers=4 if os.environ.get("CI") else 1) as linkers:
-            list(linkers.map(compiled_go_test_binary, packages))
-        for pkg in packages:
-            result = run_go_test(pkg, env=env, verbose=True, timeout=600)
-            assert result.returncode == 0, result.stdout[-20000:] + result.stderr
-            assert "PDW_TEST_POSTGRES_URL is not set" not in result.stdout, "a Postgres-backed Go test skipped"
-            passed += result.stdout.count("--- PASS")
+        with ThreadPoolExecutor(max_workers=workers) as runners:
+            for _pkg, result in runners.map(run_package, packages):
+                assert result.returncode == 0, result.stdout[-20000:] + result.stderr
+                assert "PDW_TEST_POSTGRES_URL is not set" not in result.stdout, "a Postgres-backed Go test skipped"
+                passed += result.stdout.count("--- PASS")
         assert passed >= 10, f"expected >= 10 passing Go tests across {packages}, got {passed}"
     finally:
         with admin.cursor() as cursor:
-            cursor.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(database)))
+            for database in created:
+                cursor.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(database)))
         admin.close()
 
 

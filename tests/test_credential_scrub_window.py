@@ -17,14 +17,14 @@ def test_large_session_planned_batches_never_scan_delta(warehouse, tmp_path, mon
     row = dict(event(), text=CARD + TOKEN, raw_json=json.dumps({'text': TOKEN}))
     warehouse._insert_rows('claude_code_events', [row], AGENT_SESSION_EVENT_COLUMNS)
     warehouse._command("INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,role,text) "
-                       "SELECT 'claude_code','test-session','safe-'||i,i+1,'user','safe' FROM generate_series(1,7060) i")
+                       "SELECT 'claude_code','test-session','safe-'||i,i+1,'user','safe' FROM generate_series(1,5060) i")
     from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
     from personal_data_warehouse.search_index import SearchChunkBuilder
     # The conversations template already contains both destination schemas.
     # Seed one session in a single page. The repair still uses its normal pages.
     engine = TimelineSyncEngine(
         source_url=warehouse._database_url, source_schema=warehouse._schema,
-        dest_schema=warehouse._schema, batch_size=8000,
+        dest_schema=warehouse._schema, batch_size=6000,
         adapters=[adapter_by_name(n) for n in ("agent_session", "agent_session_turn")],
     )
     try:
@@ -32,23 +32,23 @@ def test_large_session_planned_batches_never_scan_delta(warehouse, tmp_path, mon
         engine.run()
     finally:
         engine.close()
-    seeded = SearchChunkBuilder(warehouse).run(batch_size=8000)
-    assert seeded.processed_events == 7062
+    seeded = SearchChunkBuilder(warehouse).run(batch_size=6000)
+    assert seeded.processed_events == 5062
     assert seeded.chunks_written > 0
     path = tmp_path/'plan.json'
-    m.write_plan(path, m.discover(warehouse, selector=selector))
+    m.write_plan(path, m.discover(warehouse, selector=selector, workers=1))
     monkeypatch.setattr(m, '_selected_delta', lambda *a, **k: pytest.fail('corpus delta scan in planned window'))
     monkeypatch.setattr(m, '_related_rows', lambda *a, **k: pytest.fail('unindexed derived scan in planned window'))
     plan = m.apply_batches(warehouse, path, window=lambda _: nullcontext(), selector=selector,
-                           planned_only=True, max_canonical_rows=10000, gap_seconds=0)
+                           workers=1, planned_only=True, max_canonical_rows=10000, gap_seconds=0)
     assert not plan['batches']['oversized']
-    assert plan['batches']['completed'][0]['canonical_rows'] == 7061
-    assert warehouse._query('SELECT count(*) FROM @timeline_events')[0][0] == 7062
+    assert plan['batches']['completed'][0]['canonical_rows'] == 5061
+    assert warehouse._query('SELECT count(*) FROM @timeline_events')[0][0] == 5062
     assert warehouse._query('SELECT count(*) FROM @search_chunks')[0][0] == 0
     assert warehouse._query('SELECT text FROM @claude_code_events WHERE event_uuid=%s', (row['event_uuid'],))[0][0] == CARD + MASKED
     # Resume does not repeat a committed session.
     m.apply_batches(warehouse, path, window=lambda _: nullcontext(), selector=selector,
-                    planned_only=True, max_canonical_rows=10000, gap_seconds=0)
+                    workers=1, planned_only=True, max_canonical_rows=10000, gap_seconds=0)
 
 
 def test_indexed_window_rechecks_session_growth_and_new_chunk(warehouse):

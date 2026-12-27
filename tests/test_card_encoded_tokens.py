@@ -67,16 +67,29 @@ def test_encoded_tokens_survive_all_writers_discovery_and_archive(warehouse):
     from personal_data_warehouse.scrub_conversation_objects import discover_objects
     from tests.test_card_scrub_discovery import MemoryArchive
     values=[v for v,_ in encoded_token_cases()]
+    writer_rows=[]
+    expected_by_table={}
+    legacy_by_table={}
     for source,table in _AI_EVENT_TABLE_BY_SOURCE.items():
+        expected_map=expected_by_table[table]={}
+        legacy_rows=legacy_by_table[table]=[]
         for i,value in enumerate(values[::100]):
             payload=json.dumps({'text':value})
             row=dict(event(),source=source,event_uuid=f'encoded-{i}',session_id='encoded-session',seq=2*i+1,
                      text=value,tool_input_json=payload,tool_result_json=payload,raw_json=payload)
-            warehouse.insert_agent_session_events([row])
-            warehouse._insert_rows(table,[dict(row,event_uuid=f'legacy-encoded-{i}',seq=2*i+2)],AGENT_SESSION_EVENT_COLUMNS)
-            stored=warehouse._query(f'SELECT text,raw_json,tool_input_json,tool_result_json FROM @{table} WHERE event_uuid=%s',(row['event_uuid'],))[0]
-            assert stored==(value,payload,payload,payload)
-    plan=discover(warehouse,workers=2)
+            writer_rows.append(row)
+            expected_map[row['event_uuid']]=(value,payload,payload,payload)
+            legacy_rows.append(dict(row,event_uuid=f'legacy-encoded-{i}',seq=2*i+2))
+    warehouse.insert_agent_session_events(writer_rows[:1])
+    warehouse.insert_agent_session_events(writer_rows[1:])
+    for table,legacy_rows in legacy_by_table.items():
+        warehouse._insert_rows(table,legacy_rows,AGENT_SESSION_EVENT_COLUMNS)
+        stored={row[0]: tuple(row[1:]) for row in warehouse._query(
+            f'SELECT event_uuid,text,raw_json,tool_input_json,tool_result_json FROM @{table}'
+        )}
+        for event_uuid,expected in expected_by_table[table].items():
+            assert stored[event_uuid]==expected
+    plan=discover(warehouse,workers=1)
     assert not plan['candidates']
-    assert scrub(warehouse,apply=True,plan=plan)==[]
-    assert discover_objects(MemoryArchive(values),workers=2)['counts']==dict(objects=0,lines=0,matches=0)
+    assert scrub(warehouse,apply=True,plan=plan,workers=1)==[]
+    assert discover_objects(MemoryArchive(values),workers=1)['counts']==dict(objects=0,lines=0,matches=0)

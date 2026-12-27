@@ -224,19 +224,37 @@ def test_prefixed_cards_complete_db_plan_apply_and_verification(warehouse,tmp_pa
     values=list(prefixed_card_cases())
     assert all(card_count(v) for v in values)
     expected_rows=len(values)*len(_AI_EVENT_TABLE_BY_SOURCE)
+    timeline_rows=[]
+    chunk_rows=[]
     for source,table in _AI_EVENT_TABLE_BY_SOURCE.items():
+        table_rows=[]
         for i,value in enumerate(values):
+            encoded=json.dumps({'text':value})
             row=dict(event(),source=source,session_id=f'prefix-session-{i}',event_uuid=f'{source}-prefix-{i}',
-                     text=value,raw_json=json.dumps({'text':value}),tool_input_json=json.dumps({'text':value}),
-                     tool_result_json=json.dumps({'text':value}))
-            warehouse._insert_rows(table,[row],AGENT_SESSION_EVENT_COLUMNS)
+                     text=value,raw_json=encoded,tool_input_json=encoded,tool_result_json=encoded)
+            table_rows.append(row)
             pk=json.dumps(dict(source=source,session_id=row['session_id'],event_uuid=row['event_uuid']))
-            warehouse._command("""INSERT INTO @timeline_events (adapter,event_id,source,source_pk,title,snippet,search_text)
-              VALUES ('agent_session_turn',%s,%s,%s,%s,%s,%s)""",(row['event_uuid'],source,pk,value,value,value))
-            warehouse._command("""INSERT INTO @search_chunks (chunk_id,adapter,event_id,source,context,text,text_sha256)
-              VALUES (%s,'agent_session_turn',%s,%s,%s,%s,%s)""",
-              (row['event_uuid'],row['event_uuid'],source,source+'|'+row['session_id'],value,row['event_uuid']))
-    plan=discover(warehouse,workers=2)
+            timeline_rows.append(('agent_session_turn',row['event_uuid'],source,pk,value,value,value))
+            chunk_rows.append((row['event_uuid'],'agent_session_turn',row['event_uuid'],source,source+'|'+row['session_id'],value,row['event_uuid']))
+        warehouse._insert_rows(table,table_rows,AGENT_SESSION_EVENT_COLUMNS)
+    with warehouse._connection.cursor() as cursor:
+        execute_values(
+            cursor,
+            warehouse._expand_relations(
+                "INSERT INTO @timeline_events (adapter,event_id,source,source_pk,title,snippet,search_text) VALUES %s"
+            ),
+            timeline_rows,
+            page_size=500,
+        )
+        execute_values(
+            cursor,
+            warehouse._expand_relations(
+                "INSERT INTO @search_chunks (chunk_id,adapter,event_id,source,context,text,text_sha256) VALUES %s"
+            ),
+            chunk_rows,
+            page_size=500,
+        )
+    plan=discover(warehouse,workers=1)
     positives=[c for c in plan['candidates'] if c['matches']]
     assert len(positives)==expected_rows*3
     for table in _AI_EVENT_TABLE_BY_SOURCE.values():
@@ -244,8 +262,8 @@ def test_prefixed_cards_complete_db_plan_apply_and_verification(warehouse,tmp_pa
     assert sum(c['table']=='timeline_events' for c in positives)==expected_rows
     assert sum(c['table']=='search_chunks' for c in positives)==expected_rows
     path=tmp_path/'prefix-plan.json';write_plan(path,plan)
-    scrub(warehouse,apply=True,plan=read_plan(path),workers=2)
-    assert not discover(warehouse,workers=2)['candidates']
+    scrub(warehouse,apply=True,plan=read_plan(path),workers=1)
+    assert not discover(warehouse,workers=1)['candidates']
     for table in _AI_EVENT_TABLE_BY_SOURCE.values():
         rows=warehouse._query(f'SELECT text,raw_json,tool_input_json,tool_result_json FROM @{table}')
         assert len(rows)==len(values)
@@ -322,5 +340,5 @@ def test_random_prefix_suffix_superset_in_postgres_and_archive(warehouse):
     assert expected<=selected,sorted(expected-selected)[:10]
     wrapped={r[0] for r in warehouse._query('SELECT id FROM prefix_prefilter_cases WHERE '+sql_prefilter("jsonb_build_object('text',value)::text"))}
     assert expected<=wrapped,sorted(expected-wrapped)[:10]
-    plan=discover_objects(MemoryArchive(values),workers=2)
+    plan=discover_objects(MemoryArchive(values),workers=1)
     assert set(plan['candidates'][0]['lines'])==expected

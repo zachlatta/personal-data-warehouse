@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.local_test_runtime import provisions_template
 
 from personal_data_warehouse import github_sync
 from personal_data_warehouse.github_api import GitHubClient, GitHubCredential, RequestBudget, commit_row
@@ -150,11 +151,16 @@ def commit(sha, when, repo="zachlatta/demo", authored=None):
     }
 
 
+@provisions_template
+def _provision_github(wh: PostgresWarehouse) -> None:
+    wh.ensure_github_tables()
+
+
 @pytest.fixture
 def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema())
+    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
     try:
-        wh.ensure_github_tables()
+        _provision_github(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

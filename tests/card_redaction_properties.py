@@ -58,32 +58,41 @@ def unambiguous_insertion(context, pan, following, layouts, *, _layout_sets=None
     else:
         layout_tuples, layout_prefixes = _layout_sets
     value = context + pan + following
-    atoms = [(m.start(), m.end(), m[0]) for m in _DIGITS_RE.finditer(value)]
+    expected_start = len(context)
+    expected_end = expected_start + len(pan)
+    atoms = [(*m.span(), m[0]) for m in _DIGITS_RE.finditer(value)]
     n_atoms = len(atoms)
-    readings = []
+    found_expected = False
+    valid_seps = _VALID_SEPS
     for i in range(n_atoms):
         start_i, end_i, tok_i = atoms[i]
-        groups = (len(tok_i),)
+        groups = (end_i - start_i,)
         if groups not in layout_prefixes:
             continue
-        digits = tok_i
         if groups in layout_tuples:
-            if checksum_valid(digits):
-                readings.append((start_i, end_i))
+            if checksum_valid(tok_i):
+                if start_i == expected_start and end_i == expected_end and not found_expected:
+                    found_expected = True
+                else:
+                    return False
             continue
+        digits = tok_i
         prev_end = end_i
         for j in range(i + 1, n_atoms):
             start_j, end_j, tok_j = atoms[j]
-            if start_j - prev_end > 3 or value[prev_end:start_j] not in _VALID_SEPS:
+            if start_j - prev_end > 3 or value[prev_end:start_j] not in valid_seps:
                 break
-            groups += (len(tok_j),)
+            groups += (end_j - start_j,)
             if groups not in layout_prefixes:
                 break
             digits += tok_j
             prev_end = end_j
             if groups in layout_tuples and checksum_valid(digits):
-                readings.append((start_i, end_j))
-    return readings == [(len(context), len(context) + len(pan))]
+                if start_i == expected_start and end_j == expected_end and not found_expected:
+                    found_expected = True
+                else:
+                    return False
+    return found_expected
 
 
 def encoded_document(pan, replacement, depth, mixed, encoded_slash):

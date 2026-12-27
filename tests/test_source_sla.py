@@ -351,7 +351,7 @@ def test_a_source_that_could_not_be_read_is_never_ok(warehouse, device):
         assert status == "failing"
         assert "chrome" in reason and "Full Disk Access" in reason
     assert _health(warehouse)[("browser_history", scope)]["landed"] == 0
-    PipelineHealthCollector(warehouse).run()
+    _collect_pipelines(warehouse)
     [row] = warehouse._query_dicts(
         "SELECT sla_detector_status, sla_detector_reason FROM @marts_pipeline_health WHERE pipeline = 'browser_history'"
     )
@@ -579,7 +579,7 @@ def test_a_hole_behind_a_fresh_newest_row_is_reported_by_day(warehouse):
     )
 
     # The pipeline's own row on /pipelines carries the verdict and the days.
-    PipelineHealthCollector(warehouse).run()
+    _collect_pipelines(warehouse)
     [health] = warehouse._query_dicts(
         "SELECT sla_detector_status, sla_detector_reason FROM @marts_pipeline_health"
         " WHERE pipeline = 'whoop_private'"
@@ -661,7 +661,7 @@ def test_the_collector_writes_each_sources_detector_verdict_or_exemption(warehou
     now = datetime.now(tz=UTC)
     _observe(warehouse, "google_calendar", "a@x.test/primary", newest_at=now - timedelta(hours=10),
              observed_at=now)
-    PipelineHealthCollector(warehouse).run()
+    _collect_pipelines(warehouse)
     rows = {
         row["pipeline"]: row
         for row in warehouse._query_dicts(
@@ -750,9 +750,15 @@ def _every(minutes: int, *, start: datetime, end: datetime) -> list[datetime]:
     return [start + timedelta(minutes=minutes * step) for step in range(count + 1)]
 
 
+def _collect_pipelines(wh) -> None:
+    collector = PipelineHealthCollector(wh)
+    pipelines, tables = collector.collect()
+    wh.write_pipeline_health(pipelines, tables, collected_at=collector._now())
+
+
 def _verdict(wh, pipeline: str) -> tuple[str, str]:
     """The pipeline's own detector word and reason, after a collection."""
-    PipelineHealthCollector(wh).run()
+    _collect_pipelines(wh)
     row = wh._query_dicts(
         "SELECT sla_detector_status, sla_detector_reason FROM @marts_pipeline_health WHERE pipeline = %s",
         (pipeline,),
@@ -1570,7 +1576,7 @@ def test_a_blind_detector_behind_a_failing_credential_reads_failing(warehouse):
     # Claude Desktop: as blind, but nothing in its own state says why.
     _observe(warehouse, "claude_desktop", "a@x.test", newest_at=now - timedelta(days=20),
              observed_at=now - timedelta(days=2))
-    PipelineHealthCollector(warehouse).run()
+    _collect_pipelines(warehouse)
     rows = {
         row["pipeline"]: row["sla_detector_status"]
         for row in warehouse._query_dicts("SELECT pipeline, sla_detector_status FROM @marts_pipeline_health")
@@ -1593,7 +1599,7 @@ def test_a_failing_credential_does_not_override_a_detector_that_still_sees(wareh
         (now,),
     )
     _observe(warehouse, "chatgpt", "a@x.test", newest_at=None, observed_at=now)
-    PipelineHealthCollector(warehouse).run()
+    _collect_pipelines(warehouse)
     status = warehouse._query_dicts(
         "SELECT sla_detector_status FROM @marts_pipeline_health WHERE pipeline = 'chatgpt'"
     )[0]["sla_detector_status"]

@@ -27,6 +27,7 @@ from tests.test_agent_usage import _provision_agent_usage
 from tests.test_collation_health import _provision_pipeline_health
 from tests.test_conversation_card_storage import _provision_conversations
 from tests.test_finance_ledger import _provision_finance
+from tests.test_github_sync import _provision_github
 from tests.test_google_drive_source_sync import _ensure_all_table_groups as _gdrive_sync_ensure_all
 from tests.test_google_drive_source_warehouse import _ensure_all_table_groups as _gdrive_wh_ensure_all
 from tests.test_marts_layering import _provision_health, _provision_messages, _provision_voice_memos
@@ -179,6 +180,7 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         (_provision_health, "gw9017", 20),
         (_provision_slack_fingerprints, "gw9018", 20),
         (_provision_history, "gw9019", 500),
+        (_provision_github, "gw9020", 5),
     ],
     ids=[
         "_ensure_all_source_tables",
@@ -200,6 +202,7 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         "_provision_health",
         "_provision_slack_fingerprints",
         "_provision_history",
+        "_provision_github",
     ],
 )
 def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, min_relations) -> None:

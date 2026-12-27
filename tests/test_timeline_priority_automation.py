@@ -18,7 +18,8 @@ def _engine(warehouse, **kwargs):
     # All priority cases call _ensure_all_source_tables first. Repeating
     # timeline DDL here would also invalidate the worker's reusable clone.
     engine = _timeline_engine(warehouse, **kwargs)
-    engine._connect_provisioned_destination()
+    if engine._dest_conn is None:
+        engine._connect_provisioned_destination()
     return engine
 
 
@@ -2001,7 +2002,7 @@ def _walk_with_a_slow_page(warehouse, monkeypatch, *, page_seconds, run_seconds=
     )
     slow = replace(adapter, backfill_after=None, targeted_rewalk_sql=(
         "SELECT page.* FROM (" + adapter.targeted_rewalk_sql + ") page CROSS JOIN LATERAL (SELECT pg_sleep("
-        "CASE WHEN page.event_id LIKE '%%|middle|%%' THEN 30 ELSE 0 END)) stall"
+        "CASE WHEN page.event_id LIKE '%%|middle|%%' THEN 10 ELSE 0 END)) stall"
     ))
     monkeypatch.setattr(timeline, "TARGETED_PAGE_MAX_SECONDS", page_seconds, raising=False)
     engine = _engine(warehouse, adapters=[slow], batch_size=1)
@@ -2016,7 +2017,7 @@ def _walk_with_a_slow_page(warehouse, monkeypatch, *, page_seconds, run_seconds=
         error, stats = exc, exc.stats
     finally:
         engine.close()
-    assert time.monotonic() - started < 28, "one slow page held the whole run"
+    assert time.monotonic() - started < 8, "one slow page held the whole run"
     return adapter, stats, error
 
 
@@ -2032,7 +2033,7 @@ def test_a_page_that_runs_out_of_time_is_walked_again_and_never_skipped(warehous
     """The run's budget is only checked between pages, so a page whose query never
     came back held the whole sync. Postgres now ends it. The walk stays where the
     last finished page left it: not done, and no row passed over."""
-    limits = {"page_seconds": 60, "run_seconds": 8} if cut_by_run else {"page_seconds": 4}
+    limits = {"page_seconds": 60, "run_seconds": 2} if cut_by_run else {"page_seconds": 1}
     adapter, stats, error = _walk_with_a_slow_page(warehouse, monkeypatch, **limits)
     state = _walk_state(warehouse)
     assert state["backfill_done"] == 0
@@ -2043,7 +2044,7 @@ def test_a_page_that_runs_out_of_time_is_walked_again_and_never_skipped(warehous
         # Out of run, not out of order: the next pass gives the page its full time.
         assert error is None and stats[0].error == "" and state["last_error"] == ""
     else:
-        assert error is not None and "did not finish in 4 s" in state["last_error"]
+        assert error is not None and "did not finish in 1 s" in state["last_error"]
 
     healthy = _engine(warehouse, adapters=[adapter], batch_size=1)
     try:

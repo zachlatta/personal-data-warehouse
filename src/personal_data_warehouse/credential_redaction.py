@@ -537,10 +537,12 @@ def _tax_id_spans(value, masked, whole=None):
     # What another rule masks is gone on the next pass, so it is not read here.
     if masked:
         value = _cr._apply_edits(value, [(a, b, '\x03' * (b - a)) for a, b in sorted(masked)])
+    labels = _tax_labels(value)
+    if not labels and (whole is not None or '-' not in value or not _TAX_DASHED.search(value)):
+        return []
     numbers = [n for n in _tax_id_candidates(value) if whole is None or n[:2] in whole]
     if not numbers:
         return []
-    labels = _tax_labels(value)
     reaches = [_TAX_REACH[shape] if whole is None else
                _TAX_FIELD_REACH if whole[start, end] else _TAX_NUMERIC_FIELD_REACH for start, end, shape in numbers]
     near = _tax_near(value, masked, numbers, labels, reaches) if labels else {}

@@ -74,7 +74,9 @@ def _beat(wh, pipeline, device="phone-a", *, error="", exit_code=None, ago=timed
 
 
 def _pipelines(wh) -> dict[str, dict]:
-    PipelineHealthCollector(wh).run()
+    collector = PipelineHealthCollector(wh)
+    pipelines, tables = collector.collect()
+    wh.write_pipeline_health(pipelines, tables, collected_at=collector._now())
     return {
         row["pipeline"]: row
         for row in wh._query_dicts(
@@ -225,7 +227,6 @@ def test_a_device_whose_source_cannot_be_read_is_failing_until_a_run_reads_it(wa
 def test_a_refused_argon_run_export_root_is_failing_until_it_can_be_read(warehouse, app, tmp_path):  # noqa: F811
     url, posts = app
     _provision_everything(warehouse)
-    warehouse.ensure_pipeline_health_tables()
     exports = tmp_path.resolve() / "examplename" / "antigravity-sessions"
     session = "intelligence-run-0a0a0a0a-1111-4222-8333-444444444444-5e55e55e-aaaa-4bbb-8ccc-dddddddddddd"
     logs = exports / session / ".system_generated" / "logs"

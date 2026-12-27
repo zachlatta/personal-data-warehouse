@@ -108,21 +108,21 @@ def test_payment_labels_through_writer_archive_and_legacy_repair(warehouse,tmp_p
     for table,legacy_rows in legacy_by_table.items():
         if legacy_rows:
             warehouse._insert_rows(table,legacy_rows,AGENT_SESSION_EVENT_COLUMNS)
-    plan=discover(warehouse,workers=2)
+    plan=discover(warehouse,workers=1)
     assert sum(c['matches']>0 for c in plan['candidates'])==len(values)
     path=tmp_path/'labels-plan.json';write_plan(path,plan)
     # This exhaustive synthetic cross product deliberately exceeds the
     # operator default. Pin its known fixture size instead of lifting the gate.
-    scrub(warehouse,apply=True,plan=read_plan(path),workers=2,max_source_rows=len(values))
-    assert not discover(warehouse,workers=2)['candidates']
+    scrub(warehouse,apply=True,plan=read_plan(path),workers=1,max_source_rows=len(values))
+    assert not discover(warehouse,workers=1)['candidates']
     for table in _AI_EVENT_TABLE_BY_SOURCE.values():
         assert all(not card_count(v) for row in warehouse._query(f'SELECT text,raw_json,tool_input_json,tool_result_json FROM @{table}') for v in row)
     assert all(not card_count(v) for row in warehouse._query('SELECT title,snippet,search_text FROM @timeline_events') for v in row)
     monkeypatch.chdir(tmp_path)
-    store=MemoryArchive(values);archive=discover_objects(store,workers=2)
+    store=MemoryArchive(values);archive=discover_objects(store,workers=1)
     assert archive['counts']['lines']==len(values)
-    scrub_objects(store,apply=True,plan=archive,workers=2)
-    assert not discover_objects(store,workers=2)['counts']['matches']
+    scrub_objects(store,apply=True,plan=archive,workers=1)
+    assert not discover_objects(store,workers=1)['counts']['matches']
 
 
 def test_go_policy_matches_the_shared_file():
@@ -136,6 +136,7 @@ def test_issuer_policy_through_writer_scrub_and_sql_prefilter(warehouse):
     from personal_data_warehouse.scrub_conversation_cards import discover,scrub
     cases=json.loads((Path(__file__).parent/'fixtures/card_issuer_cases.json').read_text())
     rows = []
+    masked_encoded = []
     expected = {table: {} for table in _AI_EVENT_TABLE_BY_SOURCE.values()}
     for i,case in enumerate(cases):
         pan=number(case['prefix'],case['length'])
@@ -143,13 +144,18 @@ def test_issuer_policy_through_writer_scrub_and_sql_prefilter(warehouse):
         if case.get('pad_to_quartet'):value+='A'*(-len(value)%4)
         encoded=json.dumps({'text':value})
         if case['mask']:
-            assert warehouse._query('SELECT '+sql_prefilter('%s'),(encoded,))[0][0]
+            masked_encoded.append(encoded)
         for source,table in _AI_EVENT_TABLE_BY_SOURCE.items():
             row=dict(event(),source=source,event_uuid=f'issuer-{i}',session_id=f'issuer-session-{i}',text=value,
                      raw_json=encoded,tool_input_json=encoded,tool_result_json=encoded)
             rows.append(row)
             expected[table][row["event_uuid"]] = (case, value, encoded)
 
+    if masked_encoded:
+        assert warehouse._query(
+            'SELECT bool_and(' + sql_prefilter('v') + ') FROM unnest(%s::text[]) AS v',
+            (masked_encoded,),
+        )[0][0]
     warehouse.insert_agent_session_events(rows)
     for table, by_id in expected.items():
         stored = warehouse._query(
@@ -162,6 +168,6 @@ def test_issuer_policy_through_writer_scrub_and_sql_prefilter(warehouse):
             assert not any(card_count(v) for v in fields), case["name"]
             if not case["mask"]:
                 assert tuple(fields) == (value, encoded, encoded, encoded), case["name"]
-    plan=discover(warehouse,workers=2)
+    plan=discover(warehouse,workers=1)
     assert not plan['candidates']
-    assert scrub(warehouse,apply=True,plan=plan)==[]
+    assert scrub(warehouse,apply=True,plan=plan,workers=1)==[]

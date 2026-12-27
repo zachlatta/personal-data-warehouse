@@ -283,7 +283,7 @@ def gateway_run(tmp_path, runs_volume):
     token_file.touch(mode=0o600)
     token_file.write_text(STUB_TOKEN + "\n", encoding="utf-8")
 
-    def run(gateway: StubModelGateway, *, on_container=lambda name: None):
+    def run(gateway: StubModelGateway, *, on_container=lambda name: None, max_retries: int | None = None):
         settings_file = tmp_path / "live-agent-gateway.env"
         settings_file.write_text(
             f"{GATEWAY_BASE_URL_ENV}={gateway.base_url()}\n{GATEWAY_TOKEN_FILE_ENV}={token_file}\n", encoding="utf-8"
@@ -292,11 +292,26 @@ def gateway_run(tmp_path, runs_volume):
         config = prepare_subscription_agent(config, {}, settings_file=settings_file)
         request = AgentRunRequest(prompt="stub smoke", schema=SMOKE_SCHEMA, task_type="stub_gateway_smoke_test")
         on_container(agent_container_name(request.run_id))
+        codex_home_mount: list[str] = []
+        if max_retries is not None:
+            codex_home = tmp_path / f"codex-home-{request.run_id}"
+            codex_home.mkdir()
+            codex_home.chmod(0o777)
+            codex_cfg = codex_home / "config.toml"
+            codex_cfg.write_text(
+                f"[model_providers.gateway]\nrequest_max_retries = {max_retries}\nstream_max_retries = {max_retries}\n",
+                encoding="utf-8",
+            )
+            codex_cfg.chmod(0o644)
+            codex_home_mount = ["--mount", f"type=bind,src={codex_home},dst=/tmp/agent-codex-home"]
         commands: list[list[str]] = []
 
         def recording_run(command, **kwargs):
-            commands.append(list(command))
-            return subprocess.run(command, **kwargs)
+            cmd = list(command)
+            if codex_home_mount and len(cmd) >= 2 and cmd[0] == "docker" and cmd[1] == "run":
+                cmd[2:2] = codex_home_mount
+            commands.append(cmd)
+            return subprocess.run(cmd, **kwargs)
 
         result = run_subscription_smoke(
             config, request, runner_factory=lambda item: ContainerAgentRunner(item, runner=recording_run)
@@ -385,7 +400,7 @@ def test_live_gateway_run_that_reads_the_token_file_is_redacted_and_fails(gatewa
 def test_live_gateway_refusal_is_a_failed_run_and_not_a_skip(gateway_run, accepted_token, status) -> None:
     with StubModelGateway(token=accepted_token, status=status) as gateway:
         try:
-            result, left_behind = gateway_run(gateway)
+            result, left_behind = gateway_run(gateway, max_retries=0)
         except pytest.skip.Exception as skipped:
             pytest.fail(f"a gateway failure was skipped: {skipped}")
 

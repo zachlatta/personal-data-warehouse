@@ -509,7 +509,7 @@ def test_android_wrapper_timeout_stops_process_tree_and_waits_for_pdw_exit(tmp_p
         deadline = time.monotonic() + 5.0
         while not (fake_dir / "ready").exists():
             assert time.monotonic() < deadline, "fake pdw did not reach ready state"
-            time.sleep(0.05)
+            time.sleep(0.01)
 
         pids = [int((fake_dir / f"{name}.pid").read_text()) for name in ("pdw", "child_term", "child_stubborn")]
         lock_file = fake_dir / "run.lock"
@@ -696,32 +696,41 @@ def test_recorder_supervisor_retries_settled_audio_without_another_write(tmp_pat
  pdw_post_heartbeat() { :; }
 ''')
     fake = commands / "fake"
-    fake.write_text('''#!/usr/bin/env python3
-import os, pathlib, signal, sys, time
-s = pathlib.Path(os.environ["PDW_GOOGLE_RECORDER_STATE_DIR"])
-n = int((s / "clock").read_text())
-cmd = pathlib.Path(sys.argv[0]).name
-if cmd == "getprop": print("1")
-elif cmd == "date": print(n)
-elif cmd == "inotifyd": time.sleep(60)
-elif cmd == "sleep":
-    n += int(sys.argv[1])
+    fake.write_text('''#!/bin/sh
+s="$PDW_GOOGLE_RECORDER_STATE_DIR"
+read -r n < "$s/clock"
+cmd="${0##*/}"
+case "$cmd" in
+  getprop) echo 1 ;;
+  date) echo "$n" ;;
+  inotifyd) exec /bin/sleep 60 ;;
+  sleep)
+    n=$((n + $1))
     # Fast-forward idle time to the recovery floor; no writes occur here.
-    if n == 1024: n = 1322
-    (s / "clock").write_text(str(n))
-    if n == 1002: (s / "due").touch()
-    if n == 1016:
-        (s / "paused").touch(); (s / "due").touch()
-    if n == 1022: (s / "paused").unlink()
-    if n >= 1330: os.kill(os.getppid(), signal.SIGTERM)
-elif cmd == "pdw":
-    with (s / "runs").open("a") as f: f.write(str(n) + "\\n")
-    if n == 1008:
-        # A save during the synchronous upload must not be erased afterwards.
-        (s / "due").touch(); (s / "clock").write_text(str(n + 2))
-    print("Google Recorder upload complete: audio=0 sidecars=0 in_progress=%d unsettled=%d missing_audio=0" %
-          (int(n < 1002), 12 if n in (1004, 1012) else int(1002 <= n < 1007)))
-    if n == 1012: sys.exit(1)
+    [ "$n" -eq 1024 ] && n=1322
+    printf "%s" "$n" > "$s/clock"
+    [ "$n" -eq 1002 ] && : > "$s/due"
+    if [ "$n" -eq 1016 ]; then : > "$s/paused"; : > "$s/due"; fi
+    [ "$n" -eq 1022 ] && rm -f "$s/paused"
+    [ "$n" -ge 1330 ] && kill -TERM "$PPID"
+    ;;
+  pdw)
+    printf "%s\n" "$n" >> "$s/runs"
+    if [ "$n" -eq 1008 ]; then
+      # A save during the synchronous upload must not be erased afterwards.
+      : > "$s/due"
+      printf "%s" "$((n + 2))" > "$s/clock"
+    fi
+    in_progress=0; [ "$n" -lt 1002 ] && in_progress=1
+    unsettled=0
+    if [ "$n" -eq 1004 ] || [ "$n" -eq 1012 ]; then unsettled=12
+    elif [ "$n" -ge 1002 ] && [ "$n" -lt 1007 ]; then unsettled=1
+    fi
+    printf "Google Recorder upload complete: audio=0 sidecars=0 in_progress=%d unsettled=%d missing_audio=0\n" "$in_progress" "$unsettled"
+    [ "$n" -eq 1012 ] && exit 1
+    ;;
+esac
+exit 0
 ''')
     fake.chmod(0o755)
     for name in ("getprop", "date", "inotifyd", "sleep", "pdw"):
@@ -917,7 +926,10 @@ def test_a_reader_that_dies_at_once_is_retried_every_five_seconds_with_bounded_l
     script(stubs / "cmd", "exit 0\n")
     script(stubs / "settings", "exit 0\n")
     script(stubs / "timeout", 'shift; exec "$@"\n')
-    script(stubs / "sleep", f'echo "sleep $1" >> {trace}\nexec /bin/sleep 0.002\n')
+    script(
+        stubs / "sleep",
+        f'if [ "$1" = "5" ]; then echo "sleep 5" >> {trace}; exit 0; fi\nexec /bin/sleep 0.05\n',
+    )
     script(module / "bin/android-notifications-upload-android", "exit 1\n")
     noise = "x" * 4000
     if pdw == "exits at once":

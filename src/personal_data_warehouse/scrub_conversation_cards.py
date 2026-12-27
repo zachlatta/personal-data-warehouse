@@ -21,13 +21,13 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from psycopg2.extras import Json, execute_batch
+from psycopg2.extras import Json, execute_batch, execute_values
 import psycopg2
 
 from personal_data_warehouse import tax_id_copies
 from personal_data_warehouse.card_scrub_selector import ScrubSelector, resolve_selector, add_selector_arguments
 from personal_data_warehouse.card_redaction import sensitive_count, is_card, redact_row
-from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES, default_postgres_application_name
+from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES, _postgres_type, default_postgres_application_name
 from personal_data_warehouse.card_prefilter import ConfirmationPool, count_row, default_workers, sql_prefilter
 
 
@@ -379,7 +379,7 @@ def write_plan(path, plan):
     _validate_plan(plan)
     fd = os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,'w') as stream:
-        json.dump(plan,stream)
+        json.dump(plan,stream,separators=(',',':'))
 
 
 def _checkpoint(path, plan):
@@ -390,7 +390,7 @@ def _checkpoint(path, plan):
     temporary=Path(name)
     try:
         with os.fdopen(fd,'w') as stream:
-            json.dump(plan,stream)
+            json.dump(plan,stream,separators=(',',':'))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -916,8 +916,15 @@ def _apply_plan(warehouse, plan, page_size, workers, selector=None, *, planned_o
     event_keys = {(row['adapter'],row['event_id']) for (table,_),row in current.items() if table in DERIVED}
     for table in DERIVED:
         if not sessions and not event_keys: break
-        related=(_indexed_related(warehouse,table,event_keys) if planned_only else
-                 _related_rows(warehouse,table,sessions,event_keys,delta=plan['watermarks']))
+        if planned_only:
+            lookup_keys = (
+                [k for k in event_keys if ('timeline_events', k) not in current]
+                if table == 'timeline_events'
+                else event_keys
+            )
+            related = _indexed_related(warehouse, table, lookup_keys) if lookup_keys else []
+        else:
+            related = _related_rows(warehouse,table,sessions,event_keys,delta=plan['watermarks'])
         for row in related:
             current[table,tuple(row[k] for k in POSTGRES_TABLES[table].primary_key)] = row
             event_keys.add((row['adapter'],row['event_id']))
@@ -953,9 +960,15 @@ def _apply_plan(warehouse, plan, page_size, workers, selector=None, *, planned_o
                     updates.setdefault((table,tuple(columns)),[]).append(params)
     for (table,columns),params in updates.items():
         keys=POSTGRES_TABLES[table].primary_key
-        sql=f'UPDATE @{table} SET '+','.join(f'{k}=%s' for k in columns)+' WHERE '+' AND '.join(f'{k}=%s' for k in keys)
+        all_cols=(*columns,*keys)
+        aliases=tuple(f'c{i}' for i in range(len(all_cols)))
+        template='('+','.join(f'%s::{_postgres_type(c)}' for c in all_cols)+')'
+        assignments=','.join(f'{c}=v.{a}' for c,a in zip(columns,aliases,strict=False))
+        where=' AND '.join(f'target.{k}=v.{a}' for k,a in zip(keys,aliases[len(columns):],strict=True))
+        alias_list=','.join(aliases)
+        sql=f'UPDATE @{table} AS target SET {assignments} FROM (VALUES %s) AS v({alias_list}) WHERE {where}'
         with warehouse._connection.cursor() as cursor:
-            execute_batch(cursor,warehouse._expand_relations(sql),params,page_size=100)
+            execute_values(cursor,warehouse._expand_relations(sql),params,template=template,page_size=500)
     if not active: return
     old_timeline = []; chunks = []
     for (table,_),row in current.items():

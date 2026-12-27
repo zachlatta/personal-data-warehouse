@@ -15,24 +15,48 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 CARD_POLICY = json.loads(Path(__file__).with_name('card_policy.json').read_text())
+_ATTACHED_LABELS = frozenset(CARD_POLICY['attached_labels'])
 _LITERAL_ATTACHED_LABELS = frozenset(CARD_POLICY['literal_attached_labels'])
 _PAYMENT_LABELS = '(?:' + '|'.join(re.escape(label) for label in CARD_POLICY['attached_labels']) + '|' + CARD_POLICY['payment_label_pattern'] + ')'
 _FIELD_SEPARATOR = CARD_POLICY['payment_field_separator_pattern']
 _PAYMENT_AFTER = re.compile(r'(?i)^(?:[\s/|;#=&+,:\-\x22\x27]{1,24}|-[A-Za-z]{1,16}[ \t]+)'+_PAYMENT_LABELS+_FIELD_SEPARATOR+r'[0-9]')
 _PAYMENT_BEFORE = re.compile(r'(?i)(?:^|[^A-Za-z0-9_])'+_PAYMENT_LABELS+_FIELD_SEPARATOR+'$')
+_WORD_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_')
+_ENCODED_CHARS = _WORD_CHARS | frozenset('+/=-')
+_ISSUER_RULES_BY_LEN: dict[int, tuple[tuple[str, tuple[tuple[int, str, str], ...]], ...]] = {}
+for _rule in CARD_POLICY['issuers']:
+    _ranges = tuple((len(low), low, high) for low, high in _rule['ranges'])
+    for _length in _rule['lengths']:
+        _ISSUER_RULES_BY_LEN[_length] = _ISSUER_RULES_BY_LEN.get(_length, ()) + ((_rule['name'], _ranges),)
+_ISSUER_RANGES_BY_LEN: dict[int, tuple[tuple[int, str, str], ...]] = {
+    _length: tuple(r for _, ranges in _rules for r in ranges)
+    for _length, _rules in _ISSUER_RULES_BY_LEN.items()
+}
 
 
 def card_brands(digits):
-    return {rule['name'] for rule in CARD_POLICY['issuers'] if len(digits) in rule['lengths']
-            and any(low <= digits[:len(low)] <= high for low,high in rule['ranges'])}
+    rules = _ISSUER_RULES_BY_LEN.get(len(digits))
+    if not rules:
+        return set()
+    return {name for name, ranges in rules if any(low <= digits[:plen] <= high for plen, low, high in ranges)}
+
+
+def _has_card_brand(digits):
+    ranges = _ISSUER_RANGES_BY_LEN.get(len(digits))
+    if not ranges:
+        return False
+    for plen, low, high in ranges:
+        if low <= digits[:plen] <= high:
+            return True
+    return False
 
 
 def _word_char(char):
-    return char.isascii() and (char.isalnum() or char == '_')
+    return char in _WORD_CHARS
 
 
 def _encoded_char(char):
-    return _word_char(char) or char in '+/=-'
+    return char in _ENCODED_CHARS
 
 
 def encoded_token(value):
@@ -57,22 +81,24 @@ def encoded_token(value):
 
 def card_token_boundary(value,start,end):
     # Payment fields establish context; path segments such as /pan/ do not.
+    n = len(value)
+    encoded_chars = _ENCODED_CHARS
     left=start
-    while left and _encoded_char(value[left-1]):left-=1
+    while left and value[left-1] in encoded_chars:left-=1
     right=end
-    while right<len(value) and _encoded_char(value[right]):right+=1
+    while right<n and value[right] in encoded_chars:right+=1
     payment_after=bool(_PAYMENT_AFTER.search(value[end:end+128]))
     prefix=value[left:start].lower()
-    attached=prefix in CARD_POLICY['attached_labels']
+    attached=prefix in _ATTACHED_LABELS
     if prefix in _LITERAL_ATTACHED_LABELS and (right==end or payment_after):return True
-    if payment_after and (left==start or attached or prefix.rstrip('/-') in CARD_POLICY['attached_labels']):return True
+    if payment_after and (left==start or attached or prefix.rstrip('/-') in _ATTACHED_LABELS):return True
     if _PAYMENT_BEFORE.search(value[max(0,start-128):start]):return True
     # Ordinary identifiers still need protection even when they are not base64.
     # Only exact recognised labels may be attached to a card value.
     if (attached and right==end or
-            left==start and value[end:right].lower() in CARD_POLICY['attached_labels']):
+            left==start and value[end:right].lower() in _ATTACHED_LABELS):
         return not encoded_token(value[left:right])
-    if start and _word_char(value[start-1]) or end<len(value) and _word_char(value[end]):return False
+    if start and value[start-1] in _WORD_CHARS or end<n and value[end] in _WORD_CHARS:return False
     return not encoded_token(value[left:right])
 
 _LABEL = r'(?:cvv2?|cvc2?|cid|csc|cvd|cvn|(?:security|card)[ _-]*code)'
@@ -102,6 +128,19 @@ _VALID_SEPS = frozenset(
     a + b + c for a in (' ', '-') for b in ('', ' ', '-') for c in ('', ' ', '-')
 )
 _LUHN_DOUBLE = (0, 2, 4, 6, 8, 1, 3, 5, 7, 9)
+_CARD_FIRST_LENS = frozenset(layout[0] for layout in _CARD_LAYOUTS)
+_CARD_SINGLE_LENS = frozenset(range(13, 20))
+
+
+def _luhn_digits(digits: str) -> bool:
+    total = 0
+    double = False
+    luhn = _LUHN_DOUBLE
+    for ch in reversed(digits):
+        d = ord(ch) - 48
+        total += luhn[d] if double else d
+        double = not double
+    return total % 10 == 0
 
 
 def standalone_end(value: str, end: int) -> bool:
@@ -119,33 +158,38 @@ def card_spans(value: str, *, merge=True):
     neighbouring phone/date/time interpretations. No speculative token veto
     may suppress it, and no layout-free concatenation may invent a card.
     """
-    atoms = [(m.start(), m.end(), m[0]) for m in _DIGITS.finditer(value)]
+    atoms = [(*m.span(), m[0]) for m in _DIGITS.finditer(value)]
     if not atoms:
         return
     n_atoms = len(atoms)
     readings = set()
+    first_lens = _CARD_FIRST_LENS
+    single_lens = _CARD_SINGLE_LENS
+    layouts = _CARD_LAYOUTS
+    prefixes = _CARD_LAYOUT_PREFIXES
+    valid_seps = _VALID_SEPS
     for i in range(n_atoms):
         start_i, end_i, tok_i = atoms[i]
-        len_i = len(tok_i)
-        groups = (len_i,)
-        if groups not in _CARD_LAYOUT_PREFIXES:
+        len_i = end_i - start_i
+        if len_i not in first_lens:
             continue
-        digits = tok_i
-        if groups in _CARD_LAYOUTS:
-            if is_card(digits) and card_brands(digits) and card_token_boundary(value, start_i, end_i):
+        if len_i in single_lens:
+            if _has_card_brand(tok_i) and _luhn_digits(tok_i) and card_token_boundary(value, start_i, end_i):
                 readings.add((start_i, end_i))
             continue
+        groups = (len_i,)
+        digits = tok_i
         prev_end = end_i
         for j in range(i + 1, n_atoms):
             start_j, end_j, tok_j = atoms[j]
-            if start_j - prev_end > 3 or value[prev_end:start_j] not in _VALID_SEPS:
+            if start_j - prev_end > 3 or value[prev_end:start_j] not in valid_seps:
                 break
-            groups += (len(tok_j),)
-            if groups not in _CARD_LAYOUT_PREFIXES:
+            groups += (end_j - start_j,)
+            if groups not in prefixes:
                 break
             digits += tok_j
             prev_end = end_j
-            if (groups in _CARD_LAYOUTS and is_card(digits) and card_brands(digits)
+            if (groups in layouts and _has_card_brand(digits) and _luhn_digits(digits)
                     and card_token_boundary(value, start_i, end_j)):
                 readings.add((start_i, end_j))
     if not readings:

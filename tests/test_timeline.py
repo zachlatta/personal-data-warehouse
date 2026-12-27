@@ -11,7 +11,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.local_test_runtime import active_database, provisions_template
 
 from personal_data_warehouse.github_api import comment_row, commit_row, event_row, issue_row
 from personal_data_warehouse.postgres import POSTGRES_INDEXES, POSTGRES_TABLES, PostgresWarehouse
@@ -861,12 +861,21 @@ def test_adapter_queries_run_against_the_real_schema(warehouse):
 
 
 def _engine(warehouse, dest_schema: str | None = None, **kwargs) -> TimelineSyncEngine:
-    return TimelineSyncEngine(
+    engine = TimelineSyncEngine(
         source_url=_postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=dest_schema or warehouse._schema,
         **kwargs,
     )
+    if dest_schema is None:
+        active = active_database()
+        if (
+            active is not None
+            and active.provisioner is _ensure_all_source_tables
+            and active.provisioned
+        ):
+            engine._connect_provisioned_destination()
+    return engine
 
 
 _NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -3423,21 +3432,39 @@ def test_gmail_person_relays_and_specific_requests_are_attention_not_bulk(wareho
 
 def _gmail_tiers(warehouse, messages: list[dict]) -> dict[str, str]:
     """Each message's tier, all of it addressed to Zach, by message id."""
+    from psycopg2.extras import execute_values
+
     _ensure_all_source_tables(warehouse)
-    for message in messages:
-        headers = [{"name": name, "value": value} for name, value in message.get("headers", {}).items()]
-        warehouse._command(
-            "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
-            "body_text,label_ids,to_addresses,cc_addresses,payload_json,rfc822_message_id,synced_at)"
-            " VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (
-                message["id"], message.get("thread", message["id"]), message.get("at", _NOW), message["from"],
-                message["subject"], message.get("snippet", message.get("body", ""))[:200], message.get("body", ""),
-                message.get("labels", ["CATEGORY_PERSONAL"]), message.get("to", ["z@x.test"]),
-                message.get("cc", []), json.dumps({"payload": {"headers": headers}}),
-                message.get("rfc822_message_id", ""), _NOW,
-            ),
+    rows = [
+        (
+            "z@x.test",
+            message["id"],
+            message.get("thread", message["id"]),
+            message.get("at", _NOW),
+            message["from"],
+            message["subject"],
+            message.get("snippet", message.get("body", ""))[:200],
+            message.get("body", ""),
+            message.get("labels", ["CATEGORY_PERSONAL"]),
+            message.get("to", ["z@x.test"]),
+            message.get("cc", []),
+            json.dumps({"payload": {"headers": [{"name": name, "value": value} for name, value in message.get("headers", {}).items()]}}),
+            message.get("rfc822_message_id", ""),
+            _NOW,
         )
+        for message in messages
+    ]
+    if rows:
+        with warehouse._connection.cursor() as cursor:
+            execute_values(
+                cursor,
+                warehouse._expand_relations(
+                    "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
+                    "body_text,label_ids,to_addresses,cc_addresses,payload_json,rfc822_message_id,synced_at) VALUES %s"
+                ),
+                rows,
+                page_size=500,
+            )
     engine = _engine(warehouse, adapters=[adapter_by_name("gmail_email")])
     try:
         engine.run()

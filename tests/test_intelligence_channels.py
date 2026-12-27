@@ -223,9 +223,8 @@ def _state(warehouse) -> dict:  # noqa: F811
     return warehouse.load_intelligence_sync_state(account=ACCOUNT)
 
 
-@pytest.fixture()
-def fleet(upstream):
-    upstream.run("""
+def _seed_fleet(stand_in: Upstream) -> Upstream:
+    stand_in.run("""
         CREATE TABLE hosts (name text, last_seen timestamptz, lifecycle text, archived_at timestamptz,
                             intermittent boolean, online_since timestamptz);
         CREATE TABLE host_status (name text, online boolean);
@@ -238,9 +237,14 @@ def fleet(upstream):
         CREATE TABLE workflow_runs (id uuid, finished_at timestamptz);
     """)
     for name in ("host-alpha", "host-beta"):
-        upstream.add("hosts", name=name, last_seen=NOW, lifecycle="ready", intermittent=False)
-        upstream.add("host_status", name=name, online=False)
-    return upstream
+        stand_in.add("hosts", name=name, last_seen=NOW, lifecycle="ready", intermittent=False)
+        stand_in.add("host_status", name=name, online=False)
+    return stand_in
+
+
+@pytest.fixture()
+def fleet(upstream):
+    return _seed_fleet(upstream)
 
 
 def test_host_inventory_requires_tool_output_or_a_real_container_session(warehouse, fleet):  # noqa: F811
@@ -299,8 +303,19 @@ def test_only_completed_removal_of_the_current_host_counts(warehouse, fleet):  #
 
 
 @pytest.mark.parametrize("online", [True, False, None])
-def test_removed_host_final_look_uses_the_last_live_snapshot(warehouse, fleet, online):  # noqa: F811
+def test_removed_host_final_look_uses_the_last_live_snapshot(warehouse, online):  # noqa: F811
     _provision_everything(warehouse)
+    fleet = Upstream(warehouse._database_url)
+    fleet.add_bot(ALPHA, "alpha")
+    fleet.add_bot(BETA, "beta")
+    _seed_fleet(fleet)
+    try:
+        _run_removed_host_final_look(warehouse, fleet, online)
+    finally:
+        fleet.close()
+
+
+def _run_removed_host_final_look(warehouse, fleet, online):
     runner = IntelligenceSyncRunner(warehouse=warehouse, client=fleet, account="a@x.test")
     snapshot = NOW + timedelta(hours=1)
     removed = snapshot + timedelta(minutes=4)
