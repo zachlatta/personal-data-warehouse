@@ -17,6 +17,7 @@ import uuid
 import pytest
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.lock_waits import waits_for_a_lock
 
 from personal_data_warehouse.postgres import PostgresWarehouse, _jsonb_param
 from personal_data_warehouse.upstream_mutation_policy import (
@@ -100,7 +101,11 @@ def _seed_policy_approved_request(wh: PostgresWarehouse, *, heat: float = 55.0, 
 
 
 def _claim(wh: PostgresWarehouse) -> list[dict]:
-    return wh.claim_approved_upstream_mutations(limit=10, claimed_by=CLAIMER, providers=["resideo"])
+    # As the worker asset claims (defs/upstream_mutations.py). Ensuring the tables
+    # here would wait for a writer's open transaction itself, before any policy lock.
+    return wh.claim_approved_upstream_mutations(
+        limit=10, claimed_by=CLAIMER, providers=["resideo"], ensure_tables=False
+    )
 
 
 def _request(wh: PostgresWarehouse, request_id: str) -> dict:
@@ -327,8 +332,7 @@ def test_a_policy_off_committing_while_the_claim_waits_sends_the_change_back(war
         result: dict[str, object] = {}
         claimer = threading.Thread(target=lambda: result.setdefault("claimed", _claim(warehouse)))
         claimer.start()
-        claimer.join(timeout=0.5)
-        assert claimer.is_alive(), "the claim did not wait for the policy's lock"
+        assert waits_for_a_lock(claimer), "the claim did not wait for the policy's lock"
         writer._command("COMMIT")
         claimer.join(timeout=10)
         assert result["claimed"] == []
@@ -364,8 +368,7 @@ def test_a_policy_off_started_during_the_claim_waits_and_does_not_stop_that_writ
         assert checked.wait(timeout=10)
         off = threading.Thread(target=lambda: (_policy_off_holding_the_lock(writer), writer._command("COMMIT")))
         off.start()
-        off.join(timeout=0.5)
-        assert off.is_alive(), "the switch-off did not wait for the claim's lock"
+        assert waits_for_a_lock(off), "the switch-off did not wait for the claim's lock"
         release.set()
         claimer.join(timeout=10)
         off.join(timeout=10)
@@ -397,8 +400,7 @@ def test_a_first_kill_switch_row_committing_while_the_claim_waits_wins(warehouse
         result: dict[str, object] = {}
         claimer = threading.Thread(target=lambda: result.setdefault("claimed", _claim(warehouse)))
         claimer.start()
-        claimer.join(timeout=0.5)
-        assert claimer.is_alive(), "the claim did not wait for the kill switch's lock"
+        assert waits_for_a_lock(claimer), "the claim did not wait for the kill switch's lock"
         writer._command("COMMIT")
         claimer.join(timeout=10)
         assert result["claimed"] == []

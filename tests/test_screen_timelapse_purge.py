@@ -40,6 +40,7 @@ from personal_data_warehouse.screen_timelapse_purge import (
 )
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TimelineSyncEngine
 from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.lock_waits import waits_for_a_lock
 from tests.test_marts_layering import _postgres_url
 from tests.test_upstream_mutations_postgres import _seed_mutation_request
 
@@ -512,7 +513,7 @@ def test_a_reading_racing_the_purge_waits_for_it_and_then_writes_nothing(warehou
             writer.start()
             # The write waits on the purge's row lock instead of reading
             # the frame as still there.
-            assert not written.wait(1.0)
+            assert waits_for_a_lock(writer)
             cursor.execute("COMMIT")
         writer.join(10)
         assert written.is_set()

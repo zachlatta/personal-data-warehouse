@@ -896,10 +896,19 @@ func TestIntegrationBouncingARevokedRequestNeverDeadlocksAgainstACancel(t *testi
 	}()
 	var res result
 	finished := false
-	select {
-	case res = <-done:
-		finished = true
-	case <-time.After(500 * time.Millisecond):
+	// The claim ends by itself; one that waited for M0 would deadlock below. A
+	// pause instead could end before a busy machine has let the claim start.
+	for blocked := false; !finished && !blocked; {
+		select {
+		case res = <-done:
+			finished = true
+		case <-time.After(5 * time.Millisecond):
+			if err := worker.db.QueryRowContext(claimCtx, `
+				SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+				 WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	// The cancel now asks for M1, in (request_index, id) order.
 	lockCtx, lockCancel := context.WithTimeout(ctx, 10*time.Second)

@@ -29,6 +29,7 @@ from personal_data_warehouse.timeline import (
     agent_environment_preamble_sql,
 )
 from tests.local_test_runtime import provisions_template
+from tests.lock_waits import waits_for_a_lock
 from tests.test_postgres_warehouse import _default_row, _postgres_url, warehouse  # noqa: F401 - fixture
 
 SOURCES = tuple(_AI_EVENT_TABLE_BY_SOURCE)
@@ -437,7 +438,7 @@ def test_concurrent_writers_of_one_session_both_land(warehouse):
 
         worker = threading.Thread(target=run)
         worker.start()
-        assert not done.wait(1.0), "the second writer did not wait for the first"
+        assert waits_for_a_lock(worker), "the second writer did not wait for the first"
         first.commit()
         assert done.wait(30)
         worker.join()
