@@ -34,7 +34,7 @@ import yaml
 from dotenv import load_dotenv
 
 from personal_data_warehouse.pipeline_health import PIPELINES, TABLE_PIPELINES
-from personal_data_warehouse.postgres import (
+from personal_data_warehouse.search_functions import (
     SEARCH_SOURCE_DEFS,
     SEARCH_TEXT_HIGH_VOLUME_SOURCES,
     SEARCH_TEXT_LOW_VOLUME_ADAPTERS,
@@ -1378,12 +1378,12 @@ def test_sql_sentence_detector_uses_the_same_function_words_as_the_app() -> None
 
     import re
 
-    import personal_data_warehouse.postgres as postgres_module
+    from personal_data_warehouse import search_functions
 
     go = (REPO_ROOT / "app" / "internal" / "query" / "search.go").read_text(encoding="utf-8")
     block = go.split("var searchSentenceWords = map[string]bool{", 1)[1].split("}", 1)[0]
     go_words = set(re.findall(r'"([a-z]+)": true', block))
-    assert go_words == set(postgres_module.SEARCH_SENTENCE_WORDS)
+    assert go_words == set(search_functions.SEARCH_SENTENCE_WORDS)
 
 
 def test_only_the_dagster_image_owns_index_definitions() -> None:

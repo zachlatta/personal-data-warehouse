@@ -43,8 +43,8 @@ and the index definitions are still in `postgres.py`.
   (`SEARCH_TEXT_SCORE_SCAN_CHARS` is one) changes the SQL but not the signature, so a deployment
   keeps the old function: list a setting there before you add or retune it.
 - **To change a setting in a running process or a test, set it on `search_functions`.**
-  `postgres.py` re-exports the names other modules import from it, and those are copies: setting
-  one there changes neither the SQL nor the signature.
+  Import a setting from there too. The same names in `postgres.py` are copies: setting one there
+  changes neither the SQL nor the signature.
 
 To run the tests of this area:
 

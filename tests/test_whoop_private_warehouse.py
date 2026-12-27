@@ -29,12 +29,11 @@ from tests.local_test_runtime import provisions_template
 from personal_data_warehouse.postgres import (
     POSTGRES_INDEXES,
     POSTGRES_TABLES,
-    SEARCH_SOURCE_ALIASES,
-    SEARCH_SOURCE_DEFS,
     PostgresWarehouse,
     _postgres_type,
 )
 from personal_data_warehouse.relations import CATALOG, relation
+from personal_data_warehouse.search_functions import SEARCH_SOURCE_ALIASES, SEARCH_SOURCE_DEFS
 from personal_data_warehouse.whoop_private_sync import (
     WHOOP_PRIVATE_COLLECTIONS,
     WhoopPrivateSyncRunner,

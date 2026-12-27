@@ -9,8 +9,8 @@ A setting it does not list can change the SQL without a rebuild. When to rebuild
 the prewarm and the indexes stay in ``postgres.py``.
 
 **Patch a setting here, never on ``postgres.py``.** Both methods read these names
-from this module. ``postgres.py`` re-exports the ones its callers import, and those
-are copies: setting one there changes neither the SQL nor the signature.
+from this module. Import them from here too: the same names in ``postgres.py`` are
+copies, and setting one there changes neither the SQL nor the signature.
 ``tests/test_search_functions.py`` checks that.
 
 This module never imports ``postgres.py``, not even for a type: that would be a

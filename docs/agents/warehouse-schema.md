@@ -3,6 +3,29 @@
 The layers and the catalog are in
 [AGENTS.md](../../AGENTS.md#warehouse-schema-layout). This is the detail behind them.
 
+## Where the code is
+
+The top level of `src/personal_data_warehouse/`, by what a file is for:
+
+| files | what they hold |
+| --- | --- |
+| `warehouse_catalog.json`, `warehouse_catalog.py`, `relations.py` | every managed object's name and schema, and the `@marker` expansion |
+| `schema.py` | the column lists |
+| `postgres.py` | `PostgresWarehouse`: the table specs, indexes, `ensure_*` methods, reads and writes |
+| `finance_views.py`, `pipeline_health_views.py`, `search_functions.py` | the SQL of one area each, in a class `PostgresWarehouse` inherits |
+| `pipeline_health.py`, `source_sla.py` | which pipeline feeds each table, and the SLA of each source |
+| the `timeline` module | the timeline adapters, their priority tiers and the sync engine |
+| `search_index.py` | the chunks and embeddings behind hybrid search |
+| `*_api.py`, `*_auth.py`, `*_sync.py` | a provider's client, its sign-in, and the poller that writes its `base_*` tables |
+| `*_drive_ingest.py` | promotes a device's uploaded files from the Drive inbox into `base_*` tables |
+| `*_enrichment.py`, `*_transcription.py`, `*_extraction.py`, `*_ledger.py` | passes and helpers that produce `derived_*` rows |
+| `*_mutations.py`, `upstream_mutation_*.py` | reviewed changes to outside accounts |
+| `config.py`, `definitions.py`, `defs/` | settings, and the Dagster assets, sensors and schedules that run the rest |
+
+`postgres.py` is being split by area and may not grow: `test_postgres_py_does_not_grow_back` says
+where new code belongs. A new area gets a module like `finance_views.py`, whose class holds the
+methods that only publish views. Methods that create tables stay in `postgres.py`.
+
 ## Absence is the epoch, not NULL
 
 Warehouse columns are overwhelmingly `NOT NULL`, and the `TableSpec` layer in `postgres.py`

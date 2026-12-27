@@ -15,11 +15,9 @@ from dotenv import load_dotenv
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.local_test_runtime import provisions_template
 
-from personal_data_warehouse.postgres import (
-    SEARCH_EMBEDDING_DIMENSIONS,
-    PostgresWarehouse,
-)
-from personal_data_warehouse.postgres import TIMELINE_HEAP_RESIDENCY_FLOOR
+from personal_data_warehouse.pipeline_health_views import TIMELINE_HEAP_RESIDENCY_FLOOR
+from personal_data_warehouse.postgres import PostgresWarehouse
+from personal_data_warehouse.search_functions import SEARCH_EMBEDDING_DIMENSIONS
 from personal_data_warehouse.search_index import (
     EMBED_BATCH_SIZE,
     EMBED_REQUEST_MAX_CHARS,
@@ -528,22 +526,22 @@ def _expected_fuse(
     Postgres rounds each quotient to 20 places, and only the ranked leg divides
     its weight, so 3/61 there and 3 * 1/61 in the literal leg are not a tie.
     """
-    import personal_data_warehouse.postgres as pg
+    from personal_data_warehouse import search_functions
 
     def quotient(weight: float, rank: int) -> Decimal:
-        exact_value = Decimal(str(weight)) / (pg.SEARCH_HYBRID_RRF_K + rank)
+        exact_value = Decimal(str(weight)) / (search_functions.SEARCH_HYBRID_RRF_K + rank)
         return exact_value.quantize(Decimal(1).scaleb(-20), ROUND_HALF_UP)
 
     scores: dict[str, Decimal] = {}
     for leg, weight in (
         (lexical, 1),
-        (semantic, pg.SEARCH_HYBRID_SEMANTIC_WEIGHT),
-        (exact, pg.SEARCH_HYBRID_EXACT_WEIGHT),
+        (semantic, search_functions.SEARCH_HYBRID_SEMANTIC_WEIGHT),
+        (exact, search_functions.SEARCH_HYBRID_EXACT_WEIGHT),
     ):
         for rank, ref in enumerate(leg, start=1):
-            head = leg is lexical and rank <= pg.SEARCH_HYBRID_LEXICAL_HEAD_RANKS
+            head = leg is lexical and rank <= search_functions.SEARCH_HYBRID_LEXICAL_HEAD_RANKS
             if leg is lexical:
-                points = quotient(pg.SEARCH_HYBRID_LEXICAL_HEAD_WEIGHT if head else weight, rank)
+                points = quotient(search_functions.SEARCH_HYBRID_LEXICAL_HEAD_WEIGHT if head else weight, rank)
             else:
                 points = Decimal(str(weight)) * quotient(1.0, rank)
             scores[ref] = scores.get(ref, Decimal(0)) + points

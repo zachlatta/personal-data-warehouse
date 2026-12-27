@@ -635,7 +635,7 @@ def test_latency_probes_time_the_short_queries_the_guide_teaches() -> None:
     one-word search took 4-11s. Both the weekly benchmark and this audit must
     time both shapes."""
     from personal_data_warehouse import search_benchmark_runner as runner
-    from personal_data_warehouse.postgres import SEARCH_HYBRID_EXACT_MAX_WORDS
+    from personal_data_warehouse.search_functions import SEARCH_HYBRID_EXACT_MAX_WORDS
 
     for probes in (runner.DEFAULT_PROBE_QUERIES, contract_audit.SEARCH_PROBE_QUERIES):
         word_counts = [len(query.split()) for query in probes]

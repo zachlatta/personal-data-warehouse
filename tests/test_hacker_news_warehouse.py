@@ -21,11 +21,11 @@ from personal_data_warehouse.pipeline_health import PIPELINES, TABLE_PIPELINES
 from personal_data_warehouse.postgres import (
     POSTGRES_INDEXES,
     POSTGRES_TABLES,
-    SEARCH_SOURCE_DEFS,
     PostgresWarehouse,
     _postgres_type,
 )
 from personal_data_warehouse.relations import CATALOG, relation
+from personal_data_warehouse.search_functions import SEARCH_SOURCE_DEFS
 from personal_data_warehouse.schema import (
     HACKER_NEWS_ITEM_COLUMNS,
     HACKER_NEWS_PROFILE_COLUMNS,

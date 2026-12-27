@@ -81,7 +81,7 @@ def test_a_sidecar_without_a_location_stores_an_empty_name() -> None:
 def test_search_scopes_pixel_recordings_with_every_other_voice_source() -> None:
     """One voice adapter covers every source, so the Recorder's names resolve
     to the `transcript` token rather than raising as unknown sources."""
-    from personal_data_warehouse.postgres import SEARCH_SOURCE_ALIASES
+    from personal_data_warehouse.search_functions import SEARCH_SOURCE_ALIASES
 
     for alias in ("google_recorder", "pixel_recorder", "recorder"):
         assert SEARCH_SOURCE_ALIASES[alias] == "transcript", alias

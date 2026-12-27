@@ -249,7 +249,7 @@ Read the file for the area you are changing before you change it.
 | area | file |
 | --- | --- |
 | search, hybrid retrieval, landing latency, the performance contract and its incidents | [docs/agents/search.md](docs/agents/search.md) |
-| absent timestamps (the epoch, not NULL) and migrating an old-layout database | [docs/agents/warehouse-schema.md](docs/agents/warehouse-schema.md) |
+| which Python file holds what, absent timestamps (the epoch, not NULL) and migrating an old-layout database | [docs/agents/warehouse-schema.md](docs/agents/warehouse-schema.md) |
 | pipeline freshness and health, collation drift and index corruption | [docs/agents/pipeline-health.md](docs/agents/pipeline-health.md) |
 | Slack: polling, discovery, coverage, huddles, sending, file bytes | [docs/agents/slack.md](docs/agents/slack.md) |
 | voice recordings, the Voice Memos uploader and the Pixel's Google Recorder uploader | [docs/agents/voice.md](docs/agents/voice.md) |

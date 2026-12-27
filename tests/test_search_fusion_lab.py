@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from personal_data_warehouse.postgres import (
+from personal_data_warehouse.search_functions import (
     SEARCH_HYBRID_EXACT_WEIGHT,
     SEARCH_HYBRID_LEXICAL_HEAD_RANKS,
     SEARCH_HYBRID_LEXICAL_HEAD_WEIGHT,

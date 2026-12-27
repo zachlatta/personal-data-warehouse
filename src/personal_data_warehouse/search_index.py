@@ -36,12 +36,9 @@ from typing import Any
 
 from psycopg2.extras import execute_values
 
-from personal_data_warehouse.postgres import (
-    SEARCH_CACHE_RESIDENCY_FLOOR,
-    SEARCH_EMBEDDING_DEFAULT_MODEL,
-    SEARCH_EMBEDDING_DIMENSIONS,
-    PostgresWarehouse,
-)
+from personal_data_warehouse.pipeline_health_views import SEARCH_CACHE_RESIDENCY_FLOOR
+from personal_data_warehouse.postgres import PostgresWarehouse
+from personal_data_warehouse.search_functions import SEARCH_EMBEDDING_DEFAULT_MODEL, SEARCH_EMBEDDING_DIMENSIONS
 
 logger = logging.getLogger(__name__)
 

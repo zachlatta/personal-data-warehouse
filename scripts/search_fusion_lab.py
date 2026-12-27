@@ -44,7 +44,7 @@ from personal_data_warehouse.search_benchmark import (  # noqa: E402
     resolve_truth_metadata,
     trim_to_json,
 )
-from personal_data_warehouse.postgres import (  # noqa: E402
+from personal_data_warehouse.search_functions import (  # noqa: E402
     SEARCH_HYBRID_EXACT_WEIGHT,
     SEARCH_HYBRID_LEXICAL_HEAD_RANKS,
     SEARCH_HYBRID_LEXICAL_HEAD_WEIGHT,

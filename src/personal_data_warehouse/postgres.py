@@ -262,8 +262,8 @@ from personal_data_warehouse.finance_views import FinanceViews
 from personal_data_warehouse.pipeline_health import (
     EPOCH as PIPELINE_HEALTH_EPOCH,
 )
-# The two residency floors and EXACT_CUT_SHARE_ATTENTION are here only for the
-# modules that import them from postgres.py.
+# The two residency floors and EXACT_CUT_SHARE_ATTENTION are not used here. Import
+# them from pipeline_health_views, never through postgres.py.
 from personal_data_warehouse.pipeline_health_views import (
     EXACT_CUT_SHARE_ATTENTION,
     SEARCH_CACHE_RESIDENCY_FLOOR,
@@ -295,8 +295,8 @@ from personal_data_warehouse.search_functions import (
     SearchFunctions,
     search_text_pool_shard_sql,
 )
-# Only for the modules that import these from postgres.py. They are copies: to
-# change one while running, set it on search_functions, where the SQL is generated.
+# Not used here: import these from search_functions, never through postgres.py. They
+# are copies: setting one here changes nothing (tests/test_search_functions.py).
 from personal_data_warehouse.search_functions import (
     SEARCH_DRIVE_EXCLUSION_SQL,
     SEARCH_EMBEDDING_DEFAULT_MODEL,

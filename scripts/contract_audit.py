@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from personal_data_warehouse.credential_redaction import credential_kinds
-from personal_data_warehouse.postgres import EXACT_CUT_SHARE_ATTENTION
+from personal_data_warehouse.pipeline_health_views import EXACT_CUT_SHARE_ATTENTION
 from personal_data_warehouse.search_benchmark import (
     ATTENTION_PRIORITIES,
     CONTRACT_AUDIT_CLIENT,
