@@ -1420,3 +1420,24 @@ def test_every_agent_doc_is_indexed_from_agents_md() -> None:
     index = text.split("## Where the detail lives", 1)[1].split("\n## ", 1)[0]
     for path in sorted(AGENT_DOCS.glob("*.md")):
         assert f"docs/agents/{path.name}" in index, f"{path.name} is not linked from AGENTS.md"
+
+
+# ---------------------------------------------------------------------------
+# postgres.py stays split
+# ---------------------------------------------------------------------------
+
+#: Lines in postgres.py when the finance views left it, with no margin. Lower it
+#: when code moves out. Never raise it to make room for a new view or source.
+POSTGRES_PY_MAX_LINES = 23_935
+
+
+def test_postgres_py_does_not_grow_back() -> None:
+    """Areas are being split out of postgres.py; new code must not refill it."""
+    lines = len((SRC_ROOT / "postgres.py").read_text(encoding="utf-8").splitlines())
+    assert lines <= POSTGRES_PY_MAX_LINES, (
+        f"postgres.py is {lines:,} lines, over its limit of {POSTGRES_PY_MAX_LINES:,}. Put new code in the module "
+        "of its area: a finance view in finance_views.py, a pipeline health view in pipeline_health_views.py, "
+        "search SQL in search_functions.py. For another area, start a module with a class that PostgresWarehouse "
+        "inherits, as finance_views.py does, and list it in tests/warehouse_source.py. If the code must be in "
+        "postgres.py (a table spec, an ensure method), move at least as many lines out in the same change."
+    )
