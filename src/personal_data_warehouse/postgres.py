@@ -18138,8 +18138,8 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
             ORDER BY
                 -- By the last read that tried for the start, never by the last
                 -- poll (updated_at): an active conversation is polled every ten
-                -- minutes, so by poll time it was last on every run and its
-                -- missing start was never read.
+                -- minutes, so by poll time it stands at or near the end of the
+                -- line and its missing start can wait without end.
                 COALESCE(s.history_start_attempted_at, '1970-01-01 00:00:00+00'::timestamptz) ASC,
                 -- Channels Zach is IN, before the ~13k he is not. Membership is
                 -- the strongest available signal that a conversation's contents
@@ -18959,6 +18959,22 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
             """,
         )
 
+    def _slack_history_start_overdue_sql(self) -> str:
+        """Conversations holding messages whose start is past due to be confirmed, as a scalar query."""
+        return f"""(
+            SELECT count(*)::bigint
+            FROM @slack_conversations AS c
+            JOIN @slack_sync_state AS h
+              ON h.account = c.account AND h.team_id = c.team_id
+             AND h.object_type = 'conversation' AND h.object_id = c.conversation_id
+            JOIN @slack_conversation_stats AS m
+              ON m.account = c.account AND m.team_id = c.team_id AND m.conversation_id = c.conversation_id
+            WHERE {slack_history_start_pending_sql("c", "h", "m")}
+              AND h.history_start_pending_at > {_EPOCH_SQL}
+              AND h.history_start_pending_at
+                  < now() - make_interval(secs => {slack_history_start_late_seconds_sql("c")})
+        )"""
+
     # Per conversation type, because Slack is one pipeline in
     # marts_ops.pipeline_health and ~19k public-channel messages a day kept that
     # row green while group-DM ingestion was completely dead. Two things are
@@ -18993,22 +19009,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions):
     # after landing), so it cannot distinguish arrival from re-reading. Judged
     # only for im/mpim (see SLACK_DM_LANDING_P95_SECONDS); a channel's landing
     # time is the sweep's rate budget, not a fault.
-    def _slack_history_start_overdue_sql(self) -> str:
-        """Conversations holding messages whose start is past due to be confirmed, as a scalar query."""
-        return f"""(
-            SELECT count(*)::bigint
-            FROM @slack_conversations AS c
-            JOIN @slack_sync_state AS h
-              ON h.account = c.account AND h.team_id = c.team_id
-             AND h.object_type = 'conversation' AND h.object_id = c.conversation_id
-            JOIN @slack_conversation_stats AS m
-              ON m.account = c.account AND m.team_id = c.team_id AND m.conversation_id = c.conversation_id
-            WHERE {slack_history_start_pending_sql("c", "h", "m")}
-              AND h.history_start_pending_at > {_EPOCH_SQL}
-              AND h.history_start_pending_at
-                  < now() - make_interval(secs => {slack_history_start_late_seconds_sql("c")})
-        )"""
-
     def _ensure_slack_conversation_health_view(self) -> None:
         # The view reads timeline.events. On a fresh database the Slack ensure
         # can run before any timeline sync has created it; make it exist once

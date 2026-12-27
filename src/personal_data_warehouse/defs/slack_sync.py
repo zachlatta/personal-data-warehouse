@@ -223,7 +223,7 @@ def run_slack_freshness_sync(*, settings, warehouse, logger) -> list[SlackSyncSu
             # Nothing names a conversation created since the paged discovery walk
             # last passed (group DMs waited ~8 hours on 2026-09-30), so the pass
             # lists DMs, group DMs and private channels itself -- ~8
-            # conversations.list calls -- and streams any new one in full.
+            # conversations.list calls -- and reads any new one from its start.
             discover_new_direct_conversations=_bool_env("SLACK_ASSET_DISCOVER_DIRECT_CONVERSATIONS", True),
             # Stop gracefully when the rate-limit budget is exhausted instead of
             # failing the run. The history cursor is persisted per conversation as
@@ -659,9 +659,9 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         "limit_default": 25,
     },
     {
-        # Direct messages have no other backfill path: the freshness pass only
-        # fetches IMs active within its short recent window, so a DM whose last
-        # activity predates that window is otherwise never pulled.
+        # Direct messages have no other backfill path: the freshness pass reads
+        # a DM that holds nothing from its start, but never below the oldest
+        # message held, so a history cut short is only finished here.
         "key": "im",
         "tier": 0,
         "conversation_types": ("im",),

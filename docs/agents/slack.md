@@ -197,8 +197,9 @@ two buckets: `hot` (a message within `SLACK_ASSET_SWEEP_HOT_DAYS`, default 7) an
 `cold` (everything else), each ordered by *when we last polled it*
 (`ops.slack_sync_state.updated_at`, NULLS FIRST so a never-synced channel goes
 first). A channel with a cursor is resumed at it, so a quiet channel costs one
-`conversations.history` call; a channel with no cursor is streamed in full, which
-is how the 601 channels created in July 2026 and never fetched get their history.
+`conversations.history` call; a channel PDW holds no message of is read from the
+top, ten pages at most, and coverage reads the rest, which is how the 601 channels
+created in July 2026 and never fetched get their history.
 
 Thread replies are deliberately **not** fetched inline: a page of 200 parents can
 carry dozens of threads, and one busy channel would eat the whole run. They are
@@ -270,7 +271,7 @@ one read a recent window. A group DM listed seconds after it was made, and still
 was read once, waited hours for the empty-chat backstop (Slack had left `updated` at the
 creation time), and was then read through a four-hour window. Coverage should have read
 below the oldest message, but it ordered its candidates by the last *poll*: an active
-conversation is polled every ten minutes, so it was last in line on every run, and each
+conversation is polled every ten minutes, so it stood at or near the end of the line, and each
 poll also erased the `full` mark that said which histories were complete. Now:
 
 - **A conversation holding no message is read from the top on every poll**, whichever path

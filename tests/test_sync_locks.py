@@ -316,8 +316,8 @@ def test_slack_coverage_sync_runs_current_stage(monkeypatch) -> None:
     assert coverage_call["unconfirmed_start_only"] is True
     assert coverage_call["skip_known_errors"] is True
     assert coverage_call["conversation_limit"] == 50
-    # Coverage must not force a full sync; channels with a partial cursor need to
-    # resume from cursor, not restart from the start of history. Forcing full sync
+    # Coverage must not force a full sync; a channel that holds messages is read on
+    # below its oldest one, not from the top again. Forcing full sync
     # on every coverage pass exhausted the rate-limit budget on huge channels
     # before any progress could be recorded.
     assert coverage_call["settings"] is settings

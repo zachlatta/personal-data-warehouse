@@ -1988,9 +1988,10 @@ class SlackSyncRunner:
                     client=client,
                     synced_at=synced_at,
                     sync_version=sync_version,
-                    # No cursor means no history at all yet: stream the channel in
-                    # full. Otherwise resume exactly at the cursor, so the common
-                    # case is a single page that comes back empty.
+                    # Neither a cursor nor a message means no history at all yet:
+                    # read from the top towards the start. Otherwise resume exactly
+                    # at the cursor, so the common case is a single page that comes
+                    # back empty.
                     oldest_ts=cursor_ts if cursor_ts else None,
                 )
             except SlackRateLimitBudgetExceeded as exc:

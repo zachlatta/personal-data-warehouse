@@ -331,7 +331,10 @@ newest one.
 A channel reads `failing` when three or more act frames reach no `self` event, or
 when fewer than half of ten or more `self` events had a screen in use. It reads
 `attention` below 50% follow-through or 80% coverage, and `unknown` with no evidence
-or a run older than two days. `scripts/contract_audit.py` reads a flagged channel as
+or a run older than two days. The newest Slack run also reads `attention` while
+`slack_history_starts_overdue` counts a conversation whose first message is overdue to
+be confirmed ([Slack](agents/slack.md#every-conversation-is-read-from-its-first-message)).
+`scripts/contract_audit.py` reads a flagged channel as
 C2 yellow. Frame selection uses the describing agent's own words (app plus summary).
 It is a measured baseline, not a judgment of its own. The thresholds were set from
 the first prod measurement (2026-11-26), whose numbers stay in the warehouse.

@@ -276,7 +276,7 @@ def test_a_complete_chat_is_not_read_again_after_a_window_poll(sync):
 
 
 def test_an_active_chat_is_repaired_although_quieter_ones_were_polled_longer_ago(sync, warehouse):
-    """The missing repair: coverage ordered by the last poll, so an active chat was always last."""
+    """The missing repair: coverage ordered by the last poll, which puts an active chat at the end."""
     old = START - timedelta(days=90)
     for index in range(12):
         sync.slack.add(f"G_QUIET{index:02}", created=old, sent=[old, old + timedelta(days=1)])

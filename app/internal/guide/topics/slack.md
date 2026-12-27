@@ -42,7 +42,8 @@ people talking about him in public are `cc`.
   minutes, within 30 days every ten minutes, within a year every four hours, older every
   twenty hours. A brand-new one is found by listing within five minutes, and so is the
   first message in one that was never written in (Slack moves its `updated`; unmarked ones
-  fall back to the twenty-hour backstop). Channels he is in go after DMs: warm private
+  fall back to a backstop: ten minutes in the conversation's first day, then twenty
+  hours). Channels he is in go after DMs: warm private
   channels (within 30 days) and active member public channels (within their freshness
   window) every ten minutes (a private channel active in the last three hours every five),
   quieter warm member public channels every thirty minutes, cool channels every four hours,
@@ -74,7 +75,9 @@ messages a day keep it `ok` through a total group-DM outage, so the per-type che
 `refreshed_fraction` (share of live conversations re-listed within a cycle — the number
 that means something; ok ≥ 95%), `history_polled_fraction` (share polled within the
 type's cycle; polling is the only way a message is found), the DM landing latency
-columns, and `status` as the worst of them. The status is about the sync attempt, not
+columns, `history_start_status` (`late` or `stale` when conversations hold messages but
+their first one stays unconfirmed, so older messages may be missing), and `status` as
+the worst of them. The status is about the sync attempt, not
 message volume: group DMs have legitimate zero-message days. Never capture or replay
 Zach's Slack login from a script: that got him signed out of every device on
 2026-09-29.
