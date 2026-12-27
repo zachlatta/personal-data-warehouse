@@ -2,9 +2,9 @@
 
 Sending a message as Zach and marking a conversation read need a real logged-in
 session: two pieces which are useless apart, an ``xoxc-`` token from the web
-client's localStorage and the ``d`` cookie. The sync's freshness pass polls with
-the same session through ``slack_sync.SlackSessionApiClient`` (Zach's choice on
-2026-10-01: Slack rate-limits it far less than the workspace OAuth token).
+client's localStorage and the ``d`` cookie. Nothing polls with it: the sync uses
+the workspace OAuth token, because Slack flagged the session's polling volume in
+October 2026 (docs/agents/slack.md).
 
 Zach pastes that pair from a browser into ``pdw slack publish-session``
 (app/internal/browsersessions/slack), together with the browser's own
@@ -39,7 +39,6 @@ def _slack_post(
     cookie_header: str,
     user_agent: str,
     form: Mapping[str, str] | None = None,
-    query: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """POST to Slack with a *client* session (token + `d` cookie).
 
@@ -55,13 +54,8 @@ def _slack_post(
     import urllib.request
 
     body = urllib.parse.urlencode({"token": token, **(form or {})}).encode("utf-8")
-    url = f"https://slack.com/api/{method}"
-    if query:
-        # The web client scopes some calls on the URL (slack_route=E:T on an
-        # Enterprise Grid session); the form body is the token's.
-        url += "?" + urllib.parse.urlencode(dict(query))
     request = urllib.request.Request(
-        url,
+        f"https://slack.com/api/{method}",
         data=body,
         headers={
             "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",

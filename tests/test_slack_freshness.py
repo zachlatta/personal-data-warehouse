@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from functools import partial
+
+import pytest
+
 
 class NullLog:
     def info(self, *a, **k):
@@ -59,51 +64,63 @@ def test_the_freshness_pass_polls_and_lists_direct_conversations(monkeypatch):
     assert not hasattr(slack_defs, "slack_change_plan")
 
 
-def test_the_freshness_pass_polls_with_the_pasted_session_when_one_exists(monkeypatch):
+def _polling_stages():
+    """Every run_slack_*_sync the Dagster module holds, so a new stage is covered
+    the day it lands, and coverage once per stage of its rotation."""
     from personal_data_warehouse.defs import slack_sync as slack_defs
-    from personal_data_warehouse.slack_sync import SlackSessionFallbackClient, SlackWebApiClient
 
-    captured: list[dict] = []
+    stages = {
+        name: getattr(slack_defs, name)
+        for name in dir(slack_defs)
+        if name.startswith("run_") and name.endswith("_sync") and "slack" in name
+    }
+    coverage = stages.pop("run_slack_coverage_sync")
+    for slot, stage in enumerate(slack_defs.COVERAGE_STAGES):
+        at = datetime(2030, 1, 1, 12, slot * 7, tzinfo=UTC)
+        stages[f"coverage:{stage['key']}"] = partial(coverage, now=at)
+    return stages
 
-    class _Runner:
-        def __init__(self, **kwargs):
-            captured.append(kwargs)
 
+@pytest.mark.parametrize("old_setting", [None, "0", "1"])
+def test_no_polling_stage_can_get_a_session_client(monkeypatch, old_setting):
+    """Slack flagged polling with the pasted session. It is published here, and the
+    retired setting is absent, off or on: every stage still gets the OAuth client,
+    and none so much as reads the session."""
+    from personal_data_warehouse.defs import slack_sync as slack_defs
+    from personal_data_warehouse.slack_sync import SlackSyncRunner, SlackWebApiClient
+
+    monkeypatch.delenv("SLACK_ASSET_FRESHNESS_USE_SESSION", raising=False)
+    if old_setting is not None:
+        monkeypatch.setenv("SLACK_ASSET_FRESHNESS_USE_SESSION", old_setting)
+    monkeypatch.delenv("SLACK_ASSET_READ_STATE_WITH_FRESHNESS", raising=False)
+    settings = _settings(monkeypatch)
+    runners: list[SlackSyncRunner] = []
+    session_reads: list[str] = []
+
+    class _Runner(SlackSyncRunner):
         def sync_all(self):
+            runners.append(self)
             return []
 
     class _SessionWarehouse(_Warehouse):
         def load_slack_session(self, *, account, session_key="default"):
+            session_reads.append(account)
             return {"session_token": "xoxc-t", "session_cookie": "xoxd-c", "user_agent": "Mozilla/5.0"}
 
     monkeypatch.setattr(slack_defs, "SlackSyncRunner", _Runner)
-    monkeypatch.setenv("SLACK_ASSET_READ_STATE_WITH_FRESHNESS", "0")
-    settings = _settings(monkeypatch)
-    slack_defs.run_slack_freshness_sync(settings=settings, warehouse=_SessionWarehouse(), logger=NullLog())
-
-    factory = captured[0]["client_factory"]
-    client = factory(settings.slack_accounts[0])
-    assert isinstance(client, SlackSessionFallbackClient)
-    assert isinstance(client._oauth, SlackWebApiClient)
-
-
-def test_without_a_session_the_freshness_pass_uses_the_oauth_token(monkeypatch):
-    from personal_data_warehouse.defs import slack_sync as slack_defs
-
-    captured: list[dict] = []
-
-    class _Runner:
-        def __init__(self, **kwargs):
-            captured.append(kwargs)
-
-        def sync_all(self):
-            return []
-
-    class _NoSession(_Warehouse):
-        def load_slack_session(self, *, account, session_key="default"):
-            return {}
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", _Runner)
-    monkeypatch.setenv("SLACK_ASSET_READ_STATE_WITH_FRESHNESS", "0")
-    slack_defs.run_slack_freshness_sync(settings=_settings(monkeypatch), warehouse=_NoSession(), logger=NullLog())
-    assert captured[0]["client_factory"] is None
+    stages = _polling_stages()
+    assert {
+        "run_slack_freshness_sync", "run_slack_public_sweep_sync", "run_slack_metadata_sync", "run_slack_user_sync",
+        "run_slack_thread_sync", "run_slack_thread_backfill_sync", "run_slack_read_state_sync", "run_slack_member_sync",
+        "run_intelligent_slack_sync", "coverage:im", "coverage:mpim", "coverage:private_channel",
+        "coverage:private_channel_archived", "coverage:public_channel", "coverage:public_channel_archived",
+    } <= set(stages)
+    for name, run in stages.items():
+        runners.clear()
+        run(settings=settings, warehouse=_SessionWarehouse(), logger=NullLog())
+        assert runners, name
+        for runner in runners:
+            client = runner._client_factory(settings.slack_accounts[0])
+            assert type(client) is SlackWebApiClient, name
+            assert client._client.token == "xoxp-test-token", name
+        assert session_reads == [], name

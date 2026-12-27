@@ -74,7 +74,7 @@ func TestPublishStoresBothHalvesOfTheSession(t *testing.T) {
 	if got.TeamID != "T0266FRGM" || got.EnterpriseID != "E09V59WQY1E" {
 		t.Fatalf("workspace and org ids must stay separate, got %+v", got)
 	}
-	// The sync sends the minting browser's User-Agent with the session.
+	// A reviewed write sends the minting browser's User-Agent with the session.
 	if got.UserAgent != "Mozilla/5.0 Chrome/140" || got.SourceApp != "slack-web" {
 		t.Fatalf("user agent and source must be persisted, got %+v", got)
 	}

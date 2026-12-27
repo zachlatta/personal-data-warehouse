@@ -50,14 +50,15 @@ func TestSlackRequiresSubcommandAndPrintsHelp(t *testing.T) {
 	}
 }
 
-// Slack flagged the session's polling volume and polling went back to the
-// workspace token on 2026-10-03; the help kept saying the warehouse polls with
-// the session every five minutes. It now says what the session is for.
+// Slack flagged the session's polling volume, and that polling is gone. The help
+// says what the session is for, and names no setting that would bring it back.
 func TestSlackHelpDoesNotClaimTheSessionPolls(t *testing.T) {
-	if strings.Contains(slackUsage, "with this session every") {
-		t.Fatalf("help still says the warehouse polls with the session: %s", slackUsage)
+	for _, gone := range []string{"with this session every", "syncs with", "SLACK_ASSET_"} {
+		if strings.Contains(slackUsage, gone) {
+			t.Fatalf("help still speaks of polling with the session (%q): %s", gone, slackUsage)
+		}
 	}
-	for _, want := range []string{"workspace token", "SLACK_ASSET_FRESHNESS_USE_SESSION"} {
+	for _, want := range []string{"Reviewed Slack writes", "nothing else does", "workspace token"} {
 		if !strings.Contains(slackUsage, want) {
 			t.Fatalf("help lacks %q: %s", want, slackUsage)
 		}
