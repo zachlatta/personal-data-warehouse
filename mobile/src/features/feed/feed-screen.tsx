@@ -960,9 +960,9 @@ export default function FeedScreen() {
             <View style={styles.empty}>
               {disabled ? (
                 <>
-                  <ThemedText style={styles.emptyTitle}>The feed is turned off</ThemedText>
+                  <ThemedText style={styles.emptyTitle}>No Feed on this server</ThemedText>
                   <ThemedText style={[styles.emptyBody, { color: theme.textSecondary }]}>
-                    This PDW server does not have the Feed module on (PDW_FEED_ENABLED).
+                    The PDW server this app is connected to has no Feed. Everything else works as usual.
                   </ThemedText>
                 </>
               ) : (

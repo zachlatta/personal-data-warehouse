@@ -53,9 +53,9 @@ set), and Argon's (Google Antigravity CLI, `agy`)
 `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl` (override with `AGENT_SESSIONS_CLAUDE_PROJECTS_DIR` /
 `AGENT_SESSIONS_CODEX_SESSIONS_DIR` / `AGENT_SESSIONS_OPENCLAW_SESSIONS_DIR` /
 `AGENT_SESSIONS_PI_SESSIONS_DIR` / `AGENT_SESSIONS_MUSE_CODE_SESSIONS_DIR` / `AGENT_SESSIONS_ARGON_SESSIONS_DIR`; set one to empty to disable that tool on a host).
-Intelligence V2 runs' Argon copies are a second, opt-in Argon root,
-`AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR`, unset by default (see
-[Intelligence V2 run exports](#intelligence-v2-run-exports-a-second-opt-in-argon-root)). Each
+Intelligence V2 runs' Argon copies are a second Argon root,
+`~/.intelligence/antigravity-sessions`, read wherever it exists (see
+[Intelligence V2 run exports](#intelligence-v2-run-exports-a-second-argon-root)). Each
 tool's directory that doesn't exist on a given machine is simply skipped, so the same uploader
 binary works everywhere. The OpenClaw scan ignores the `<sessionId>.trajectory.jsonl` runtime
 trace and the `.json` sidecars next to each transcript.
@@ -562,7 +562,7 @@ Claude/Codex/pi scans on (it only sets `AGENT_SESSIONS_ACCOUNT=zach@zachlatta.co
 resolves to `mew-dev`.
 Reading Intelligence V2 runs' Argon copies on this VM is one more drop-in,
 `20-argon-run-exports.conf`, left for a separate host step (see
-[Intelligence V2 run exports](#intelligence-v2-run-exports-a-second-opt-in-argon-root)).
+[Intelligence V2 run exports](#intelligence-v2-run-exports-a-second-argon-root)).
 
 ### mew (the hypervisor) and other runtime-only Linux hosts
 
@@ -653,7 +653,7 @@ checked against `agy` 1.3.4 on 2026-10-13):
 The `argon` pipeline has a 45-day data interval, borrowed from pi. Its detector is the
 `agent-sessions-upload` run heartbeat.
 
-#### Intelligence V2 run exports (a second, opt-in Argon root)
+#### Intelligence V2 run exports (a second Argon root)
 
 An Intelligence V2 run's agents run agy inside the run's container, whose home goes with
 it. The host runner (Intelligence `cd125423`, `internal/runner/antigravity_transcripts.go`)
@@ -670,9 +670,11 @@ file is `0600` with one link, renamed into place as a fresh copy at each checkpo
 else is copied: no `conversation_summaries.db`, no `annotations/`, no truncated transcript
 or chunks. `HOST_RUNNER_TRANSCRIPTS_DIR` defaults to the runner user's home.
 
-**Read contract.** `AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR` names that root. It is unset by
-default, so no host reads it until it is set, and blanking `AGENT_SESSIONS_ARGON_SESSIONS_DIR`
-(the Argon opt-out) turns it off too. The uploader (`argonruns.go`) takes only directories
+**Read contract.** Every host reads `~/.intelligence/antigravity-sessions` of the user the
+uploader runs as; there is no setting for it, so a runner that sets `HOST_RUNNER_TRANSCRIPTS_DIR`
+to another folder is not read. Most hosts have no such folder, and that is silent: no warning, no
+error and no `argon` observation. Blanking `AGENT_SESSIONS_ARGON_SESSIONS_DIR` (the Argon
+opt-out) turns it off too. The uploader (`argonruns.go`) takes only directories
 named exactly `intelligence-run-<lower UUID>-<lower UUID>` and reads only
 `.system_generated/logs/transcript_full.jsonl` in each. Every other name, file and
 subdirectory is ignored.
@@ -681,7 +683,7 @@ subdirectory is ignored.
 from `/` one component at a time with `O_NOFOLLOW`. A symlink anywhere refuses the session
 or the whole root: the root, a parent of it, a session directory, `.system_generated`,
 `logs` or the file. A parent or root swapped between passes is therefore caught at the next
-open. The configured path must be the root's real path, and a relative path is refused. The
+open. The home directory must therefore be a real path, not a symlink. The
 root and every directory under it must belong to the uploading user with no group or other
 permissions. The file must also be a regular file (a FIFO opens non-blocking and is refused)
 with exactly one link. A root that exists but fails these checks is logged once per window
@@ -740,24 +742,6 @@ from `file_state`. `app/internal/uploaders/agentsessions/argonruns_test.go`,
 `test_an_intelligence_run_export_is_guest_evidence_never_zachs_own_words` hold all of this
 on synthetic data.
 
-**Activation on the Linux dev VM (a separate host step, not done by the change that added this).**
-Two things must already be true. First, `main` with `argon_record_row` is deployed to the
-Dagster ingest, because an older ingest would file an export's turns as native ones. Second,
-the VM's `pdw` is a release that carries `argonruns.go` (`pdw update`). Then add a drop-in
-and restart the window:
-
-```bash
-mkdir -p ~/.config/systemd/user/personal-data-warehouse-agent-sessions-upload.service.d
-printf '[Service]\nEnvironment=AGENT_SESSIONS_ARGON_RUN_EXPORTS_DIR=%%h/.intelligence/antigravity-sessions\n' \
-  > ~/.config/systemd/user/personal-data-warehouse-agent-sessions-upload.service.d/20-argon-run-exports.conf
-systemctl --user daemon-reload
-systemctl --user restart personal-data-warehouse-agent-sessions-upload.service
-```
-
-Point it at `$HOST_RUNNER_TRANSCRIPTS_DIR/.intelligence/antigravity-sessions` instead if the
-runner sets that variable. The root must belong to the user the uploader runs as. The
-native root stays on, and nothing else on the host changes.
-
 **Verifying it on the dev VM**, without reading transcript text:
 
 ```bash
@@ -767,9 +751,6 @@ pdw sql "SELECT count(DISTINCT session_id) AS sessions, count(*) AS events, max(
 pdw sql "SELECT priority, count(*) FROM timeline.events
          WHERE event_id LIKE 'argon|intelligence-run-%' GROUP BY 1"   # background only
 ```
-
-To turn it off, remove the drop-in, then run `daemon-reload` and restart. Rows already
-ingested stay until they are deleted like any other `base_argon.events` rows.
 
 ## Muse (Meta's hosted personal agent)
 

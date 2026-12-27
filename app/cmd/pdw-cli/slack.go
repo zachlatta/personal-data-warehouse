@@ -12,15 +12,14 @@ import (
 // verb included. A package var so tests can capture the dispatch.
 var slackRun localCommand = slack.Run
 
-const slackUsage = `pdw slack - manage the Slack web session the warehouse syncs with.
+const slackUsage = `pdw slack - manage the Slack web session your reviewed Slack writes use.
 
 USAGE
   pdw slack publish-session [flags] < paste
 
 Reviewed Slack writes -- a message sent as you, a conversation marked read --
-use this session. The freshness pass polls your DMs, group DMs and channels
-with the workspace token: Slack flagged the session's polling volume, so the
-deployment sets SLACK_ASSET_FRESHNESS_USE_SESSION=0 (2026-10-03).
+use this session, and nothing else does. The warehouse polls your DMs, group
+DMs and channels with the workspace token.
 
 publish-session reads that session from what you paste -- the JSON a DevTools
 console snippet copies on app.slack.com, then the "d" cookie -- and publishes

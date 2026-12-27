@@ -386,8 +386,8 @@ three things:
 - **It polls each conversation when it is due.** DMs and group DMs
   (`SLACK_FRESHNESS_DUE_INTERVALS`): active inside the freshness window (four hours)
   every pass, within 30 days every ten minutes, within a year every four hours, older every
-  twenty hours (`SLACK_ASSET_FRESHNESS_DUE_MINUTES=warm,cool,cold` overrides these; the
-  session allowed `15,60,360`). Never-written ones are polled on first contact and every
+  twenty hours (`SLACK_ASSET_FRESHNESS_DUE_MINUTES=warm,cool,cold` overrides these).
+  Never-written ones are polled on first contact and every
   twenty hours otherwise, or every ten minutes in their first day. Channels Zach is in follow `SLACK_FRESHNESS_CHANNEL_DUE_INTERVALS`
   (ten minutes, four hours, twenty hours) for warm private channels and active member
   public channels (inside their freshness window), with quieter warm member public channels
@@ -402,23 +402,19 @@ three things:
 - **It stamps every poll** (`touch_slack_conversation_sync_state`), including one that found
   nothing, because the schedule reads the last poll.
 
-**It can poll with Zach's pasted session instead of the workspace OAuth token** — his
-decision on 2026-10-01, because the session is rate-limited far less, and switched off
-again on 2026-10-03 when Slack flagged it (see
-[Publishing the Slack session](#publishing-the-slack-session-a-paste-never-a-capture)). With the OAuth token a pass made
-~210 `conversations.history` calls before its 120-second sleep budget ran out, and the due
-backlog stopped shrinking at ~5,600 of ~6,700 conversations: the schedule asked for more than
-the token's ~39 calls a minute could give. `SlackSessionApiClient` sends the session's token,
-`d` cookie and the browser's own User-Agent; if Slack refuses the session itself
-(`invalid_auth`, `team_is_restricted`, …) `SlackSessionFallbackClient` polls with the OAuth
-token for the rest of the pass and logs it. A pass stops after
+**Every stage polls with the workspace OAuth token, and only with it.** From 2026-10-01 to
+2026-10-03 the freshness pass polled with Zach's pasted session, which Slack rate-limits far
+less, until Slack flagged it (see
+[Publishing the Slack session](#publishing-the-slack-session-a-paste-never-a-capture)). That
+path and the setting that chose it were deleted on 2026-12-27, and
+`tests/test_slack_freshness.py` fails if any stage can get a session client again. A pass stops after
 `SLACK_ASSET_FRESHNESS_PASS_SECONDS` (180) of polling, so the job fits its five-minute
 schedule and hot DMs are polled every tick while a backlog drains across passes. It was
 240 while the rate-limit sleep budget cut every pass at ~180s anyway; once the public
 sweep gave calls back (2026-11-11) passes polled the full 240s, runs took 4m53s-5m32s
 with the read-state pass and the timeline fast lane, and each overrun skipped the next
 tick. A run longer than five minutes is the thing to watch after any budget change.
-`SLACK_ASSET_FRESHNESS_USE_SESSION=0` polls with the OAuth token only. `marts_ops.slack_conversation_health` judges every type on
+`marts_ops.slack_conversation_health` judges every type on
 `history_polled_fraction` within its cycle (24 hours for DMs, group DMs and private
 channels) beside DM landing latency.
 
@@ -459,8 +455,8 @@ is in share the rest by how overdue they are -- including a member public channe
 in the last two hours, which used to be polled every pass ahead of DMs (33 of them, a
 seventh of every pass). The public sweep gave twenty calls a run back to make room.
 Nothing cheaper can tell PDW which DMs moved: on 2026-11-11 the workspace token got
-`not_allowed_token_type` from both `client.counts` and `users.counts`, and the session is
-off polling (below).
+`not_allowed_token_type` from both `client.counts` and `users.counts`, and nothing polls
+with the session (below).
 
 **Never-written DMs, due times between passes, and channel intervals (2026-11-11, an
 hour after deploy).** Warm DMs were still polled about every fifteen minutes, not ten.
@@ -586,24 +582,18 @@ warehouse through the SQL tool. The browser's User-Agent is stored in
 it (`slack_session._slack_post`), rather than the Slack desktop User-Agent the helper used to
 hard-code, which a browser-minted session has never presented.
 
-**The server spends the session every five minutes, by Zach's choice, and that is a known
-risk.** The freshness pass polls with it (hundreds of `conversations.history` calls a pass)
-and sends and mark-reads use it, all from Python on mew-coolify with Python's TLS fingerprint
-and the browser's User-Agent. Python spending a session was never flagged in months of
-`client.counts`; this volume is new. Watch `slack.audit_logs` (Hack Club warehouse) for an
-`anomaly` on Zach's user from mew's address: if Slack flags it, set
-`SLACK_ASSET_FRESHNESS_USE_SESSION=0` on the Dagster deployment and tell him, rather than
-disguising the requests better.
+**The server spends the session only on a reviewed write.** Sends and mark-reads use it, one
+approved request at a time, from Python on mew-coolify with the browser's User-Agent.
 
-**It was flagged, and polling is back on the OAuth token (2026-10-03).** From 2026-10-01
-17:30Z, three hours after the session was published, `slack.audit_logs` recorded an
+**Polling with it was flagged (2026-10-03).** The freshness pass used it for hundreds of
+`conversations.history` calls a pass. From 2026-10-01 17:30Z, three hours after the session was
+published, `slack.audit_logs` (Hack Club warehouse) recorded an
 `anomaly` on Zach's user from mew's egress IP every hour: `unexpected_api_call_volume`
 plus `spoofed_user_agent` and `unexpected_client`, 67 in 35 hours. Slack did not reset his
 sessions (its auto-response fires on `unexpected_scraping`, which this never drew), but
-those are the reasons a Grid admin reads. `SLACK_ASSET_FRESHNESS_USE_SESSION=0` was set
-on the Dagster deployment on 2026-10-03 at about 19:50Z. Sends and mark-reads still spend the
-session, one approved request at a time. Those are the only session calls left, so an
-`anomaly` from mew after 10-03 means one of them, or the env var was lost in a redeploy.
+those are the reasons a Grid admin reads. Polling went back to the OAuth token at about 19:50Z
+on 2026-10-03. An `anomaly` from mew after that means a send or a mark-read; never answer one by
+disguising the requests better.
 The `excessive_downloads` anomalies from AWS addresses with a `Go-http-client` User-Agent
 in the same log come from AWS addresses, not mew, so they are not PDW.
 

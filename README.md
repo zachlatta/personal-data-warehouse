@@ -659,7 +659,7 @@ folders are excluded automatically so the warehouse never re-ingests its own sta
 # GOOGLE_DRIVE_EXCLUDE_FOLDER_IDS=0AExampleFolderId,0AAnotherFolderId
 # GOOGLE_DRIVE_EXCLUDE_PATH_GLOBS=/Backups/*,/Archive/*
 
-# Corpora (default: owned "My Drive" only). Opt into the noisier corpora as needed.
+# Corpora: only files the account owns. Both of these are off on purpose (see below).
 # GOOGLE_DRIVE_SOURCE_INCLUDE_SHARED_WITH_ME=0
 # GOOGLE_DRIVE_SOURCE_INCLUDE_SHARED_DRIVES=0
 
@@ -668,6 +668,10 @@ folders are excluded automatically so the warehouse never re-ingests its own sta
 # GOOGLE_DRIVE_SOURCE_EXTRACT_MAX_BYTES=26214400
 # GOOGLE_DRIVE_SOURCE_FILES_PER_RUN=5000
 ```
+
+**Files shared with the account and shared drives are not synced, on purpose.** They hold other
+people's files. This is a choice about whose data the warehouse keeps, not a feature waiting to be
+turned on, so leave both settings unset unless the warehouse's owner decides otherwise.
 
 Re-authorize each account so its token carries the full Drive scope (existing Drive-transport
 accounts already have it):
@@ -1629,7 +1633,9 @@ mount that volume. Before each run, the trusted runner stages only `codex/auth.j
 into a tmpfs-backed provider home; both `CODEX_HOME` and `CODEX_SQLITE_HOME` are ephemeral, so
 Codex's SQLite state, WAL, sessions, caches, and plugins disappear with the container instead of
 churning the shared auth volume. Agent containers cannot use swap, so tmpfs pages cannot spill
-back onto the host SSD. Runs that hold the exclusive provider-auth lock copy only the possibly
+back onto the host SSD. Codex runs overlap while the login's access token is more than
+`AGENT_AUTH_REFRESH_MARGIN_SECONDS` (default 90 minutes) from expiry. Closer to it, when the expiry
+cannot be read, and for Claude, a run holds the provider-auth lock alone and copies only the possibly
 refreshed credential back afterward, preserving refresh-token rotation. Per-run credential
 volumes are removed after use.
 

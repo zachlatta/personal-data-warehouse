@@ -164,7 +164,7 @@ func defaultDeps(getenv func(string) string, cfg ingestclient.Config, stdin io.R
 }
 
 // Instructions is what a person at a terminal needs to produce the paste.
-var Instructions = `Publish a Slack web session for the warehouse's Slack polling and reviewed writes.
+var Instructions = `Publish a Slack web session for the warehouse's reviewed Slack writes.
 
 1. Open a new private (incognito) window, go to https://app.slack.com and sign
    in to Hack Club there. This session must be used by nothing but the
@@ -192,9 +192,8 @@ Read a Slack web session from stdin and publish it to the warehouse.
 
 `
 
-// verifyHint says when the session is first used. Polling spent it from
-// 2026-10-01 until Slack flagged the volume; since 2026-10-03 the deployment
-// sets SLACK_ASSET_FRESHNESS_USE_SESSION=0, so only reviewed writes use it.
+// verifyHint says when the session is first used. Only reviewed writes use it:
+// Slack flagged its polling volume in October 2026, and that polling is gone.
 const verifyHint = `the warehouse uses this session for the next reviewed Slack write (a send or mark-read you approve); the freshness pass polls with the workspace token`
 
 // Run is the `pdw slack` entry point; args start with the verb.

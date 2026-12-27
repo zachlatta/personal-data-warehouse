@@ -8,7 +8,6 @@ import { useTheme } from '@/hooks/use-theme';
 import type { AppConfig } from '@/lib/config';
 
 import { recordUi } from './engagement';
-import { FEED_ENABLED } from './index';
 import { fetchFeedShared, syncOfflineCopy } from './offline-sync';
 import { requestFeedJump, reviewDoorPreview, type ReviewDoorPreview } from './review-door';
 
@@ -35,7 +34,6 @@ export function ReviewToFeedDoor({ config, paintKey = 0, refreshKey = 0, onOpenF
   const loggedPaintKey = useRef(-1);
 
   useEffect(() => {
-    if (!FEED_ENABLED) return;
     let cancelled = false;
     fetchFeedShared(config)
       .then((page) => {
@@ -59,7 +57,7 @@ export function ReviewToFeedDoor({ config, paintKey = 0, refreshKey = 0, onOpenF
   }, [paint]);
 
   const preview = paint.preview;
-  if (!FEED_ENABLED || !preview) return null;
+  if (!preview) return null;
 
   const onPress = () => {
     recordUi('review_to_feed', {

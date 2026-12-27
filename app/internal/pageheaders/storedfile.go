@@ -73,8 +73,6 @@ var passiveTypes = map[string]bool{
 // browser opens them in fetches the file again from inside the sandbox, whose
 // origin that is, and shows nothing without it. Cookies are not allowed along,
 // so a page that lacks the signed link gains nothing by it.
-//
-// EnabledEnv does not turn any of this off: these are not pages.
 func SetStoredFile(w http.ResponseWriter, contentType, filename string) {
 	disposition := "attachment"
 	if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && passiveTypes[mediaType] {

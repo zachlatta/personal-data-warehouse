@@ -8,10 +8,10 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useReviewDraftState } from '@/hooks/use-review-draft-state';
-import type { Mutation, UpdateSlackMessageMutationInput } from '@/lib/api';
+import type { Mutation } from '@/lib/api';
 import { openDeepLink } from '@/lib/deep-link';
 import { formatWhen } from '@/lib/format';
-import { slackSendMessageReview, type SlackSendContextMessage } from '@/lib/mutation-review';
+import { slackSendMessageReview, type MessageEditFields, type SlackSendContextMessage } from '@/lib/mutation-review';
 
 // One message of the thread or conversation the proposed message lands in.
 // The parent being replied to is highlighted, and every row opens in Slack:
@@ -53,7 +53,7 @@ const SLACK_TEXT_MAX = 4000;
 
 // A Slack send, reviewed as the message it is: who receives it, the words,
 // and the thread or conversation they land in. The words are editable while
-// the request is pending and save through update-slack-message, so the edit
+// the request is pending and save through the shared edit route, so the edit
 // is on the server before approval — approval sends what is stored, never
 // what is on screen. The recipient and the thread are not editable here or
 // on the web: a wrong recipient is a deny.
@@ -70,10 +70,10 @@ export function SlackSendMessageCard({
   mutation: Mutation;
   pending?: boolean;
   busy?: boolean;
-  onSave?: (input: UpdateSlackMessageMutationInput) => Promise<void>;
+  onSave?: (fields: MessageEditFields) => Promise<void>;
   // Unsaved text is reported up: Approve sends the stored message, so the
   // screen saves this on the way to sending.
-  onPendingChange?: (input: UpdateSlackMessageMutationInput | null) => void;
+  onPendingChange?: (fields: MessageEditFields | null) => void;
   requestReason?: string;
   // The screen's scroll lock: not focusable while the page moves.
   locked?: boolean;

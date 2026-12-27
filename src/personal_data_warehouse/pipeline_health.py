@@ -899,7 +899,7 @@ PIPELINES: tuple[Pipeline, ...] = (
             "no expectation: items arrive when an agent writes the feed and events"
             " only when Zach opens the feed, so a quiet week is not an outage"
         ),
-        note="optional module (docs/feed.md); PDW_FEED_ENABLED=0 turns the app side off",
+        note="the Feed module (docs/feed.md)",
         exemption=(
             "PDW is the source: agents and the app write the feed directly, so there is "
             "nothing upstream to compare with"
@@ -2356,7 +2356,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "slack_files": _data("slack", "synced_at", "created_at"),
     "slack_message_reactions": _support("slack", "synced_at", note="too large to probe unindexed"),
     "slack_sessions": _state(
-        "slack", "updated_at", "pasted web session (xoxc token + `d` cookie) for Slack polling and reviewed writes"
+        "slack", "updated_at", "pasted web session (xoxc token + `d` cookie) for reviewed Slack writes"
     ),
     "slack_teams": _support("slack", "synced_at"),
     "slack_account_identities": _support("slack", "synced_at"),

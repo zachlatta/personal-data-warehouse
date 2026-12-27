@@ -222,9 +222,11 @@ func (r *Runner) observeNewest(files []SessionFile, missed unread) {
 			newest[tool] = newestEvent{} // observed even when nothing could be read
 		}
 	}
-	if _, ok := newest[ArgonTool]; !ok && strings.TrimSpace(r.Dirs.ArgonRunExports) != "" {
+	exports := strings.TrimSpace(r.Dirs.ArgonRunExports)
+	if _, ok := newest[ArgonTool]; !ok && exports != "" && !argonRunExportRootMissing(exports) {
 		// A refusal is lifted by a look that reads everything, also when the
-		// runner has removed every export by then.
+		// runner has removed every export by then. A host with no root says
+		// nothing: it has no Argon to report on.
 		newest[ArgonTool] = newestEvent{}
 	}
 	for tool, event := range newest {

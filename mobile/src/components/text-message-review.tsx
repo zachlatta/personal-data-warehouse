@@ -7,16 +7,16 @@ import { ThemedText } from '@/components/themed-text';
 import { Palette, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useReviewDraftState } from '@/hooks/use-review-draft-state';
-import type { Mutation, UpdateTextMessageMutationInput } from '@/lib/api';
+import type { Mutation } from '@/lib/api';
 import { formatWhen } from '@/lib/format';
-import { textMessageReview } from '@/lib/mutation-review';
+import { textMessageReview, type MessageEditFields } from '@/lib/mutation-review';
 
 const TEXT_MAX = 4000;
 
 // A text from the Pixel, reviewed as the message it is: who receives it (for
 // a group text, every member by card and number), the latest messages with
 // them, and the words. The words are editable while the
-// request is pending and save through update-text-message, so the edit is on
+// request is pending and save through the shared edit route, so the edit is on
 // the server before approval: approval sends what is stored, never what is on
 // screen. The number is not editable here or on the web: a wrong number is a
 // deny.
@@ -33,10 +33,10 @@ export function TextMessageCard({
   mutation: Mutation;
   pending?: boolean;
   busy?: boolean;
-  onSave?: (input: UpdateTextMessageMutationInput) => Promise<void>;
+  onSave?: (fields: MessageEditFields) => Promise<void>;
   // Unsaved text is reported up: Send approves the stored message, so the
   // screen saves this on the way to sending.
-  onPendingChange?: (input: UpdateTextMessageMutationInput | null) => void;
+  onPendingChange?: (fields: MessageEditFields | null) => void;
   requestReason?: string;
   // The screen's scroll lock: not focusable while the page moves.
   locked?: boolean;

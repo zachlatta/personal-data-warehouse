@@ -1,8 +1,8 @@
 import type { AppConfig } from './config';
 
 import type { AndroidChat } from './android-chat.ts';
-import type { GmailEmailAttachment } from './mutation-review';
-import { requestJson } from './request.ts';
+import type { GmailEmailAttachment, MutationEditFields } from './mutation-review';
+import { ApiError, requestJson } from './request.ts';
 export { ApiError } from './request.ts';
 
 async function request<T>(config: AppConfig, path: string, init: RequestInit = {}, timeoutMs?: number): Promise<T> {
@@ -147,6 +147,8 @@ export type Mutation = {
   created_at: string | null;
   approved_at: string | null;
   executed_at: string | null;
+  // Set by mergeMutationPage on a row read before the request's header was.
+  shown_revision?: number;
   // The server's reviewer model of a gmail.send_email mutation: delivery
   // mode, variants, each body split into editable part / signature / quote,
   // and the reply thread (app/internal/mutations/email_view.go).
@@ -155,6 +157,8 @@ export type Mutation = {
 
 export type MutationRequest = {
   id: string;
+  // Raised by every change to the request; an edit names the one it saw.
+  revision: number;
   status: MutationRequestStatus;
   title: string;
   reason: string;
@@ -322,49 +326,29 @@ export async function restoreMutation(config: AppConfig, requestId: string, muta
   return body.mutation;
 }
 
-// The edited email replaces the mutation's message (and, with variants, marks
-// the chosen one) before approval; the server normalizes and validates it.
-export type UpdateEmailMutationInput = {
-  delivery_mode: 'send' | 'draft';
-  selected_variant_id: string;
-  editor_format?: 'html';
-  body_edited?: boolean;
-  message: Record<string, unknown>;
-};
+// What a save answers: the change and its request as a review reads them, and
+// the request's revision now.
+export type MutationEditAnswer = { mutation: Mutation; request: MutationRequest; revision: number; status: string };
 
-export async function updateEmailMutation(config: AppConfig, requestId: string, mutationId: string, input: UpdateEmailMutationInput): Promise<Mutation> {
-  const body = await request<{ mutation: Mutation }>(
-    config,
-    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/update-email?${LEAN}`,
-    { method: 'POST', body: JSON.stringify(input) },
-  );
-  return body.mutation;
-}
-
-// The reviewer's edit of a Slack send: the words only. The recipient and the
-// thread were validated at proposal time and stay fixed; the server checks the text.
-export type UpdateSlackMessageMutationInput = { text: string };
-
-export async function updateSlackMessageMutation(config: AppConfig, requestId: string, mutationId: string, input: UpdateSlackMessageMutationInput): Promise<Mutation> {
-  const body = await request<{ mutation: Mutation }>(
-    config,
-    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/update-slack-message`,
-    { method: 'POST', body: JSON.stringify(input) },
-  );
-  return body.mutation;
-}
-
-// The reviewer's edit of a text (android_messages.send_message): the words
-// only. The number was validated at proposal time and stays fixed.
-export type UpdateTextMessageMutationInput = { text: string };
-
-export async function updateTextMessageMutation(config: AppConfig, requestId: string, mutationId: string, input: UpdateTextMessageMutationInput): Promise<Mutation> {
-  const body = await request<{ mutation: Mutation }>(
-    config,
-    `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/update-text-message`,
-    { method: 'POST', body: JSON.stringify(input) },
-  );
-  return body.mutation;
+// The reviewer's edit of any kind, on the route the web page uses. fields holds
+// only what changed, by its path in the payload. revision is the request's as
+// the screen showed it: PDW refuses the edit (409, conflict) when the request
+// has changed or was decided since, and nothing is saved.
+export async function editMutation(config: AppConfig, requestId: string, mutationId: string, fields: MutationEditFields, revision: number): Promise<MutationEditAnswer> {
+  try {
+    return await request<MutationEditAnswer>(
+      config,
+      `/api/mutations/requests/${encodeURIComponent(requestId)}/mutations/${encodeURIComponent(mutationId)}/edit?expected_revision=${revision}&${LEAN}`,
+      { method: 'POST', body: JSON.stringify({ fields }) },
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.body.conflict !== true) throw error;
+    const status = typeof error.body.status === 'string' ? error.body.status : '';
+    const now = status && status !== 'pending_review'
+      ? `This request is now ${status.replace(/_/g, ' ')}: it was decided elsewhere.`
+      : 'This request changed since you opened it.';
+    throw new ApiError(error.status, `${now} Your edit was not saved. What you typed is still here: copy what you need, then go back and open the request again.`, error.body);
+  }
 }
 
 // --- temporary mutation approval tokens -------------------------------------
