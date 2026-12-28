@@ -61,6 +61,11 @@ func (s *Service) DescribeTable(ctx context.Context, relation string) Response {
 		out.WriteString(" rows, estimated)")
 	}
 	out.WriteString("\n")
+	if ref.Schema == "ops" && slices.ContainsFunc(warehouse.Objects, func(obj warehouse.CatalogObject) bool {
+		return obj.Schema == "marts_ops" && obj.Name == ref.Name && obj.Kind == "view" && obj.Discoverable && obj.QueryAccess == "public"
+	}) {
+		out.WriteString("# Public view: marts_ops." + ref.Name + "\n")
+	}
 	// The catalog's prose for this relation, in full. schema_overview shows
 	// only its capped first sentence, and this is where the rest lives — which
 	// is what makes truncating there a pointer rather than a loss.
@@ -128,6 +133,9 @@ func (s *Service) resolveRelation(ctx context.Context, relation string) (tableRe
 		return tableRef{}, fmt.Sprintf("%q is not a relation name — pass a schema-qualified relation like base_gmail.messages.", relation)
 	}
 
+	if strings.EqualFold(schema, "ops") && !strings.Contains(trimmed, `"`) {
+		schema, name = "ops", strings.ToLower(name)
+	}
 	matches := s.relationsNamed(ctx, name)
 	if schema != "" {
 		for _, match := range matches {
@@ -140,14 +148,15 @@ func (s *Service) resolveRelation(ctx context.Context, relation string) (tableRe
 	} else if len(matches) > 1 {
 		return tableRef{}, fmt.Sprintf("%q is ambiguous — it exists as %s. Re-run with the schema-qualified name.", name, displayNames(matches))
 	}
-	// Not in a discoverable schema: one of the hidden relations the query role
-	// still reads (the mutation queue, agent runs, health tables) is described
-	// when named, since `pdw sql` answers it anyway.
-	if len(matches) == 0 {
-		for _, hidden := range warehouse.QueryReadableHiddenRelations() {
-			if hidden.Name == name && (schema == "" || hidden.Schema == schema) {
-				return tableRef{Schema: hidden.Schema, Name: hidden.Name}, ""
-			}
+	// An explicit ops name can share its bare name with a public view.
+	for _, hidden := range warehouse.QueryReadableHiddenRelations() {
+		if hidden.Name == name && (schema == "" || hidden.Schema == schema) {
+			return tableRef{Schema: hidden.Schema, Name: hidden.Name}, ""
+		}
+	}
+	if schema == "ops" {
+		if view := opsReadView(name); view != "" {
+			return tableRef{}, fmt.Sprintf("ops.%s is read through %s. Run %s.", name, view, discoveryCall(view))
 		}
 	}
 
@@ -166,6 +175,9 @@ func (s *Service) resolveRelation(ctx context.Context, relation string) (tableRe
 	}
 	if len(matches) > 0 {
 		return tableRef{}, fmt.Sprintf("no relation named %s — %s exists as %s.", trimmed, name, displayNames(matches))
+	}
+	if schema == "intelligence" || schema == "base_intelligence" {
+		return tableRef{}, fmt.Sprintf("no relation named %s. base_intelligence holds only synced tables. For the app's own tables use the connected tool intelligence__describe_table via connection_call or `pdw call`.", trimmed)
 	}
 	return tableRef{}, fmt.Sprintf("no relation named %s. Run %s for the full relation list.", trimmed, discoveryCall(""))
 }

@@ -1376,8 +1376,9 @@ func deniedOpsRelation(message string) string {
 // entry to the catalog. Every *_sync_state table reads through pipeline_health
 // (opsReadView), so those need no entry.
 var opsReadViews = map[string]string{
-	"search_request_timings": "marts_ops.search_request_latency",
-	"uploader_heartbeats":    "marts_ops.pipeline_health",
+	"search_request_timings":       "marts_ops.search_request_latency",
+	"source_upstream_observations": "marts_ops.source_upstream_health",
+	"uploader_heartbeats":          "marts_ops.pipeline_health",
 }
 
 func opsReadView(table string) string {

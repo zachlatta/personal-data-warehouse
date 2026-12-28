@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
 func relationsNamedSQL(name string) string {
@@ -451,6 +453,160 @@ func TestDescribeTableStillRefusesADeniedOpsRelation(t *testing.T) {
 
 	if result := svc.DescribeTable(context.Background(), "ops.gmail_sync_state").Results[0]; result.Error == "" {
 		t.Fatalf("a denied ops relation must not be described:\n%s", result.CSV)
+	}
+}
+
+func describeColumn(name string) RawResult {
+	return RawResult{Columns: []string{"name", "type"}, Rows: []map[string]any{{"name": name, "type": "text"}}}
+}
+
+func TestDescribeTableReadableOpsTwins(t *testing.T) {
+	t.Parallel()
+	views := map[string]bool{}
+	for _, obj := range warehouse.Objects {
+		if obj.Schema == "marts_ops" && obj.Kind == "view" && obj.Discoverable && obj.QueryAccess == "public" {
+			views[obj.Name] = true
+		}
+	}
+	tested := map[string]bool{}
+	for _, hidden := range warehouse.QueryReadableHiddenRelations() {
+		name := hidden.Name
+		if hidden.Schema != "ops" || !views[name] {
+			continue
+		}
+		tested[name] = true
+		t.Run(name, func(t *testing.T) {
+			runner := fakeRunner{results: map[string]RawResult{
+				relationsNamedSQL(name): {
+					Columns: []string{"schema", "name"},
+					Rows:    []map[string]any{{"schema": "marts_ops", "name": name}},
+				},
+				describeColumnsSQL("ops", name):       describeColumn("raw_column"),
+				describeColumnsSQL("marts_ops", name): describeColumn("view_column"),
+			}}
+			svc := NewService(runner, Options{})
+			raw := svc.DescribeTable(t.Context(), "ops."+name).Results[0]
+			if raw.Error != "" || !strings.HasPrefix(raw.CSV, "# ops."+name+"\n") ||
+				!strings.Contains(raw.CSV, "raw_column (text)") || strings.Contains(raw.CSV, "view_column") ||
+				!strings.Contains(raw.CSV, "# Public view: marts_ops."+name+"\n") {
+				t.Errorf("qualified name should describe the table and name the view:\n%s", raw.CSV)
+			}
+			bare := svc.DescribeTable(t.Context(), name).Results[0]
+			if bare.Error != "" || !strings.HasPrefix(bare.CSV, "# marts_ops."+name+"\n") ||
+				!strings.Contains(bare.CSV, "view_column (text)") || strings.Contains(bare.CSV, "raw_column") {
+				t.Errorf("bare name should describe the public view:\n%s", bare.CSV)
+			}
+		})
+	}
+	for _, name := range []string{"pipeline_health", "mart_view_health", "collation_health", "pgbackrest_health", "search_health"} {
+		if !tested[name] {
+			t.Errorf("missing readable ops table and public view for %s", name)
+		}
+	}
+}
+
+func TestDescribeTableDeniedOpsReadViews(t *testing.T) {
+	t.Parallel()
+	for name, view := range map[string]string{
+		"uploader_heartbeats":          "marts_ops.pipeline_health",
+		"search_request_timings":       "marts_ops.search_request_latency",
+		"github_sync_state":            "marts_ops.pipeline_health",
+		"whoop_private_sync_state":     "marts_ops.pipeline_health",
+		"source_upstream_observations": "marts_ops.source_upstream_health",
+	} {
+		runner := fakeRunner{results: map[string]RawResult{
+			describeColumnsSQL("ops", name): describeColumn("denied_column"),
+		}}
+		got := NewService(runner, Options{}).DescribeTable(t.Context(), "ops."+name).Results[0]
+		for _, message := range []string{got.Error, got.CSV} {
+			if !strings.Contains(message, "ops."+name+" is read through "+view) ||
+				!strings.Contains(message, "describe_table") || !strings.Contains(message, "pdw columns "+view) ||
+				strings.Contains(message, "denied_column") {
+				t.Errorf("ops.%s should point to %s without columns: %s", name, view, message)
+			}
+		}
+	}
+}
+
+func TestDescribeTableIntelligenceMiss(t *testing.T) {
+	t.Parallel()
+	svc := NewService(fakeRunner{}, Options{})
+	for _, relation := range []string{"base_intelligence.workflow_runs", "intelligence.workflow_runs"} {
+		got := svc.DescribeTable(t.Context(), relation).Results[0]
+		for _, message := range []string{got.Error, got.CSV} {
+			if !strings.Contains(message, "no relation named "+relation) || !strings.Contains(message, "base_intelligence holds only synced tables") ||
+				!strings.Contains(message, "intelligence__describe_table") || !strings.Contains(message, "connection_call") || !strings.Contains(message, "pdw call") {
+				t.Errorf("%s should point to the connected tool on both surfaces: %s", relation, message)
+			}
+		}
+	}
+}
+
+func TestDescribeTableOpsControls(t *testing.T) {
+	t.Parallel()
+	match := RawResult{Columns: []string{"schema", "name"}, Rows: []map[string]any{{"schema": "marts_ops", "name": "agent_usage"}}}
+	runner := fakeRunner{results: map[string]RawResult{
+		relationsNamedSQL("agent_usage"):                          match,
+		relationsLikeSQL(`%agent\_usage%`):                        match,
+		describeColumnsSQL("ops", "upstream_mutation_operations"): describeColumn("raw_column"),
+		describeColumnsSQL("ops", "search_schema_state"):          describeColumn("denied_column"),
+		describeColumnsSQL("ops", "agent_usage"):                  describeColumn("denied_column"),
+	}}
+	svc := NewService(runner, Options{})
+	raw := svc.DescribeTable(t.Context(), "ops.upstream_mutation_operations").Results[0]
+	if raw.Error != "" || !strings.Contains(raw.CSV, "raw_column (text)") || strings.Contains(raw.CSV, "marts_ops.") {
+		t.Errorf("unexpected description for readable table without a twin: %s", raw.CSV)
+	}
+	denied := svc.DescribeTable(t.Context(), "ops.search_schema_state").Results[0]
+	if denied.Error == "" || strings.Contains(denied.Error+denied.CSV, "marts_ops.") || strings.Contains(denied.CSV, "denied_column") {
+		t.Errorf("unexpected response for denied table without a view: %s", denied.CSV)
+	}
+	twin := svc.DescribeTable(t.Context(), "ops.agent_usage").Results[0]
+	if !strings.Contains(twin.Error, "Closest matches: marts_ops.agent_usage") || strings.Contains(twin.CSV, "denied_column") {
+		t.Errorf("unexpected response for denied table with a twin: %s", twin.CSV)
+	}
+}
+
+func TestDescribeTableOpsWithoutPublicLookup(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{nil, errors.New("lookup failed")} {
+		runner := fakeRunner{
+			errs: map[string]error{
+				relationsNamedSQL("pipeline_health"):   err,
+				relationsNamedSQL("github_sync_state"): err,
+			},
+			results: map[string]RawResult{
+				describeColumnsSQL("ops", "pipeline_health"):   describeColumn("raw_column"),
+				describeColumnsSQL("ops", "github_sync_state"): describeColumn("denied_column"),
+			},
+		}
+		svc := NewService(runner, Options{})
+		raw := svc.DescribeTable(t.Context(), "ops.pipeline_health").Results[0]
+		if raw.Error != "" || !strings.Contains(raw.CSV, "raw_column (text)") || !strings.Contains(raw.CSV, "marts_ops.pipeline_health") {
+			t.Errorf("missing table or public view with lookup error %v: %s", err, raw.CSV)
+		}
+		denied := svc.DescribeTable(t.Context(), "ops.github_sync_state").Results[0]
+		if denied.Error == "" || !strings.Contains(denied.CSV, "marts_ops.pipeline_health") || strings.Contains(denied.CSV, "denied_column") {
+			t.Errorf("unexpected denial with lookup error %v: %s", err, denied.CSV)
+		}
+	}
+}
+
+func TestDescribeTableQualifiedOpsNames(t *testing.T) {
+	t.Parallel()
+	runner := fakeRunner{results: map[string]RawResult{
+		relationsNamedSQL("pipeline_health"): {
+			Columns: []string{"schema", "name"},
+			Rows:    []map[string]any{{"schema": "marts_ops", "name": "pipeline_health"}},
+		},
+		describeColumnsSQL("ops", "pipeline_health"): describeColumn("raw_column"),
+	}}
+	svc := NewService(runner, Options{})
+	for _, relation := range []string{"OPS.Pipeline_Health", `"ops"."pipeline_health"`, "postgres.ops.pipeline_health", "ops.pipeline_health;"} {
+		got := svc.DescribeTable(t.Context(), relation).Results[0]
+		if got.Error != "" || !strings.HasPrefix(got.CSV, "# ops.pipeline_health\n") || !strings.Contains(got.CSV, "raw_column (text)") {
+			t.Errorf("%s should describe ops.pipeline_health: %s", relation, got.CSV)
+		}
 	}
 }
 
