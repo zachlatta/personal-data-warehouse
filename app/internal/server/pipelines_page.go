@@ -866,7 +866,7 @@ const pipelinesPageHTML = `<!doctype html>
       [
         ["synced", p.synced_at ? ago(ageOf(p.synced_at)) + " ago" : "never", stamp(p.synced_at), false],
         ["newest txn", p.newest_transaction_at ? ago(ageOf(p.newest_transaction_at)) + " ago" : "none",
-          "Capital One holds only 90 days and never pending rows; that is the bank, not a gap", true],
+          "some card issuers hold only 90 days and never pending rows; that is the bank, not a gap", true],
         ["accounts", p.account_names || "—", "what stops updating when this Item breaks", true]
       ],
       p.error_message || (p.status === "action_required"

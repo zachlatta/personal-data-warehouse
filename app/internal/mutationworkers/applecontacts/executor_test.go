@@ -323,14 +323,14 @@ func TestReadScriptReadsWhatAMergeCannotCopy(t *testing.T) {
 	}
 	card, err := ParseCardDump(fakeCard{
 		id: keep, first: "Test", birthday: "Saturday, January 1, 2000", photo: true,
-		addresses: []pair{{"_$!<Home>!$_", "1 Example St, Testville, VT, 05401, "}, {"", ", , , , "}},
+		addresses: []pair{{"_$!<Home>!$_", "1 Example St, Testville, ST, 12345, "}, {"", ", , , , "}},
 		dates:     []pair{{"_$!<Anniversary>!$_", "Tuesday, June 1, 2010"}},
 	}.dump())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if card.Birthday != "Saturday, January 1, 2000" || !card.HasPhoto ||
-		!reflect.DeepEqual(card.Lists["addresses"], []Entry{{"home", "1 Example St, Testville, VT, 05401,"}}) ||
+		!reflect.DeepEqual(card.Lists["addresses"], []Entry{{"home", "1 Example St, Testville, ST, 12345,"}}) ||
 		!reflect.DeepEqual(card.Lists["dates"], []Entry{{"anniversary", "Tuesday, June 1, 2010"}}) {
 		t.Fatalf("card %+v (an address with every field empty is no address)", card)
 	}
@@ -581,7 +581,7 @@ func TestMergeBlocksTheDeletionOfDataItCannotCopy(t *testing.T) {
 	runner := &fakeRunner{results: []string{
 		fakeCard{id: keep, first: "Test", emails: []pair{{"", "test.person@example.com"}}}.dump(),
 		fakeCard{id: other, first: "Test", birthday: "Saturday, January 1, 2000", photo: true,
-			emails: []pair{{"", "test.person@example.com"}}, addresses: []pair{{"home", "1 Example St, Testville, VT, 05401, "}}}.dump(),
+			emails: []pair{{"", "test.person@example.com"}}, addresses: []pair{{"home", "1 Example St, Testville, ST, 12345, "}}}.dump(),
 	}}
 	result := NewExecutor(runner.run).Execute(mutation(MergeContactsOperation, map[string]any{
 		"keep_card_id": keep, "merge_card_ids": []any{other},

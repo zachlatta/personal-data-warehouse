@@ -67,7 +67,7 @@ func TestCreateNoteReturnsTheNewNoteID(t *testing.T) {
 	executor := NewExecutor(runner.run, unreachableLookup(t))
 
 	result := executor.Execute(mutation(CreateNoteOperation, map[string]any{
-		"folder": "PDW Agent", "name": "Runway", "body": "12 months",
+		"folder": "PDW Agent", "name": "Checklist", "body": "First item",
 	}))
 
 	if result.Status != queue.StatusSucceeded {
@@ -83,7 +83,7 @@ func TestCreateNoteReturnsTheNewNoteID(t *testing.T) {
 		"make new folder",
 		`with timeout of 120 seconds`,
 		// The name is promoted into a leading heading, then the body follows.
-		`with properties {body:"<div><h1>Runway</h1></div><div>12 months</div>"}`,
+		`with properties {body:"<div><h1>Checklist</h1></div><div>First item</div>"}`,
 		`return (id of newNote) & "" & linefeed & "" & (name of newNote)`,
 	} {
 		if !strings.Contains(script, want) {

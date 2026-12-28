@@ -81,14 +81,14 @@ class FakeClient:
         if self.auth_error:
             raise SimpleFINAuthError("SimpleFIN refused the access URL (HTTP 403)")
         posted = int((NOW - timedelta(days=2)).timestamp())
-        txs = [_tx("tx-1", posted, "-12.50", "Coffee"), _tx("tx-2", posted - 86400, "1960.00", "Pay day")]
+        txs = [_tx("tx-1", posted, "-12.50", "Coffee"), _tx("tx-2", posted - 86400, "1000.00", "Pay day")]
         if "pend-1" in self.pending_ids:
             txs.append(_tx("pend-1", 0, "-40.00", "Gas", pending=True, transacted_at=posted))
         return {
             "errors": self.errors,
             "accounts": [
                 {
-                    "id": "ACT-1", "name": "Venture X (1002)", "currency": "USD", "balance": "-50.00",
+                    "id": "ACT-1", "name": "Card A (1002)", "currency": "USD", "balance": "-50.00",
                     "available-balance": "0.00", "balance-date": int((NOW - timedelta(hours=3)).timestamp()),
                     "org": _org(), "transactions": txs,
                     "holdings": [{"id": "H-1", "symbol": "AAPL", "shares": "2.0", "cost_basis": "300.00",

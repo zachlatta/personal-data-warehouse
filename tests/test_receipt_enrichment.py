@@ -74,7 +74,7 @@ def _result(**overrides):
             "card_last4": "1234",
             "order_id": "",
             "line_items": [
-                {"description": "Mortadella", "quantity": "1", "amount": "12.00"}
+                {"description": "Sandwich", "quantity": "1", "amount": "12.00"}
             ],
             "summary": "Lunch at Example Cafe.",
             "record_confidence": "high",
@@ -159,7 +159,7 @@ def test_found_receipt_is_normalized_and_settles_immediately():
     assert row["attempt_count"] == 1
     assert row["settled"] == 1
     assert row["ai_prompt_version"] == PROMPT_VERSION
-    assert json.loads(row["line_items_json"])[0]["description"] == "Mortadella"
+    assert json.loads(row["line_items_json"])[0]["description"] == "Sandwich"
     evidence = json.loads(row["evidence_json"])
     assert {(item["source"], item["native_id"]) for item in evidence} == {
         (SOURCE_PHOTO, "ph_1"),

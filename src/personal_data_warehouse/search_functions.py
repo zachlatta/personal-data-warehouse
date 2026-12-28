@@ -561,7 +561,7 @@ SEARCH_HYBRID_LEXICAL_HEAD_RANKS = 2
 SEARCH_HYBRID_EXACT_WEIGHT = 3.0
 SEARCH_HYBRID_EXACT_MAX_WORDS = 3
 # A literal match is evidence only while it is rare. A needle found in more
-# chunks than this ('Robinhood': 113,227 on 2026-09-30, grouped for 7.4s) is a
+# chunks than this (one name matched 113,227, grouped for 7.4s) is a
 # word every BM25 hit already contains, so the literal leg returns nothing for
 # it. Only one of the 74 labeled needles exceeds it, and the leg never ranked
 # that one's answer.

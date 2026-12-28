@@ -170,7 +170,7 @@ def _plaid_investment_transaction_row(**overrides) -> dict:
 def _plaid_brokerage_account_row(**overrides) -> dict:
     return _plaid_account_row(
         account_id="acc-b",
-        name="Wheel Fund",
+        name="Example Brokerage Account",
         official_name="Acme Cash Management Brokerage",
         mask="0002",
         type="brokerage",
@@ -366,10 +366,10 @@ def test_sync_refreshes_account_fields_but_preserves_identity(warehouse):
 
 def test_sync_skips_daily_balances_for_action_required_items(warehouse):
     # Plaid keeps serving the LAST-KNOWN balance for an Item whose login died
-    # (Capital One returned NO_ACCOUNTS for 13 days while base_plaid.accounts
-    # still carried its final pre-death balances). Re-stamping those frozen
-    # numbers as fresh daily observations made net worth look current when it
-    # was not — a dead item's accounts must simply stop accruing observations
+    # (it can return NO_ACCOUNTS for days while base_plaid.accounts
+    # still carries its final pre-death balances). Re-stamping those frozen
+    # numbers as fresh daily observations makes net worth look current when it
+    # is not — a dead item's accounts must simply stop accruing observations
     # until the re-link, so the last honest as_of shows through.
     warehouse.insert_plaid_items(
         [
@@ -600,23 +600,23 @@ def test_document_account_key_prefers_folder_over_extraction():
 
 
 def test_an_institution_with_no_account_number_is_not_an_account_key():
-    """An ``<institution>|`` key was a catch-all, and it cost seven figures.
+    """An ``<institution>|`` key is a catch-all, not an account.
 
     An institution name identifies a COUNTERPARTY. Keyed on it alone, every
-    document that party ever sent lands in one ledger account: on 2026-08-27 a
-    partnership's own financial statements, two unrelated investment vehicles,
-    a tax notice and the owner's real capital account statements all collapsed
-    into one, and the FUND's total members' equity became his largest asset.
+    document that party ever sent lands in one ledger account: a
+    partnership's own financial statements, unrelated investment vehicles
+    and the owner's own capital account statements all collapse
+    into one, and the FUND's total members' equity reads as the owner's.
     Every other branch of this function identifies exactly one account -- a
     folder by the uploader's contract, a mask by account number, a filename by
     document.
     """
     assert (
         document_account_key(
-            original_path="1Q26 Unaudited Financials.pdf",
+            original_path="Quarterly Financials.pdf",
             institution="Fundadmin Co",
             mask="",
-            filename="1Q26 Unaudited Financials.pdf",
+            filename="Quarterly Financials.pdf",
         )
         == UNIDENTIFIED_ACCOUNT_KEY
     )
@@ -631,10 +631,10 @@ def test_an_institution_with_no_account_number_is_not_an_account_key():
     # And a folder still wins over everything, mask or no mask.
     assert (
         document_account_key(
-            original_path="fundadmin-example-fund-i-lp/1Q26.pdf",
+            original_path="fundadmin-example-fund-i-lp/quarterly.pdf",
             institution="Fundadmin Co",
             mask="",
-            filename="1Q26.pdf",
+            filename="quarterly.pdf",
         )
         == "fundadmin-example-fund-i-lp"
     )
@@ -790,13 +790,13 @@ def test_document_transactions_dedup_against_investment_overlap(warehouse):
         document=_document_row(
             content_sha256="sha-brokerage",
             source_native_id="sha-brokerage",
-            original_path="acme-wheel-fund-0002/statement.csv",
+            original_path="acme-brokerage-0002/statement.csv",
         ),
         extraction=_extraction_row(
             content_sha256="sha-brokerage",
             document_type="brokerage_statement",
             institution="Acme Bank",
-            account_name_hint="Wheel Fund",
+            account_name_hint="Example Brokerage Account",
             account_mask="0002",
             transactions_json=[
                 # Same account (mask 0002), same amount, one day off: merges.
@@ -904,21 +904,21 @@ def test_multi_entity_valuation_doc_prefers_total_else_first(warehouse):
             account_name_hint="Fund I LP",
             account_mask="",
             valuations_json=[
-                {"date": "2026-04-11", "value": "5100.25", "description": "SPV A — NAV"},
-                {"date": "2026-04-11", "value": "7312.44", "description": "Fund I — NAV"},
-                {"date": "2026-04-11", "value": "4900.25", "description": "SPV B — NAV"},
-                {"date": "2026-04-11", "value": "24680.15", "description": "Totals — NAV"},
+                {"date": "2025-01-31", "value": "1000.25", "description": "SPV A — NAV"},
+                {"date": "2025-01-31", "value": "2500.50", "description": "Fund I — NAV"},
+                {"date": "2025-01-31", "value": "3000.25", "description": "SPV B — NAV"},
+                {"date": "2025-01-31", "value": "9000.75", "description": "Totals — NAV"},
                 # A same-day set WITHOUT a totals row restates one asset
                 # (estimate + low/high bounds + rental): the primary figure is
                 # listed first and alternatives must never sum.
-                {"date": "2026-05-11", "value": "525000", "description": "Estimate"},
-                {"date": "2026-05-11", "value": "480000", "description": "Estimated sale price — low"},
-                {"date": "2026-05-11", "value": "570000", "description": "Estimated sale price — high"},
-                {"date": "2026-05-11", "value": "2100", "description": "Rental estimate per month"},
+                {"date": "2025-02-28", "value": "300000", "description": "Estimate"},
+                {"date": "2025-02-28", "value": "250000", "description": "Estimated sale price — low"},
+                {"date": "2025-02-28", "value": "350000", "description": "Estimated sale price — high"},
+                {"date": "2025-02-28", "value": "1000", "description": "Rental estimate per month"},
                 # Negative entries are deltas (depreciation), never values —
                 # even when their description matches the totals heuristic.
-                {"date": "2026-06-11", "value": "-12345", "description": "Total depreciation over five years"},
-                {"date": "2026-06-11", "value": "17650", "description": "Trade-in range — low"},
+                {"date": "2025-03-31", "value": "-12345", "description": "Total depreciation over five years"},
+                {"date": "2025-03-31", "value": "10000", "description": "Trade-in range — low"},
             ],
         ),
     )
@@ -927,17 +927,17 @@ def test_multi_entity_valuation_doc_prefers_total_else_first(warehouse):
         "SELECT as_of, value FROM @finance_observations WHERE kind = 'valuation' ORDER BY as_of"
     )
     assert rows == [
-        (date(2026, 4, 11), Decimal("24680.15")),
-        (date(2026, 5, 11), Decimal("525000")),
-        (date(2026, 6, 11), Decimal("17650")),
+        (date(2025, 1, 31), Decimal("9000.75")),
+        (date(2025, 2, 28), Decimal("300000")),
+        (date(2025, 3, 31), Decimal("10000")),
     ]
 
 
 def test_multi_account_positions_report_books_only_the_folders_own_line(warehouse):
-    """The live incident (2026-04-11): a fund administrator's positions report
-    lists the owner's interest in three vehicles plus a totals row, uploaded
-    into one vehicle's folder. Totals-wins booked the whole $16,401 portfolio
-    as a $6,401 fund interest. The folder's own key picks its line; the other
+    """A fund administrator's positions report
+    lists the owner's interest in several vehicles plus a totals row, uploaded
+    into one vehicle's folder. Totals-wins would book the whole portfolio
+    as one fund interest. The folder's own key picks its line; the other
     vehicles' lines belong to their own folders and book nothing here.
     """
     for folder, sha in (("example-alpha-spv-i-llc", "sha-alpha"), ("example-beta-spv-i-llc", "sha-beta")):
@@ -949,7 +949,7 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
             extraction=_extraction_row(
                 content_sha256=sha, document_type="subscription_agreement",
                 institution="Fundadmin Co", account_name_hint=folder, account_mask="",
-                commitments_json=[{"date": "2026-01-30", "committed": "4000", "called": "",
+                commitments_json=[{"date": "2025-01-15", "committed": "1000", "called": "",
                                    "unfunded": "", "description": folder}],
             ),
         )
@@ -965,21 +965,21 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
             account_name_hint="Example Fund I LP",
             account_mask="",
             valuations_json=[
-                {"date": "2026-04-11", "value": "5100.25", "measure": "position_value",
+                {"date": "2025-01-31", "value": "1000.25", "measure": "position_value",
                  "description": "Example Alpha SPV I LLC — Net Asset Value"},
-                {"date": "2026-04-11", "value": "6400.75", "measure": "position_value",
+                {"date": "2025-01-31", "value": "2000.25", "measure": "position_value",
                  "description": "Example Fund I LP — Net Asset Value"},
-                {"date": "2026-04-11", "value": "4900.25", "measure": "position_value",
+                {"date": "2025-01-31", "value": "3000.25", "measure": "position_value",
                  "description": "Example Beta SPV I LLC — Net Asset Value"},
-                {"date": "2026-04-11", "value": "16401.25", "measure": "position_value",
+                {"date": "2025-01-31", "value": "6000.75", "measure": "position_value",
                  "description": "Totals — Net Asset Value"},
             ],
             commitments_json=[
-                {"date": "2026-04-11", "committed": "4000.00", "called": "4100.00",
+                {"date": "2025-01-31", "committed": "1000.00", "called": "1010.00",
                  "unfunded": "", "description": "Example Alpha SPV I LLC"},
-                {"date": "2026-04-11", "committed": "20000.00", "called": "8000.00",
+                {"date": "2025-01-31", "committed": "5000.00", "called": "2000.00",
                  "unfunded": "", "description": "Example Fund I LP"},
-                {"date": "2026-04-11", "committed": "4000.00", "called": "4050.00",
+                {"date": "2025-01-31", "committed": "1000.00", "called": "1005.00",
                  "unfunded": "", "description": "Example Beta SPV I LLC"},
             ],
         ),
@@ -994,12 +994,12 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
         JOIN @finance_account_links l ON l.account_id = o.account_id
         WHERE l.source_account_key = 'example-fund-i-lp' AND o.as_of = %s ORDER BY o.kind
         """,
-        (date(2026, 4, 11),),
+        (date(2025, 1, 31),),
     )
     assert fund == [
-        ("called_capital", Decimal("8000.00")),
-        ("commitment", Decimal("20000.00")),
-        ("valuation", Decimal("6400.75")),
+        ("called_capital", Decimal("2000.00")),
+        ("commitment", Decimal("5000.00")),
+        ("valuation", Decimal("2000.25")),
     ]
     # The SPV folders are untouched by the Fund I folder's document.
     assert warehouse._query(
@@ -1008,7 +1008,7 @@ def test_multi_account_positions_report_books_only_the_folders_own_line(warehous
         JOIN @finance_account_links l ON l.account_id = o.account_id
         WHERE l.source_account_key <> 'example-fund-i-lp' AND o.as_of = %s
         """,
-        (date(2026, 4, 11),),
+        (date(2025, 1, 31),),
     ) == [(0,)]
 
 
@@ -1024,7 +1024,7 @@ def test_positions_report_naming_only_other_accounts_books_no_valuation(warehous
         extraction=_extraction_row(
             content_sha256="sha-beta", document_type="subscription_agreement",
             institution="Fundadmin Co", account_name_hint="Example Beta SPV I LLC", account_mask="",
-            commitments_json=[{"date": "2026-02-12", "committed": "4000", "called": "",
+            commitments_json=[{"date": "2025-01-15", "committed": "1000", "called": "",
                                "unfunded": "", "description": "Example Beta SPV I LLC"}],
         ),
     )
@@ -1040,11 +1040,11 @@ def test_positions_report_naming_only_other_accounts_books_no_valuation(warehous
             account_name_hint="Portfolio",
             account_mask="",
             valuations_json=[
-                {"date": "2026-04-11", "value": "4900.25", "measure": "position_value",
+                {"date": "2025-01-31", "value": "3000.25", "measure": "position_value",
                  "description": "Example Beta SPV I LLC — Net Asset Value"},
-                {"date": "2026-04-11", "value": "6400.75", "measure": "position_value",
+                {"date": "2025-01-31", "value": "2000.25", "measure": "position_value",
                  "description": "Some Other Fund — Net Asset Value"},
-                {"date": "2026-04-11", "value": "11301.00", "measure": "position_value",
+                {"date": "2025-01-31", "value": "5000.50", "measure": "position_value",
                  "description": "Totals — Net Asset Value"},
             ],
         ),
@@ -1063,7 +1063,7 @@ def test_positions_report_naming_only_other_accounts_books_no_valuation(warehous
         ("Example Fund I LP — Net Asset Value", "example-fund-i-lp", True),
         ("Example Fund I GP LLC", "example-fund-i-lp", False),
         ("Totals — Net Asset Value", "example-fund-i-lp", False),
-        ("Fidelity Brokerage 1007", "fidelity|1007", False),
+        ("Example Brokerage 1007", "example|1007", False),
         ("anything", "", False),
     ],
 )
@@ -1074,24 +1074,24 @@ def test_description_names_account_key(description, key, expected):
 
 
 def test_folder_spanning_account_number_change_resolves_by_any_mask(warehouse):
-    # One folder holds statements across a clearing migration: the OLDEST
+    # One folder holds statements across an account-number change: the OLDEST
     # document carries a retired mask, later ones carry the mask plaid knows.
     # Resolution must consider every mask in the group, not the founding
     # document's — otherwise the folder founds a duplicate account.
-    _seed_plaid(warehouse, [_plaid_account_row(type="brokerage", subtype="brokerage", mask="4420")])
+    _seed_plaid(warehouse, [_plaid_account_row(type="brokerage", subtype="brokerage", mask="0020")])
     _seed_document(
         warehouse,
         document=_document_row(
-            content_sha256="sha-apex-era",
-            source_native_id="sha-apex-era",
-            original_path="broker-individual-4417/statement-2018-11.pdf",
+            content_sha256="sha-earlier",
+            source_native_id="sha-earlier",
+            original_path="broker-individual-0017/statement-2020-01.pdf",
         ),
         extraction=_extraction_row(
-            content_sha256="sha-apex-era",
+            content_sha256="sha-earlier",
             document_type="brokerage_statement",
-            institution="Broker / Old Clearing Corp",
-            account_mask="4417",
-            balances_json=[{"date": "2018-11-30", "balance": "100.00"}],
+            institution="Broker / Former Name Corp",
+            account_mask="0017",
+            balances_json=[{"date": "2020-01-31", "balance": "100.00"}],
         ),
     )
     _seed_document(
@@ -1099,13 +1099,13 @@ def test_folder_spanning_account_number_change_resolves_by_any_mask(warehouse):
         document=_document_row(
             content_sha256="sha-modern",
             source_native_id="sha-modern",
-            original_path="broker-individual-4417/statement-2026-03.pdf",
+            original_path="broker-individual-0017/statement-2026-03.pdf",
         ),
         extraction=_extraction_row(
             content_sha256="sha-modern",
             document_type="brokerage_statement",
             institution="Broker",
-            account_mask="4420",
+            account_mask="0020",
             balances_json=[{"date": "2026-03-31", "balance": "200.00"}],
         ),
     )
@@ -1117,7 +1117,7 @@ def test_folder_spanning_account_number_change_resolves_by_any_mask(warehouse):
             "SELECT source_account_key, match_method FROM @finance_account_links WHERE source = 'manual_finance'"
         )
     )
-    assert links == {"broker-individual-4417": "mask"}
+    assert links == {"broker-individual-0017": "mask"}
     # Both eras' balances land on the one account.
     assert warehouse._query("SELECT count(*) FROM @finance_observations WHERE source='manual_finance'") == [(2,)]
 
@@ -1126,12 +1126,12 @@ def test_a_link_made_from_thinner_evidence_is_re_resolved_next_run(warehouse):
     """A document group's link is a derived decision, not a fact, so it has to
     move when the evidence moves.
 
-    Robinhood's crypto folder founded its link from the one statement that had
-    been extracted at the time, and that statement printed the linked
+    A broker's crypto folder can found its link from the one statement that had
+    been extracted at the time, when that statement prints the linked
     BROKERAGE account number instead of the crypto one. Every later statement
-    reported the crypto mask, but the link was consulted before resolution and
-    never revisited, so the crypto trades were booked against the brokerage
-    account for six weeks — where nothing could dedupe them against the plaid
+    reports the crypto mask, but a link consulted before resolution and
+    never revisited books the crypto trades against the brokerage
+    account — where nothing could dedupe them against the plaid
     crypto rows describing the same trades.
     """
     _seed_plaid(
@@ -1140,14 +1140,14 @@ def test_a_link_made_from_thinner_evidence_is_re_resolved_next_run(warehouse):
             _plaid_account_row(
                 account_id="acc-individual",
                 name="Broker individual",
-                mask="4420",
+                mask="0020",
                 type="brokerage",
                 subtype="brokerage",
             ),
             _plaid_account_row(
                 account_id="acc-crypto",
                 name="Crypto",
-                mask="9910",
+                mask="0010",
                 type="brokerage",
                 subtype="crypto exchange",
             ),
@@ -1158,26 +1158,26 @@ def test_a_link_made_from_thinner_evidence_is_re_resolved_next_run(warehouse):
         document=_document_row(
             content_sha256="sha-crypto-2024-12",
             source_native_id="sha-crypto-2024-12",
-            original_path="broker-crypto-9910/crypto-2024-12.pdf",
+            original_path="broker-crypto-0010/crypto-2024-12.pdf",
         ),
         extraction=_extraction_row(
             content_sha256="sha-crypto-2024-12",
             document_type="brokerage_statement",
             institution="Broker",
             account_name_hint="Crypto",
-            account_mask="4420",  # the statement header carries the brokerage number
+            account_mask="0020",  # the statement header carries the brokerage number
             balances_json=[{"date": "2024-12-31", "balance": "100.00"}],
         ),
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     crypto_id = warehouse._query(
-        "SELECT account_id FROM @finance_accounts WHERE mask = '9910'"
+        "SELECT account_id FROM @finance_accounts WHERE mask = '0010'"
     )[0][0]
     individual_id = warehouse._query(
-        "SELECT account_id FROM @finance_accounts WHERE mask = '4420'"
+        "SELECT account_id FROM @finance_accounts WHERE mask = '0020'"
     )[0][0]
     assert warehouse._query(
-        "SELECT account_id FROM @finance_account_links WHERE source_account_key = 'broker-crypto-9910'"
+        "SELECT account_id FROM @finance_account_links WHERE source_account_key = 'broker-crypto-0010'"
     ) == [(individual_id,)]
 
     # The rest of the folder arrives, and every one of those statements names
@@ -1188,21 +1188,21 @@ def test_a_link_made_from_thinner_evidence_is_re_resolved_next_run(warehouse):
             document=_document_row(
                 content_sha256=f"sha-crypto-{month}",
                 source_native_id=f"sha-crypto-{month}",
-                original_path=f"broker-crypto-9910/crypto-{month}.pdf",
+                original_path=f"broker-crypto-0010/crypto-{month}.pdf",
             ),
             extraction=_extraction_row(
                 content_sha256=f"sha-crypto-{month}",
                 document_type="brokerage_statement",
                 institution="Broker",
                 account_name_hint="Crypto",
-                account_mask="9910",
+                account_mask="0010",
                 balances_json=[{"date": f"{month}-28", "balance": "100.00"}],
             ),
         )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
 
     assert warehouse._query(
-        "SELECT account_id FROM @finance_account_links WHERE source_account_key = 'broker-crypto-9910'"
+        "SELECT account_id FROM @finance_account_links WHERE source_account_key = 'broker-crypto-0010'"
     ) == [(crypto_id,)]
     # The folder's observations follow the link rather than staying behind.
     assert warehouse._query(
@@ -1229,7 +1229,7 @@ def test_re_resolution_keeps_an_account_the_documents_themselves_founded(warehou
             institution="Acme Fund I LP",
             account_name_hint="Acme Fund I LP",
             account_mask="",
-            valuations_json=[{"date": "2026-03-31", "value": "50000.00"}],
+            valuations_json=[{"date": "2026-03-31", "value": "6000.00"}],
         ),
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
@@ -1262,14 +1262,14 @@ def test_valuation_documents_found_asset_accounts(warehouse):
             institution="",
             account_name_hint="Main St house",
             account_mask="",
-            valuations_json=[{"date": "2026-07-01", "value": "650000", "description": "estimate"}],
+            valuations_json=[{"date": "2026-07-01", "value": "300000", "description": "estimate"}],
         ),
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     accounts = warehouse._query("SELECT kind, side, name FROM @finance_accounts")
     assert accounts == [("property", "asset", "Main St house")]
     observations = warehouse._query("SELECT kind, value FROM @finance_observations")
-    assert observations == [("valuation", Decimal("650000"))]
+    assert observations == [("valuation", Decimal("300000"))]
 
 
 # --- re-linked institutions (Plaid mints a new item id, not a repaired one) --------
@@ -1345,11 +1345,11 @@ def test_concurrent_duplicate_plaid_items_keep_separate_ledger_accounts(warehous
 
 
 def test_retiring_a_forked_plaid_item_merges_and_prunes_the_duplicate(warehouse):
-    """The production incident, end to end.
+    """A re-link and its cleanup, end to end.
 
-    A re-link forked a card before the dead item was retired:
-    marts_finance.net_worth carried two live rows per card and the transaction
-    overlap was double-counted. Unlinking the old item must leave exactly one
+    A re-link can fork a card before the dead item is retired:
+    marts_finance.net_worth then carries two live rows per card and the transaction
+    overlap is double-counted. Unlinking the old item must leave exactly one
     logical account per card, carrying the whole history (including the
     statement documents linked to it), and no residue.
     """
@@ -1477,7 +1477,7 @@ def _holding_row(**overrides) -> dict:
 
 def _doc_trade(**overrides) -> dict:
     entry = {
-        "date": "2020-08-10",
+        "date": "2020-03-10",
         "description": "Acme Networks",
         "amount": "400.00",
         "direction": "out",
@@ -1502,7 +1502,7 @@ def test_statement_trades_build_lots_plaid_cannot_reach(warehouse):
         document=_document_row(
             content_sha256="sha-b",
             source_native_id="sha-b",
-            original_path="acme-wheel-fund-0002/2020-08.csv",
+            original_path="acme-brokerage-0002/2020-03.csv",
         ),
         extraction=_extraction_row(
             content_sha256="sha-b",
@@ -1512,7 +1512,7 @@ def test_statement_trades_build_lots_plaid_cannot_reach(warehouse):
                 _doc_trade(),
                 # A plain cash row must NOT become a trade.
                 {
-                    "date": "2020-08-03",
+                    "date": "2020-03-03",
                     "description": "ACH Deposit",
                     "amount": "1000.00",
                     "direction": "in",
@@ -1540,11 +1540,11 @@ def test_statement_trades_build_lots_plaid_cannot_reach(warehouse):
         FROM @marts_finance_tax_lots
         """
     )
-    assert lots == [("ACME", date(2020, 8, 10), Decimal("10"), Decimal("10"), Decimal("400.00"), "long", "open")]
+    assert lots == [("ACME", date(2020, 3, 10), Decimal("10"), Decimal("10"), Decimal("400.00"), "long", "open")]
 
 
 def test_security_trades_dedup_against_the_plaid_overlap(warehouse):
-    """153 real statements overlap Plaid's window. A trade both sources
+    """Statements overlap Plaid's window. A trade both sources
     describe must be ONE fact — a doubled trade makes a confidently wrong lot."""
     _seed_plaid(warehouse, [_plaid_brokerage_account_row()])
     warehouse.insert_plaid_investment_securities([_security_row()])
@@ -1568,7 +1568,7 @@ def test_security_trades_dedup_against_the_plaid_overlap(warehouse):
         document=_document_row(
             content_sha256="sha-b",
             source_native_id="sha-b",
-            original_path="acme-wheel-fund-0002/statement.csv",
+            original_path="acme-brokerage-0002/statement.csv",
         ),
         extraction=_extraction_row(
             content_sha256="sha-b",
@@ -1578,7 +1578,7 @@ def test_security_trades_dedup_against_the_plaid_overlap(warehouse):
                 # Same security, side, quantity, one day off: merges into Plaid.
                 _doc_trade(date=_TS.date().replace(day=_TS.day - 1).isoformat()),
                 # A genuinely older buy: founds its own trade.
-                _doc_trade(date="2020-08-10", quantity="3", amount="120.00"),
+                _doc_trade(date="2020-03-10", quantity="3", amount="120.00"),
             ],
         ),
     )
@@ -1600,17 +1600,17 @@ def test_security_trades_dedup_against_the_plaid_overlap(warehouse):
 
 
 def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
-    """The two defects that produced ~$60k of phantom open crypto lots, end to
+    """The two defects that produce phantom open crypto lots, end to
     end, including the full-replay check that originally lived in a manual
     verification script.
 
-    Robinhood reports crypto as its own plaid account while its crypto
+    The broker reports crypto as its own plaid account while its crypto
     statements live in their own folder. The folder's link was made from the
     single statement extracted at the time, which printed the BROKERAGE
     account number, and was then never revisited — so the statement's trades
     sat in the brokerage account and could not be deduped against the plaid
     rows describing the same trades. Even in one account they would not have
-    merged: plaid prints crypto quantities to six decimals, and on a 0.003 BTC
+    merged: plaid prints crypto quantities to six decimals, and on a 0.002 BTC
     buy that rounding is wider than the relative quantity tolerance.
     """
     _seed_plaid(
@@ -1619,14 +1619,14 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
             _plaid_account_row(
                 account_id="acc-individual",
                 name="Broker individual",
-                mask="4420",
+                mask="0020",
                 type="brokerage",
                 subtype="brokerage",
             ),
             _plaid_account_row(
                 account_id="acc-crypto",
                 name="Crypto",
-                mask="9910",
+                mask="0010",
                 type="brokerage",
                 subtype="crypto exchange",
             ),
@@ -1644,9 +1644,9 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
                 name="BTC buy",
                 type="buy",
                 subtype="buy",
-                quantity=0.003271,  # six decimals is all plaid prints
-                price=94773.0,
-                amount=310.002,
+                quantity=0.002143,  # six decimals is all plaid prints
+                price=50000.0,
+                amount=107.152,
                 transaction_at=_TS,
             )
         ]
@@ -1656,14 +1656,14 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
         document=_document_row(
             content_sha256="sha-crypto-a",
             source_native_id="sha-crypto-a",
-            original_path="broker-crypto-9910/crypto-2026-07.pdf",
+            original_path="broker-crypto-0010/crypto-2026-07.pdf",
         ),
         extraction=_extraction_row(
             content_sha256="sha-crypto-a",
             document_type="brokerage_statement",
             institution="Broker",
             account_name_hint="Crypto",
-            account_mask="4420",  # the statement header carries the brokerage number
+            account_mask="0020",  # the statement header carries the brokerage number
             transactions_json=[
                 _doc_trade(
                     date=_TS.date().isoformat(),
@@ -1671,9 +1671,9 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
                     security_name="Bitcoin",
                     ticker="BTC",
                     cusip="",
-                    quantity="0.00327055",
+                    quantity="0.00214255",
                     price_per_share="",
-                    amount="310.00",
+                    amount="107.15",
                 )
             ],
         ),
@@ -1692,14 +1692,14 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
             document=_document_row(
                 content_sha256=f"sha-crypto-{month}",
                 source_native_id=f"sha-crypto-{month}",
-                original_path=f"broker-crypto-9910/crypto-{month}.pdf",
+                original_path=f"broker-crypto-0010/crypto-{month}.pdf",
             ),
             extraction=_extraction_row(
                 content_sha256=f"sha-crypto-{month}",
                 document_type="brokerage_statement",
                 institution="Broker",
                 account_name_hint="Crypto",
-                account_mask="9910",
+                account_mask="0010",
             ),
         )
     summary = FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
@@ -1709,7 +1709,7 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
     lots = warehouse._query(
         "SELECT account_name, ticker, quantity_remaining, status FROM @marts_finance_tax_lots"
     )
-    assert lots == [("Crypto", "BTC", Decimal("0.003271"), "open")]
+    assert lots == [("Crypto", "BTC", Decimal("0.002143"), "open")]
 
     # A correction applied incrementally must converge to exactly the state a
     # fresh replay derives from the complete source corpus. This is the useful
@@ -1747,7 +1747,7 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
 
 
 def test_option_contracts_do_not_pollute_the_underlying_position(warehouse):
-    """Real row: 'ACME 09/18/2020 Call $60.00' qty 1 @ $0.30. One contract is
+    """A row like 'ACME 01/17/2025 Call $50.00' qty 1 @ $0.20. One contract is
     100 shares — counting it as a share of ACME corrupts the position."""
     _seed_plaid(warehouse, [_plaid_brokerage_account_row()])
     _seed_document(
@@ -1755,7 +1755,7 @@ def test_option_contracts_do_not_pollute_the_underlying_position(warehouse):
         document=_document_row(
             content_sha256="sha-b",
             source_native_id="sha-b",
-            original_path="acme-wheel-fund-0002/statement.csv",
+            original_path="acme-brokerage-0002/statement.csv",
         ),
         extraction=_extraction_row(
             content_sha256="sha-b",
@@ -1764,12 +1764,12 @@ def test_option_contracts_do_not_pollute_the_underlying_position(warehouse):
             transactions_json=[
                 _doc_trade(),
                 _doc_trade(
-                    description="ACME 09/18/2020 Call $60.00",
-                    security_name="ACME 09/18/2020 Call $60.00",
+                    description="ACME 01/17/2025 Call $50.00",
+                    security_name="ACME 01/17/2025 Call $50.00",
                     cusip="",
                     quantity="1",
-                    price_per_share="0.30",
-                    amount="30.00",
+                    price_per_share="0.20",
+                    amount="20.00",
                 ),
             ],
         ),
@@ -1784,15 +1784,15 @@ def test_option_contracts_do_not_pollute_the_underlying_position(warehouse):
     assert warehouse._query(
         "SELECT sum(quantity_remaining) FROM @finance_tax_lots WHERE security_key = %s", (keys[1][1],)
     ) == [(Decimal("10"),)]
-    # The option statement quotes a $0.30 per-share premium, but one contract
-    # represents 100 shares and the printed transaction total is $30. The lot
+    # The option statement quotes a $0.20 per-share premium, but one contract
+    # represents 100 shares and the printed transaction total is $20. The lot
     # basis must follow that grounded total, not price * contract count.
     assert warehouse._query(
         "SELECT cost_basis FROM @finance_tax_lots WHERE security_key = %s", (keys[0][1],)
-    ) == [(Decimal("30.00"),)]
+    ) == [(Decimal("20.00"),)]
     assert warehouse._query(
         "SELECT price FROM @finance_security_transactions WHERE security_key = %s", (keys[0][1],)
-    ) == [(Decimal("30.00"),)]
+    ) == [(Decimal("20.00"),)]
 
 
 def test_transferred_in_shares_never_invent_a_cost_basis(warehouse):
@@ -1865,7 +1865,7 @@ def test_position_coverage_reports_open_lots_the_account_does_not_hold(warehouse
         document=_document_row(
             content_sha256="sha-b",
             source_native_id="sha-b",
-            original_path="acme-wheel-fund-0002/statement.csv",
+            original_path="acme-brokerage-0002/statement.csv",
         ),
         extraction=_extraction_row(
             content_sha256="sha-b",
@@ -1901,10 +1901,10 @@ def test_position_coverage_reports_open_lots_the_account_does_not_hold(warehouse
 
 
 def test_position_coverage_excludes_plaid_cash_securities(warehouse):
-    """A money-market sweep vehicle (Plaid type='cash', e.g. SPAXX) has no trade
+    """A money-market sweep vehicle (Plaid type='cash') has no trade
     history to reconstruct — its basis IS its value — so it must not sit in
-    position_coverage as a permanent basis_mismatch. Found on the real corpus
-    2026-08-21: two SPAXX rows whose basis_difference exactly equalled the
+    position_coverage as a permanent basis_mismatch: its
+    basis_difference would exactly equal the
     position value, pure structural noise."""
     _seed_plaid(warehouse, [_plaid_brokerage_account_row()])
     warehouse.insert_plaid_investment_securities(
@@ -1912,8 +1912,8 @@ def test_position_coverage_excludes_plaid_cash_securities(warehouse):
             _security_row(),
             _security_row(
                 security_id="sec-mm",
-                name="Fidelity Government Money Market Fund",
-                ticker_symbol="SPAXX",
+                name="Example Government Money Market Fund",
+                ticker_symbol="SWEEP",
                 type="cash",
                 close_price=1.0,
             ),
@@ -1924,8 +1924,8 @@ def test_position_coverage_excludes_plaid_cash_securities(warehouse):
             _holding_row(cost_basis=400.0),
             _holding_row(
                 security_id="sec-mm",
-                quantity=4800.25,
-                institution_value=4800.25,
+                quantity=1000.25,
+                institution_value=1000.25,
                 institution_price=1.0,
                 cost_basis=0.0,
             ),
@@ -1973,7 +1973,7 @@ def test_security_ledger_replays_identically(warehouse):
         document=_document_row(
             content_sha256="sha-b",
             source_native_id="sha-b",
-            original_path="acme-wheel-fund-0002/statement.csv",
+            original_path="acme-brokerage-0002/statement.csv",
         ),
         extraction=_extraction_row(
             content_sha256="sha-b",
@@ -2005,13 +2005,13 @@ def test_lots_shrink_when_a_source_trade_disappears(warehouse):
         document=_document_row(
             content_sha256="sha-b",
             source_native_id="sha-b",
-            original_path="acme-wheel-fund-0002/statement.csv",
+            original_path="acme-brokerage-0002/statement.csv",
         ),
         extraction=_extraction_row(
             content_sha256="sha-b",
             document_type="brokerage_statement",
             account_mask="0002",
-            transactions_json=[_doc_trade(), _doc_trade(date="2020-09-10", quantity="5", amount="200.00")],
+            transactions_json=[_doc_trade(), _doc_trade(date="2020-04-10", quantity="5", amount="200.00")],
         ),
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
@@ -2038,7 +2038,7 @@ def test_lots_shrink_when_a_source_trade_disappears(warehouse):
 
 
 def _fund_level_financials(**overrides) -> dict:
-    """A private fund's own Q1 2026 unaudited financial statements.
+    """A private fund's own unaudited financial statements.
 
     Every field except ``reporting_scope`` is indistinguishable from an
     investor's capital account statement for the same fund on the same day:
@@ -2055,20 +2055,20 @@ def _fund_level_financials(**overrides) -> dict:
         value_basis="market",
         period_start=date(2026, 1, 1),
         period_end=date(2026, 3, 31),
-        closing_balance=Decimal("4820000"),
+        closing_balance=Decimal("4000000"),
         balances_json=[
-            {"date": "2026-01-01", "balance": "3100000"},
-            {"date": "2026-03-31", "balance": "4820000"},
+            {"date": "2026-01-01", "balance": "3000000"},
+            {"date": "2026-03-31", "balance": "4000000"},
         ],
         valuations_json=[
-            {"date": "2026-03-31", "value": "6350000", "description": "Total assets"},
-            {"date": "2026-03-31", "value": "4820000", "description": "Total members' equity"},
+            {"date": "2026-03-31", "value": "5000000", "description": "Total assets"},
+            {"date": "2026-03-31", "value": "4000000", "description": "Total members' equity"},
         ],
         transactions_json=[
             {
-                "date": "2025-07-10",
+                "date": "2025-03-10",
                 "description": "Portfolio Co SAFE",
-                "amount": "1500000",
+                "amount": "1000000",
                 "direction": "out",
                 "security_name": "Portfolio Co SAFE",
                 "ticker": "",
@@ -2085,23 +2085,23 @@ def _fund_level_financials(**overrides) -> dict:
 
 
 def test_a_fund_level_document_never_becomes_the_owners_balance(warehouse):
-    """The seven-figure 2026-08-27 bug, in one test.
+    """The entity-document bug, in one test.
 
     A private fund sends its LPs two documents that look alike in every
     extracted field: its own financial statements and their capital account
-    statement. Booking the first as a personal account reported the whole
-    partnership's members' equity as the investor's asset and put the fund's
-    entire portfolio purchase history into his transaction ledger.
+    statement. Booking the first as a personal account reports the whole
+    partnership's members' equity as the investor's asset and puts the fund's
+    entire portfolio purchase history into the investor's transaction ledger.
     """
     _seed_document(
         warehouse,
         document=_document_row(
             content_sha256="sha-fund-financials",
             source_native_id="sha-fund-financials",
-            filename="1Q26 Unaudited Financials.pdf",
+            filename="Quarterly Financials.pdf",
             # In an account folder, so the key guard cannot be what saves it:
             # only the declared scope can.
-            original_path="fundadmin-example-fund-i-lp/1Q26 Unaudited Financials.pdf",
+            original_path="fundadmin-example-fund-i-lp/Quarterly Financials.pdf",
         ),
         extraction=_fund_level_financials(),
     )
@@ -2121,9 +2121,9 @@ def test_a_fund_level_document_never_becomes_the_owners_balance(warehouse):
 def test_a_document_naming_an_institution_but_no_account_is_withheld(warehouse):
     """The corpus-root case, which needs no re-extraction to be safe.
 
-    Nineteen private-fund files were uploaded to the root of the
-    manual-finance corpus, so they had no account folder, and a fund statement
-    prints no account mask. ``institution|mask`` therefore degenerated to
+    A private-fund file uploaded to the root of the
+    manual-finance corpus has no account folder, and a fund statement
+    prints no account mask. ``institution|mask`` therefore degenerates to
     ``<institution>|``, a bucket. Refusing it understates rather than fabricates -- and it is the
     only guard that works on a corpus extracted before v3.
     """
@@ -2132,8 +2132,8 @@ def test_a_document_naming_an_institution_but_no_account_is_withheld(warehouse):
         document=_document_row(
             content_sha256="sha-root",
             source_native_id="sha-root",
-            filename="1Q26 Unaudited Financials.pdf",
-            original_path="1Q26 Unaudited Financials.pdf",
+            filename="Quarterly Financials.pdf",
+            original_path="Quarterly Financials.pdf",
         ),
         extraction=_fund_level_financials(
             content_sha256="sha-root",
@@ -2157,14 +2157,14 @@ def test_net_worth_stays_the_owners_when_an_entity_statement_arrives(warehouse):
     beside a fund's own balance sheet -- and pins that net worth reports the
     personal one alone.
     """
-    _seed_plaid(warehouse, [_plaid_account_row(current_balance=12500.25)])
+    _seed_plaid(warehouse, [_plaid_account_row(current_balance=5000.25)])
     _seed_document(
         warehouse,
         document=_document_row(
             content_sha256="sha-fund-financials",
             source_native_id="sha-fund-financials",
-            filename="1Q26 Unaudited Financials.pdf",
-            original_path="fundadmin-example-fund-i-lp/1Q26 Unaudited Financials.pdf",
+            filename="Quarterly Financials.pdf",
+            original_path="fundadmin-example-fund-i-lp/Quarterly Financials.pdf",
         ),
         extraction=_fund_level_financials(),
     )
@@ -2190,8 +2190,8 @@ def test_net_worth_stays_the_owners_when_an_entity_statement_arrives(warehouse):
                 account_holder="Zach Lata",
                 value_basis="market",
                 period_end=date(2026, 3, 31),
-                closing_balance=Decimal("8140"),
-                balances_json=[{"date": "2026-03-31", "balance": "8140"}],
+                closing_balance=Decimal("2000"),
+                balances_json=[{"date": "2026-03-31", "balance": "2000"}],
             )
         ]
     )
@@ -2200,16 +2200,16 @@ def test_net_worth_stays_the_owners_when_an_entity_statement_arrives(warehouse):
     rows = warehouse._query(
         "SELECT name, value FROM @marts_finance_net_worth ORDER BY value DESC"
     )
-    assert rows == [("Checking", Decimal("12500.25")), ("Example Fund I LP", Decimal("8140"))]
+    assert rows == [("Checking", Decimal("5000.25")), ("Example Fund I LP", Decimal("2000"))]
     (net_worth,) = warehouse._query("SELECT sum(signed_value) FROM @marts_finance_net_worth")[0]
-    assert net_worth == Decimal("20640.25")
+    assert net_worth == Decimal("7000.25")
 
 
 def test_tax_basis_capital_is_stored_but_never_summed_into_net_worth(warehouse):
     """A Schedule K-1 states TAX basis, which is not what the position is worth.
 
-    K-1 tax-basis capital sat in net worth beside the same fund's NAV: the
-    position was counted twice, and the second count was on an incompatible
+    With K-1 tax-basis capital in net worth beside the same fund's NAV, the
+    position is counted twice, and the second count is on an incompatible
     measure. The fact is still stored -- it is real, and it is what the IRS was
     told -- under its own observation kind.
     """
@@ -2231,13 +2231,13 @@ def test_tax_basis_capital_is_stored_but_never_summed_into_net_worth(warehouse):
             account_holder="Zach Lata",
             value_basis="tax",
             period_end=date(2025, 12, 31),
-            closing_balance=Decimal("3275"),
-            balances_json=[{"date": "2025-12-31", "balance": "3275"}],
+            closing_balance=Decimal("1000"),
+            balances_json=[{"date": "2025-12-31", "balance": "1000"}],
             transactions_json=[
                 {
                     "date": "2025-12-31",
                     "description": "Ordinary business income (loss)",
-                    "amount": "220",
+                    "amount": "100",
                     "direction": "out",
                     "security_name": "",
                     "ticker": "",
@@ -2253,7 +2253,7 @@ def test_tax_basis_capital_is_stored_but_never_summed_into_net_worth(warehouse):
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
 
     assert warehouse._query("SELECT kind, value FROM @finance_observations") == [
-        ("tax_basis", Decimal("3275"))
+        ("tax_basis", Decimal("1000"))
     ]
     # No market value for the account, so it contributes no net-worth line at
     # all rather than a wrong one.
@@ -2287,15 +2287,15 @@ def test_unfunded_commitment_is_recorded_and_kept_out_of_net_worth(warehouse):
             reporting_scope="account_holder",
             account_holder="Zach Lata",
             value_basis="market",
-            period_end=date(2026, 4, 22),
+            period_end=date(2025, 2, 15),
             closing_balance=Decimal("0"),
-            balances_json=[{"date": "2026-04-22", "balance": "12000"}],
+            balances_json=[{"date": "2025-02-15", "balance": "2000"}],
             commitments_json=[
                 {
-                    "date": "2026-04-22",
-                    "committed": "40000",
-                    "called": "12000",
-                    "unfunded": "28000",
+                    "date": "2025-02-15",
+                    "committed": "5000",
+                    "called": "2000",
+                    "unfunded": "3000",
                     "description": "Example Fund I LP",
                 }
             ],
@@ -2306,18 +2306,18 @@ def test_unfunded_commitment_is_recorded_and_kept_out_of_net_worth(warehouse):
     assert warehouse._query(
         "SELECT kind, value FROM @finance_observations ORDER BY kind"
     ) == [
-        ("balance", Decimal("12000")),
-        ("called_capital", Decimal("12000")),
-        ("commitment", Decimal("40000")),
-        ("unfunded_commitment", Decimal("28000")),
+        ("balance", Decimal("2000")),
+        ("called_capital", Decimal("2000")),
+        ("commitment", Decimal("5000")),
+        ("unfunded_commitment", Decimal("3000")),
     ]
     assert warehouse._query(
         "SELECT committed, called, unfunded FROM @marts_finance_commitments"
-    ) == [(Decimal("40000"), Decimal("12000"), Decimal("28000"))]
+    ) == [(Decimal("5000"), Decimal("2000"), Decimal("3000"))]
     # Net worth reports what is owned today: the called capital, not the
     # commitment and not the unfunded balance.
     assert warehouse._query("SELECT sum(signed_value) FROM @marts_finance_net_worth") == [
-        (Decimal("12000"),)
+        (Decimal("2000"),)
     ]
 
 
@@ -2476,40 +2476,40 @@ def test_a_valuation_cap_is_never_the_holders_position_value():
     the entry's own `measure` can.
     """
     assert _values(
-        [{"date": "2026-08-27", "value": "40000000", "description": "Post-Money Valuation Cap",
+        [{"date": "2025-06-30", "value": "10000000", "description": "Post-Money Valuation Cap",
           "measure": "reference"}]
     ) == []
     # A carrying value beats a cost basis on the same day...
     assert _values(
         [
-            {"date": "2026-08-27", "value": "5000", "description": "Cost basis", "measure": "cost_basis"},
-            {"date": "2026-08-27", "value": "5400", "description": "Carrying value",
+            {"date": "2025-06-30", "value": "1000", "description": "Cost basis", "measure": "cost_basis"},
+            {"date": "2025-06-30", "value": "1200", "description": "Carrying value",
              "measure": "position_value"},
-            {"date": "2026-08-27", "value": "40000000", "description": "Valuation cap",
+            {"date": "2025-06-30", "value": "10000000", "description": "Valuation cap",
              "measure": "reference"},
         ]
-    ) == [(date(2026, 8, 27), Decimal("5400"))]
+    ) == [(date(2025, 6, 30), Decimal("1200"))]
     # ...but a document stating ONLY a cost basis still produces a value: an
-    # angel SAFE really is carried at cost.
+    # SAFE really is carried at cost.
     assert _values(
-        [{"date": "2026-08-27", "value": "5000", "description": "Cost basis", "measure": "cost_basis"}]
-    ) == [(date(2026, 8, 27), Decimal("5000"))]
+        [{"date": "2025-06-30", "value": "1000", "description": "Cost basis", "measure": "cost_basis"}]
+    ) == [(date(2025, 6, 30), Decimal("1000"))]
     # Pre-v3 entries carry no measure and behave exactly as they always did,
     # so re-extraction is what improves the corpus, never a silent regression.
     assert _values(
-        [{"date": "2026-08-27", "value": "525000", "description": "Estimate"}]
-    ) == [(date(2026, 8, 27), Decimal("525000"))]
+        [{"date": "2025-06-30", "value": "300000", "description": "Estimate"}]
+    ) == [(date(2025, 6, 30), Decimal("300000"))]
 
 
 def test_a_reference_figure_in_one_document_never_outvotes_the_position_in_another(warehouse):
-    """The live 2026-08-28 shape: one folder, three documents, one account.
+    """One folder, three documents, one account.
 
-    An angel investment folder holds a position record (a cost basis), the
+    A private investment folder holds a position record (a cost basis), the
     executed SAFE (whose only valuation is its cap) and the
     company's wire instructions. All three share the folder, so all three map to
     one account key, and the SAFE sorts LAST by content sha — which under plain
-    last-write-wins made the cap the account's value and would have moved net
-    worth by 12,500x.
+    last-write-wins makes the cap the account's value, thousands of times the
+    real one.
     """
     warehouse.insert_manual_finance_documents(
         [
@@ -2517,49 +2517,49 @@ def test_a_reference_figure_in_one_document_never_outvotes_the_position_in_anoth
                 content_sha256=sha,
                 source_native_id=sha,
                 filename=name,
-                original_path=f"example-angel-inc/{name}",
+                original_path=f"example-startup-inc/{name}",
             )
             for sha, name in (
-                ("0036aaaa", "2026-08-27-investment-record.rtf"),
-                ("d752bbbb", "2026-08-27-wire-instructions.pdf"),
-                ("ec72cccc", "2026-08-27-safe-executed.pdf"),
+                ("0001aaaa", "2025-06-30-investment-record.rtf"),
+                ("0002bbbb", "2025-06-30-wire-instructions.pdf"),
+                ("0003cccc", "2025-06-30-safe-executed.pdf"),
             )
         ]
     )
     warehouse.insert_manual_finance_extractions(
         [
             _extraction_row(
-                content_sha256="0036aaaa",
+                content_sha256="0001aaaa",
                 document_type="other",
-                institution="Example Angel Inc.",
-                account_name_hint="Private investment position in Example Angel Inc.",
+                institution="Example Startup Inc.",
+                account_name_hint="Private investment position in Example Startup Inc.",
                 account_mask="",
                 closing_balance=Decimal("0"),
                 valuations_json=[
-                    {"date": "2026-08-27", "value": "5000.00", "description": "Cost basis",
+                    {"date": "2025-06-30", "value": "1000.00", "description": "Cost basis",
                      "measure": "cost_basis"},
                 ],
             ),
             _extraction_row(
-                content_sha256="d752bbbb",
+                content_sha256="0002bbbb",
                 document_type="other",
                 institution="Example Bank",
-                account_name_hint="Example Angel Inc. — Checking",
+                account_name_hint="Example Startup Inc. — Checking",
                 # The COMPANY's bank account number, on a document filed in the
                 # investor's folder. It must not become the investor's identity.
-                account_mask="7391",
+                account_mask="0073",
                 closing_balance=Decimal("0"),
                 valuations_json=[],
             ),
             _extraction_row(
-                content_sha256="ec72cccc",
+                content_sha256="0003cccc",
                 document_type="other",
-                institution="Example Angel Inc.",
-                account_name_hint="Example Angel Inc. SAFE",
+                institution="Example Startup Inc.",
+                account_name_hint="Example Startup Inc. SAFE",
                 account_mask="",
                 closing_balance=Decimal("0"),
                 valuations_json=[
-                    {"date": "2026-08-27", "value": "40000000",
+                    {"date": "2025-06-30", "value": "10000000",
                      "description": "Post-Money Valuation Cap", "measure": "reference"},
                 ],
             ),
@@ -2572,9 +2572,9 @@ def test_a_reference_figure_in_one_document_never_outvotes_the_position_in_anoth
     assert summary.observation_conflicts == 0
     assert warehouse._query(
         "SELECT kind, value FROM @finance_observations ORDER BY kind"
-    ) == [("valuation", Decimal("5000.00"))]
+    ) == [("valuation", Decimal("1000.00"))]
     assert warehouse._query("SELECT sum(signed_value) FROM @marts_finance_net_worth") == [
-        (Decimal("5000.00"),)
+        (Decimal("1000.00"),)
     ]
     assert warehouse._query(
         "SELECT count(*) FROM @finance_observations WHERE value > 1000000"
@@ -2584,39 +2584,39 @@ def test_a_reference_figure_in_one_document_never_outvotes_the_position_in_anoth
 def test_two_documents_disagreeing_about_one_account_day_book_neither(warehouse):
     """The deterministic backstop, which needs no re-extraction.
 
-    This is the live 2026-08-28 corpus exactly as it stood: v2 extractions with
+    These are v2 extractions with
     no `measure`, so the cap looks like an ordinary valuation. Silent
-    last-write-wins is the mechanism behind BOTH incidents — it replaced a real
-    capital balance with a fund's members' equity, and it was about to replace
-    an angel position with that SAFE's valuation cap. Refusing understates by
+    last-write-wins is the mechanism behind BOTH mistakes — it can replace a real
+    capital balance with a fund's members' equity, or
+    a private position with its SAFE's valuation cap. Refusing understates by
     one day; guessing is how a wrong number gets quoted.
     """
     warehouse.insert_manual_finance_documents(
         [
             _document_row(content_sha256=sha, source_native_id=sha, filename=f"{sha}.pdf",
-                          original_path=f"example-angel-inc/{sha}.pdf")
-            for sha in ("0036aaaa", "ec72cccc")
+                          original_path=f"example-startup-inc/{sha}.pdf")
+            for sha in ("0001aaaa", "0003cccc")
         ]
     )
     warehouse.insert_manual_finance_extractions(
         [
             _extraction_row(
-                content_sha256="0036aaaa",
-                institution="Example Angel Inc.",
+                content_sha256="0001aaaa",
+                institution="Example Startup Inc.",
                 account_name_hint="Private investment position",
                 account_mask="",
                 closing_balance=Decimal("0"),
                 # No `measure` anywhere: this is what a v2 row looks like.
-                valuations_json=[{"date": "2026-08-27", "value": "5000.00",
+                valuations_json=[{"date": "2025-06-30", "value": "1000.00",
                                   "description": "Cost basis"}],
             ),
             _extraction_row(
-                content_sha256="ec72cccc",
-                institution="Example Angel Inc.",
-                account_name_hint="Example Angel Inc. SAFE",
+                content_sha256="0003cccc",
+                institution="Example Startup Inc.",
+                account_name_hint="Example Startup Inc. SAFE",
                 account_mask="",
                 closing_balance=Decimal("0"),
-                valuations_json=[{"date": "2026-08-27", "value": "40000000",
+                valuations_json=[{"date": "2025-06-30", "value": "10000000",
                                   "description": "Post-Money Valuation Cap"}],
             ),
         ]
@@ -2633,7 +2633,7 @@ def test_two_documents_disagreeing_about_one_account_day_book_neither(warehouse)
 def test_one_document_restating_a_running_balance_is_not_a_conflict(warehouse):
     """A credit-card statement prints several running balances for one day.
 
-    Measured on the production corpus 2026-08-28, one statement claimed five
+    One statement can claim several
     different balances for a single date. That is the document restating
     itself, not two sources disagreeing, so the refusal must be scoped to
     CROSS-document — otherwise the guard deletes real balance history.
@@ -2648,79 +2648,78 @@ def test_one_document_restating_a_running_balance_is_not_a_conflict(warehouse):
             institution="Example Card",
             account_mask="4242",
             balances_json=[
-                {"date": "2026-02-01", "balance": "6700.25"},
-                {"date": "2026-02-01", "balance": "3500.25"},
-                {"date": "2026-02-01", "balance": "600.25"},
+                {"date": "2025-02-01", "balance": "300.25"},
+                {"date": "2025-02-01", "balance": "200.25"},
+                {"date": "2025-02-01", "balance": "100.25"},
             ],
         ),
     )
     summary = FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     assert summary.observation_conflicts == 0
-    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("600.25"),)]
+    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("100.25"),)]
 
 
 def test_a_rounding_difference_between_two_documents_is_not_a_conflict(warehouse):
-    """The tolerance is measured, not guessed.
+    """The tolerance accepts one value rounded two ways.
 
-    Over the whole production corpus the only genuine cross-document
-    disagreement other than the two incidents is a $0.00-vs-$0.50 rounding
-    difference on a 2018 brokerage statement. Refusing that would cost real
+    Two documents can print the same balance rounded differently. That is
+    one fact, not two claims, and refusing it would lose
     history for nothing.
     """
     warehouse.insert_manual_finance_documents(
         [
             _document_row(content_sha256=sha, source_native_id=sha, filename=f"{sha}.pdf",
-                          original_path=f"example-brokerage-4417/{sha}.pdf")
-            for sha in ("c716f1ee", "de2f9358")
+                          original_path=f"example-brokerage-0017/{sha}.pdf")
+            for sha in ("1111aaaa", "2222bbbb")
         ]
     )
     warehouse.insert_manual_finance_extractions(
         [
-            _extraction_row(content_sha256="c716f1ee", account_mask="4417",
+            _extraction_row(content_sha256="1111aaaa", account_mask="0017",
                             institution="Example Brokerage",
-                            balances_json=[{"date": "2018-11-30", "balance": "0.00"}]),
-            _extraction_row(content_sha256="de2f9358", account_mask="4417",
+                            balances_json=[{"date": "2020-01-31", "balance": "0.00"}]),
+            _extraction_row(content_sha256="2222bbbb", account_mask="0017",
                             institution="Example Brokerage",
-                            balances_json=[{"date": "2018-11-30", "balance": "0.50"}]),
+                            balances_json=[{"date": "2020-01-31", "balance": "0.25"}]),
         ]
     )
     summary = FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     assert summary.observation_conflicts == 0
-    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("0.50"),)]
+    assert warehouse._query("SELECT value FROM @finance_observations") == [(Decimal("0.25"),)]
 
 
 # --- a payee's account number is not the holder's identity ------------------------
 
 
 def test_a_mask_needs_the_folder_or_a_provider_to_vouch_for_it():
-    """Measured against the whole corpus 2026-08-28.
+    """Measured against the whole corpus.
 
     An extracted mask is whatever looked most account-number-shaped on the
     page, and documents routinely print somebody else's: a wire-instruction
     sheet prints the PAYEE's bank account, a vehicle purchase order the
     dealer's stock number. Both corroborations are needed — the folder alone
-    strips a real mask (one brokerage folder is named for a retired account
+    strips a real mask (a brokerage folder can be named for a retired account
     number while the live mask differs), and a provider alone strips every
     statement-only account's mask.
     """
     # Provider vouches: the folder disagrees, and the provider wins.
-    assert mask_is_corroborated("3311", account_folder="broker-individual-8802", provider_masks={"3311"})
+    assert mask_is_corroborated("0033", account_folder="broker-individual-0088", provider_masks={"0033"})
     # Folder vouches: no provider feed at all behind a statement-only account.
-    assert mask_is_corroborated("6120", account_folder="servicer-mortgage-6120", provider_masks=set())
+    assert mask_is_corroborated("0061", account_folder="servicer-mortgage-0061", provider_masks=set())
     # Neither vouches: a payee's bank account read off a wire sheet.
-    assert not mask_is_corroborated("7391", account_folder="example-angel-inc", provider_masks={"3311"})
+    assert not mask_is_corroborated("0073", account_folder="example-startup-inc", provider_masks={"0033"})
     # Neither vouches: a dealer's stock number on a purchase order.
-    assert not mask_is_corroborated("4460", account_folder="vehicle-2020-example", provider_masks=set())
-    assert not mask_is_corroborated("", account_folder="anything", provider_masks={"7391"})
+    assert not mask_is_corroborated("0044", account_folder="vehicle-2001-example", provider_masks=set())
+    assert not mask_is_corroborated("", account_folder="anything", provider_masks={"0073"})
     # A document uploaded BARE has no folder, so nothing human-typed vouches
     # for it. The account key would be `institution|mask` here, which contains
     # the agent's own mask by construction -- keying corroboration on it would
     # let the agent vouch for itself in exactly the case with no other evidence.
-    assert not mask_is_corroborated("7391", account_folder="", provider_masks={"3311"})
+    assert not mask_is_corroborated("0073", account_folder="", provider_masks={"0033"})
 
 
 def test_a_counterparty_account_number_never_becomes_the_holders_mask(warehouse):
-    """The live residual: three documents in one angel folder, all extracted
+    """Several documents in one private investment folder, all extracted
     with the COMPANY's bank account as their account_mask because the agent
     carried it across from the wire-instruction sheet. Nothing about the
     documents is wrong — they are the holder's own, correctly scoped — but the
@@ -2729,7 +2728,7 @@ def test_a_counterparty_account_number_never_becomes_the_holders_mask(warehouse)
     warehouse.insert_manual_finance_documents(
         [
             _document_row(content_sha256=sha, source_native_id=sha, filename=f"{sha}.pdf",
-                          original_path=f"example-angel-inc/{sha}.pdf")
+                          original_path=f"example-startup-inc/{sha}.pdf")
             for sha in ("aaa1record", "bbb2wire", "ccc3safe")
         ]
     )
@@ -2738,12 +2737,12 @@ def test_a_counterparty_account_number_never_becomes_the_holders_mask(warehouse)
             _extraction_row(
                 content_sha256=sha,
                 document_type="other",
-                institution="Example Angel Inc.",
-                account_name_hint="Private investment position in Example Angel Inc.",
+                institution="Example Startup Inc.",
+                account_name_hint="Private investment position in Example Startup Inc.",
                 # The payee's bank account, on all three.
-                account_mask="7391",
+                account_mask="0073",
                 closing_balance=Decimal("0"),
-                valuations_json=[{"date": "2026-08-27", "value": "5000.00",
+                valuations_json=[{"date": "2025-06-30", "value": "1000.00",
                                   "description": "Cost basis", "measure": "cost_basis"}],
             )
             for sha in ("aaa1record", "bbb2wire", "ccc3safe")
@@ -2753,31 +2752,31 @@ def test_a_counterparty_account_number_never_becomes_the_holders_mask(warehouse)
 
     assert warehouse._query(
         "SELECT name, mask FROM @finance_accounts"
-    ) == [("Private investment position in Example Angel Inc.", "")]
+    ) == [("Private investment position in Example Startup Inc.", "")]
     # The position itself is unaffected: dropping an uncorroborated mask costs
     # identity evidence, never a value.
     assert warehouse._query("SELECT sum(signed_value) FROM @marts_finance_net_worth") == [
-        (Decimal("5000.00"),)
+        (Decimal("1000.00"),)
     ]
 
 
 def test_a_mask_plaid_reports_survives_a_folder_that_disagrees(warehouse):
     """The regression the corroboration rule must not cause.
 
-    One brokerage folder is named for a retired account number while the
-    account's live mask is different — an Apex-era migration. Folder-only
+    A brokerage folder can be named for a retired account number while the
+    account's live mask is different. Folder-only
     corroboration would strip the live mask and break the mask match that
     joins that folder's statements to the Plaid account.
     """
-    _seed_plaid(warehouse, [_plaid_account_row(mask="3311", name="Individual")])
+    _seed_plaid(warehouse, [_plaid_account_row(mask="0033", name="Individual")])
     _seed_document(
         warehouse,
         document=_document_row(content_sha256="sha-broker", source_native_id="sha-broker",
-                               original_path="broker-individual-8802/statement.pdf"),
+                               original_path="broker-individual-0088/statement.pdf"),
         extraction=_extraction_row(
             content_sha256="sha-broker",
             institution="Acme Bank",
-            account_mask="3311",
+            account_mask="0033",
             balances_json=[{"date": "2026-06-30", "balance": "1234.56"}],
         ),
     )
@@ -2785,17 +2784,17 @@ def test_a_mask_plaid_reports_survives_a_folder_that_disagrees(warehouse):
     # One account, not two: the statement resolved onto the Plaid account by a
     # mask the provider vouches for.
     assert warehouse._query("SELECT count(*) FROM @finance_accounts") == [(1,)]
-    assert warehouse._query("SELECT mask FROM @finance_accounts") == [("3311",)]
+    assert warehouse._query("SELECT mask FROM @finance_accounts") == [("0033",)]
 
 
 # --- one document, several vehicles, one account-day ------------------------------
 
 
 def test_multi_vehicle_commitments_in_one_document_book_none_of_them(warehouse):
-    """The live residual: a fund-administrator positions report states a
-    committed/called pair for each of three vehicles, all on one as-of date.
+    """A fund-administrator positions report states a
+    committed/called pair for each of several vehicles, all on one as-of date.
     They collide on (account_id, as_of, kind) and sort order picks a winner, so
-    the ledger published one vehicle's numbers under another vehicle's name.
+    the ledger would publish one vehicle's numbers under another vehicle's name.
 
     A repeated BALANCE in one document is that document restating itself; a
     repeated COMMITMENT is a different obligation. Nothing in the account model
@@ -2812,15 +2811,15 @@ def test_multi_vehicle_commitments_in_one_document_book_none_of_them(warehouse):
             institution="Fundadmin Co",
             account_name_hint="Example Fund I LP",
             account_mask="",
-            valuations_json=[{"date": "2026-04-11", "value": "24680.15",
+            valuations_json=[{"date": "2025-01-31", "value": "9000.75",
                               "description": "Totals — Net Asset Value",
                               "measure": "position_value"}],
             commitments_json=[
-                {"date": "2026-04-11", "committed": "8000", "called": "8240",
+                {"date": "2025-01-31", "committed": "1000", "called": "1010",
                  "unfunded": "", "description": "Example Alpha SPV I LLC"},
-                {"date": "2026-04-11", "committed": "40000", "called": "12000",
-                 "unfunded": "28000", "description": "Example Fund I LP"},
-                {"date": "2026-04-11", "committed": "8000", "called": "8120",
+                {"date": "2025-01-31", "committed": "5000", "called": "2000",
+                 "unfunded": "3000", "description": "Example Fund I LP"},
+                {"date": "2025-01-31", "committed": "1000", "called": "1005",
                  "unfunded": "", "description": "Example Beta SPV I LLC"},
             ],
         ),
@@ -2834,13 +2833,13 @@ def test_multi_vehicle_commitments_in_one_document_book_none_of_them(warehouse):
     # The valuation is untouched: only the commitments were ambiguous.
     assert warehouse._query(
         "SELECT kind, value FROM @finance_observations ORDER BY kind"
-    ) == [("valuation", Decimal("24680.15"))]
+    ) == [("valuation", Decimal("9000.75"))]
 
 
 def test_a_single_vehicle_commitment_still_books_and_derives_what_is_owed(warehouse):
     """The other half: an unambiguous commitment must still land, and a
     document that states committed and called but no unfunded must not read as
-    'nothing owed' — that is the shape that hid a real five-figure obligation.
+    'nothing owed' — that is the shape that hides a real obligation.
     """
     _seed_document(
         warehouse,
@@ -2854,7 +2853,7 @@ def test_a_single_vehicle_commitment_still_books_and_derives_what_is_owed(wareho
             account_name_hint="Example Fund I LP",
             account_mask="",
             commitments_json=[
-                {"date": "2026-04-22", "committed": "40000", "called": "15000",
+                {"date": "2025-02-15", "committed": "5000", "called": "2000",
                  "unfunded": "", "description": "Example Fund I LP"},
             ],
         ),
@@ -2863,13 +2862,13 @@ def test_a_single_vehicle_commitment_still_books_and_derives_what_is_owed(wareho
     assert warehouse._query(
         "SELECT committed, called, unfunded_stated, unfunded, unfunded_basis "
         "FROM @marts_finance_commitments"
-    ) == [(Decimal("40000"), Decimal("15000"), None, Decimal("25000"), "derived")]
+    ) == [(Decimal("5000"), Decimal("2000"), None, Decimal("3000"), "derived")]
 
 
 def test_a_mask_no_longer_corroborated_is_cleared_on_a_later_run(warehouse):
     """A mask was written only when a group FOUNDED its account, so an account
     created before the corroboration rule kept a number nothing vouches for --
-    in production a dealer's stock number and a payee's bank account, both
+    a dealer's stock number, or a payee's bank account,
     still presented as the owner's identity after the guard had shipped. A mask
     is a derived decision like an account link: it re-resolves every run.
     """
@@ -2877,22 +2876,22 @@ def test_a_mask_no_longer_corroborated_is_cleared_on_a_later_run(warehouse):
         warehouse,
         document=_document_row(content_sha256="sha-veh", source_native_id="sha-veh",
                                filename="purchase-order.pdf",
-                               original_path="vehicle-2019-example/purchase-order.pdf"),
+                               original_path="vehicle-2001-example/purchase-order.pdf"),
         extraction=_extraction_row(
             content_sha256="sha-veh",
             document_type="valuation",
             institution="Example Motors",
-            account_name_hint="2019 EXAMPLE PICKUP",
-            account_mask="4460",
+            account_name_hint="2001 EXAMPLE VEHICLE",
+            account_mask="0044",
             reporting_scope="account_holder",
-            valuations_json=[{"date": "2026-03-31", "value": "25000",
+            valuations_json=[{"date": "2026-03-31", "value": "10000",
                               "measure": "position_value", "description": "Trade-in"}],
         ),
     )
     # Found the account the way a pre-guard run did: mask stamped, uncorroborated.
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
-    warehouse._command("UPDATE @finance_accounts SET mask = '4460' WHERE mask = ''")
-    assert warehouse._query("SELECT mask FROM @finance_accounts") == [("4460",)]
+    warehouse._command("UPDATE @finance_accounts SET mask = '0044' WHERE mask = ''")
+    assert warehouse._query("SELECT mask FROM @finance_accounts") == [("0044",)]
 
     # The next ordinary run re-resolves it and finds nothing vouching for it.
     summary = FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
@@ -2904,11 +2903,11 @@ def test_a_provider_backed_mask_survives_the_reconciliation(warehouse):
     """It only ever CLEARS, and never a Plaid account: a provider-reported mask
     is authoritative by definition, and no document group vouches for it.
     """
-    _seed_plaid(warehouse, [_plaid_account_row(mask="3311")])
+    _seed_plaid(warehouse, [_plaid_account_row(mask="0033")])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     summary = FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
     assert summary.masks_cleared == 0
-    assert warehouse._query("SELECT mask FROM @finance_accounts") == [("3311",)]
+    assert warehouse._query("SELECT mask FROM @finance_accounts") == [("0033",)]
 
 
 def test_a_bare_upload_cannot_corroborate_its_own_mask(warehouse):
@@ -2926,11 +2925,11 @@ def test_a_bare_upload_cannot_corroborate_its_own_mask(warehouse):
         extraction=_extraction_row(
             content_sha256="sha-bare",
             document_type="statement",
-            institution="Example Angel Inc",
-            account_name_hint="Example Angel Inc position",
-            account_mask="7391",
+            institution="Example Startup Inc",
+            account_name_hint="Example Startup Inc position",
+            account_mask="0073",
             reporting_scope="account_holder",
-            balances_json=[{"date": "2026-03-31", "amount": "5000", "kind": "balance"}],
+            balances_json=[{"date": "2026-03-31", "amount": "1000", "kind": "balance"}],
         ),
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
@@ -2956,7 +2955,7 @@ def test_a_stated_commitment_with_no_call_yet_owes_everything_not_nothing(wareho
             account_name_hint="Example SPV II LLC",
             account_mask="",
             commitments_json=[
-                {"date": "2026-05-04", "committed": "50000", "called": "",
+                {"date": "2025-03-15", "committed": "6000", "called": "",
                  "unfunded": "", "description": "Example SPV II LLC"},
             ],
         ),
@@ -2965,7 +2964,7 @@ def test_a_stated_commitment_with_no_call_yet_owes_everything_not_nothing(wareho
     assert warehouse._query(
         "SELECT committed, called, unfunded_stated, unfunded, unfunded_basis "
         "FROM @marts_finance_commitments"
-    ) == [(Decimal("50000"), None, None, None, "unknown")]
+    ) == [(Decimal("6000"), None, None, None, "unknown")]
 
 
 def test_calling_more_than_committed_owes_zero_not_a_negative(warehouse):
@@ -2982,7 +2981,7 @@ def test_calling_more_than_committed_owes_zero_not_a_negative(warehouse):
             account_name_hint="Example SPV I LLC",
             account_mask="",
             commitments_json=[
-                {"date": "2026-02-18", "committed": "8000", "called": "8120",
+                {"date": "2025-02-15", "committed": "1000", "called": "1005",
                  "unfunded": "", "description": "Example SPV I LLC"},
             ],
         ),
@@ -3184,10 +3183,10 @@ def _seed_simplefin(warehouse, accounts, transactions=()) -> None:
 @pytest.mark.parametrize(
     ("name", "extra", "expected"),
     [
-        ("Venture X (1002)", {}, "1002"),
+        ("Card A (1002)", {}, "1002"),
         ("Checking ...1003", {}, "1003"),
-        ("Fidelity Rewards Visa Signature Card 1004", {}, "1004"),
-        ("360 Checking x1234", {}, "1234"),
+        ("Example Rewards Visa Signature Card 1004", {}, "1004"),
+        ("500 Checking x1234", {}, "1234"),
         ("Savings", {}, ""),
         ("Savings", {"last4": "9999"}, "9999"),
         ("Plan 401k", {}, ""),  # a bare number in the name that is not four digits at the end
@@ -3222,14 +3221,14 @@ def test_simplefin_account_lands_on_the_plaid_founded_account_and_dedups_its_flo
     _seed_plaid(warehouse, [_plaid_account_row()])
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="tx-1", amount=4.5, posted_at=_TS),
-        _plaid_transaction_row(transaction_id="tx-2", amount=-1960.0, name="PAYROLL", posted_at=_TS - timedelta(days=3)),
+        _plaid_transaction_row(transaction_id="tx-2", amount=-1000.0, name="PAYROLL", posted_at=_TS - timedelta(days=3)),
     ])
     _seed_simplefin(
         warehouse,
         [_simplefin_account_row(name="Checking (0001)", balance=130.00, balance_at=_TS + timedelta(hours=1))],
         [
             _simplefin_transaction_row(transaction_id="sf-1", amount=-4.5, posted_at=_TS + timedelta(days=1)),
-            _simplefin_transaction_row(transaction_id="sf-2", amount=1960.0, description="Pay day", posted_at=_TS - timedelta(days=2)),
+            _simplefin_transaction_row(transaction_id="sf-2", amount=1000.0, description="Pay day", posted_at=_TS - timedelta(days=2)),
             _simplefin_transaction_row(transaction_id="sf-3", amount=-7.25, description="Bait", posted_at=_TS),
         ],
     )
@@ -3262,7 +3261,7 @@ def test_simplefin_account_lands_on_the_plaid_founded_account_and_dedups_its_flo
         "SELECT source, amount, description FROM @finance_transactions ORDER BY amount"
     )
     assert [(t["source"], t["amount"]) for t in transactions] == [
-        ("simplefin", Decimal("-7.25")), ("plaid", Decimal("-4.5")), ("plaid", Decimal("1960.0")),
+        ("simplefin", Decimal("-7.25")), ("plaid", Decimal("-4.5")), ("plaid", Decimal("1000.0")),
     ]
     tx_links = warehouse._query_dicts(
         "SELECT source, match_method, count(*) AS n FROM @finance_transaction_links GROUP BY 1, 2 ORDER BY 1, 2"
@@ -3322,7 +3321,7 @@ def test_simplefin_account_with_too_little_evidence_founds_its_own_account(wareh
 def test_simplefin_only_institution_books_a_liability_as_the_amount_owed(warehouse):
     _seed_simplefin(
         warehouse,
-        [_simplefin_account_row(account_id="ACT-9", org_name="Card Co", name="Venture X (1002)", balance=-50.00)],
+        [_simplefin_account_row(account_id="ACT-9", org_name="Card Co", name="Card A (1002)", balance=-50.00)],
         [_simplefin_transaction_row(account_id="ACT-9", transaction_id="sf-9", amount=-50.00, description="Grocery", payee="Grocery")],
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=2)).sync()
@@ -3348,13 +3347,13 @@ def test_simplefin_balance_is_frozen_while_the_access_url_is_action_required(war
 
 
 def test_a_bridge_message_naming_one_institution_colours_only_its_accounts(warehouse):
-    """On 2026-10-03 the bridge said "Connection to <mortgage servicer> may
-    need attention. Auth required" and both credit cards, current to the
-    hour, read `attention` with the mortgage's message."""
+    """The bridge says "Connection to <one institution> may
+    need attention. Auth required"; accounts at another institution, still
+    current, must not read `attention` with that message."""
     _seed_simplefin(
         warehouse,
         [
-            _simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Venture (1002)"),
+            _simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Card A (1002)"),
             _simplefin_account_row(account_id="ACT-loan", org_name="Loan Servicing", name="Mortgage (1006)"),
         ],
     )
@@ -3375,7 +3374,7 @@ def test_a_bridge_message_naming_one_institution_colours_only_its_accounts(wareh
 
 
 def test_a_bridge_message_naming_no_institution_still_colours_every_account(warehouse):
-    _seed_simplefin(warehouse, [_simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Venture (1002)")])
+    _seed_simplefin(warehouse, [_simplefin_account_row(account_id="ACT-card", org_name="Card Co", name="Card A (1002)")])
     warehouse.insert_simplefin_sync_state(
         account="z@x.test", account_id="", cursor="", status="attention",
         error="The bridge is degraded", last_synced_at=_TS, updated_at=_TS,
@@ -3424,16 +3423,15 @@ def test_same_day_bridge_balance_outranks_plaid_poll_but_a_newer_day_wins(wareho
 
 def _card(**overrides) -> dict:
     return _plaid_account_row(
-        name="Venture X", official_name="Venture X", mask="1002", type="credit", subtype="credit card", **overrides
+        name="Card A", official_name="Card A", mask="1002", type="credit", subtype="credit card", **overrides
     )
 
 
 def test_a_bridge_balance_that_misses_movements_plaid_already_posted_yields_to_plaid(warehouse):
     """The same-day bridge preference is a claim that the bridge is fresher,
-    and the transactions say whether it is. Measured 2026-09-29 on Capital One:
-    the bridge refreshed at 01:00 with 50.00 and nothing posted after 09-26;
-    Plaid posted nine purchases dated 09-28 during the day and read 200.00, and
-    net worth kept quoting the bridge's 50.00 all day."""
+    and the transactions say whether it is. When the bridge refreshed before
+    the newest purchases posted and Plaid has them, net worth must not
+    keep quoting the bridge's old balance all day."""
     _seed_plaid(warehouse, [_card(current_balance=200.00, synced_at=_TS + timedelta(hours=3))])
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="old", amount=20.00, posted_at=_TS - timedelta(days=3)),
@@ -3441,7 +3439,7 @@ def test_a_bridge_balance_that_misses_movements_plaid_already_posted_yields_to_p
     ])
     _seed_simplefin(
         warehouse,
-        [_simplefin_account_row(name="Venture X (1002)", org_name="Acme Bank", balance=-50.00, balance_at=_TS - timedelta(hours=11))],
+        [_simplefin_account_row(name="Card A (1002)", org_name="Acme Bank", balance=-50.00, balance_at=_TS - timedelta(hours=11))],
         [_simplefin_transaction_row(transaction_id="sf-old", amount=-20.00, posted_at=_TS - timedelta(days=3) + timedelta(hours=12))],
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
@@ -3464,15 +3462,15 @@ def test_a_bridge_balance_that_misses_movements_plaid_already_posted_yields_to_p
 
 
 def test_a_bridge_balance_that_has_seen_the_newest_movement_still_wins_the_day(warehouse):
-    """The case the preference was built for, 2026-09-27: the bridge had two
-    purchases Plaid had not posted, so its same-day balance is the fresher one."""
+    """The case the preference was built for: the bridge has a
+    purchase Plaid has not posted, so its same-day balance is the fresher one."""
     _seed_plaid(warehouse, [_card(current_balance=10.00, synced_at=_TS + timedelta(hours=3))])
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="old", amount=10.0, posted_at=_TS - timedelta(days=2)),
     ])
     _seed_simplefin(
         warehouse,
-        [_simplefin_account_row(name="Venture X (1002)", balance=-50.00, balance_at=_TS)],
+        [_simplefin_account_row(name="Card A (1002)", balance=-50.00, balance_at=_TS)],
         [
             _simplefin_transaction_row(transaction_id="sf-old", amount=-10.0, posted_at=_TS - timedelta(days=2)),
             _simplefin_transaction_row(transaction_id="sf-new", amount=-40.00, posted_at=_TS - timedelta(days=1)),
@@ -3486,28 +3484,28 @@ def test_a_bridge_balance_that_has_seen_the_newest_movement_still_wins_the_day(w
 
 def test_a_card_in_credit_takes_its_direction_from_plaid_not_the_bridge(warehouse):
     """The bridge reports a card's balance as negative whether it is owed or
-    in credit: Capital One Savor carried a 12.00 cash-back credit (Plaid
-    -12.00) and the bridge also said -12.00, which the ledger booked as 12.00
-    OWED -- a 24.00 swing with the wrong sign. The bridge's magnitude is
+    in credit: with a 10.00 credit on the card, Plaid and the bridge both say
+    -10.00, and booking the bridge's as 10.00
+    OWED is a 20.00 swing with the wrong sign. The bridge's magnitude is
     right; where Plaid reports the same account, Plaid says which way."""
     _seed_plaid(warehouse, [
-        _plaid_account_row(name="Savor", official_name="Savor", mask="1005", type="credit", subtype="credit card", current_balance=-12.00)
+        _plaid_account_row(name="Card B", official_name="Card B", mask="1005", type="credit", subtype="credit card", current_balance=-10.00)
     ])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Savor (1005)", balance=-12.00, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Card B (1005)", balance=-10.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     observations = warehouse._query_dicts("SELECT source, value FROM @finance_observations ORDER BY source")
     assert observations == [
-        {"source": "plaid", "value": Decimal("-12.00")},
-        {"source": "simplefin", "value": Decimal("-12.00")},
+        {"source": "plaid", "value": Decimal("-10.00")},
+        {"source": "simplefin", "value": Decimal("-10.00")},
     ]
     assert warehouse._query_dicts("SELECT signed_value FROM @marts_finance_net_worth") == [
-        {"signed_value": Decimal("12.00")}
+        {"signed_value": Decimal("10.00")}
     ]
 
 
 def test_a_card_owed_on_both_feeds_is_still_booked_as_owed(warehouse):
     _seed_plaid(warehouse, [_card(current_balance=40.00)])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (1002)", balance=-50.00, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Card A (1002)", balance=-50.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value FROM @finance_observations WHERE source = 'simplefin'") == [
         {"value": Decimal("50.00")}
@@ -3515,15 +3513,15 @@ def test_a_card_owed_on_both_feeds_is_still_booked_as_owed(warehouse):
 
 
 def test_a_quiet_account_the_bridge_has_no_flows_for_is_not_evidence_the_bridge_is_behind(warehouse):
-    """The bridge reads ~90 days of transactions; Savor's last movement was a
-    cash-back credit just outside that window, so the bridge holds no flows
-    for it at all while Plaid holds that one. Silence on a quiet card is not
+    """The bridge reads ~90 days of transactions; a card whose last movement
+    is just outside that window has no flows in the bridge
+    at all while Plaid holds that one. Silence on a quiet card is not
     a missed movement."""
     _seed_plaid(warehouse, [_card(current_balance=40.00, synced_at=_TS + timedelta(hours=3))])
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="old", amount=40.0, posted_at=_TS - timedelta(days=91)),
     ])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (1002)", balance=-41.00, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Card A (1002)", balance=-41.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value, source FROM @marts_finance_net_worth") == [
         {"value": Decimal("41.00"), "source": "simplefin"}
@@ -3535,7 +3533,7 @@ def test_a_bridge_with_no_flows_is_behind_a_recent_plaid_posting(warehouse):
     warehouse.insert_plaid_transactions([
         _plaid_transaction_row(transaction_id="new", amount=40.0, posted_at=_TS - timedelta(days=1)),
     ])
-    _seed_simplefin(warehouse, [_simplefin_account_row(name="Venture X (1002)", balance=-0.00, balance_at=_TS)])
+    _seed_simplefin(warehouse, [_simplefin_account_row(name="Card A (1002)", balance=-0.00, balance_at=_TS)])
     FinanceLedgerRunner(warehouse=warehouse, now=_TS + timedelta(hours=4)).sync()
     assert warehouse._query_dicts("SELECT value, source FROM @marts_finance_net_worth") == [
         {"value": Decimal("40.0"), "source": "plaid"}

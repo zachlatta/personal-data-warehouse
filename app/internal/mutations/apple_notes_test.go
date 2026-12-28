@@ -21,14 +21,14 @@ func TestProposeAppleNotesCreateNoteStoresPayloadAndPreview(t *testing.T) {
 	service, store := appleNotesService(t)
 
 	if _, err := service.ProposeMutation(context.Background(), ProposeMutationInput{
-		Title:  "Capture the runway numbers",
-		Reason: "Zach asked for a note with the current burn figures",
+		Title:  "Capture the checklist",
+		Reason: "Zach asked for a note with the current checklist",
 		Mutations: []map[string]any{{
 			"type":    AppleNotesCreateNoteOperation,
 			"account": "you@example.com",
 			"folder":  "PDW Agent Sandbox",
-			"name":    "Runway",
-			"body":    "12 months of cash remaining",
+			"name":    "Checklist",
+			"body":    "First item, then the second",
 		}},
 	}); err != nil {
 		t.Fatalf("ProposeMutation: %v", err)
@@ -47,7 +47,7 @@ func TestProposeAppleNotesCreateNoteStoresPayloadAndPreview(t *testing.T) {
 	if stored[0].Folder != "PDW Agent Sandbox" {
 		t.Fatalf("unexpected folder %q", stored[0].Folder)
 	}
-	if stored[0].Name != "Runway" {
+	if stored[0].Name != "Checklist" {
 		t.Fatalf("unexpected name %q", stored[0].Name)
 	}
 }
@@ -55,14 +55,14 @@ func TestProposeAppleNotesCreateNoteStoresPayloadAndPreview(t *testing.T) {
 func TestAppleNotesCreateNoteNormalizesToStoredMutation(t *testing.T) {
 	t.Parallel()
 	stored, err := normalizeForStorage(CreateRequestInput{
-		Title:  "Capture the runway numbers",
+		Title:  "Capture the checklist",
 		Reason: "because Zach asked",
 		Mutations: []MutationInput{{
 			Type:    AppleNotesCreateNoteOperation,
 			Account: "you@example.com",
 			Folder:  "PDW Agent Sandbox",
-			Name:    "Runway",
-			Body:    "12 months of cash remaining",
+			Name:    "Checklist",
+			Body:    "First item, then the second",
 		}},
 	})
 	if err != nil {
@@ -81,17 +81,17 @@ func TestAppleNotesCreateNoteNormalizesToStoredMutation(t *testing.T) {
 	if got := stringFromAny(mutation.Payload["folder"]); got != "PDW Agent Sandbox" {
 		t.Fatalf("unexpected payload folder %q", got)
 	}
-	if got := stringFromAny(mutation.Payload["name"]); got != "Runway" {
+	if got := stringFromAny(mutation.Payload["name"]); got != "Checklist" {
 		t.Fatalf("unexpected payload name %q", got)
 	}
-	if got := stringFromAny(mutation.Payload["body"]); got != "12 months of cash remaining" {
+	if got := stringFromAny(mutation.Payload["body"]); got != "First item, then the second" {
 		t.Fatalf("unexpected payload body %q", got)
 	}
 	preview := mapFromAny(mutation.Preview["note"])
 	if got := stringFromAny(preview["action"]); got != "create" {
 		t.Fatalf("unexpected preview action %q", got)
 	}
-	if got := stringFromAny(preview["body_preview"]); !strings.Contains(got, "12 months") {
+	if got := stringFromAny(preview["body_preview"]); !strings.Contains(got, "First item") {
 		t.Fatalf("preview should carry the body text, got %q", got)
 	}
 }

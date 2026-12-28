@@ -6,8 +6,8 @@ wrong for everything about a position — which security, how many shares, at
 what price, and therefore what a lot cost and when its holding period started.
 
 Plaid reports that detail, but only inside its 730-day maximum lookback. The
-manual statement corpus reaches back to 2018 and prints the same detail per
-trade. So the facts exist in two places with a ~20-month overlap, and this
+manual statement corpus reaches back further and prints the same detail per
+trade. So the facts exist in two places with an overlap, and this
 module is the seam:
 
 - ``SecurityResolver`` gives one stable id to a security seen as a ticker in
@@ -47,8 +47,8 @@ TRADE_MATCH_MAX_DAYS = 3
 # relative, not exact.
 QUANTITY_MATCH_TOLERANCE = Decimal("0.0001")
 # The relative rule alone is not enough for a fractional crypto position.
-# Plaid prints crypto quantities to six decimals, so a 0.003271 BTC buy that
-# a statement records as 0.00327055 differs by 1.4e-4 RELATIVE — wider than
+# Plaid prints crypto quantities to six decimals, so a 0.002143 BTC buy that
+# a statement records as 0.00214255 differs by 2.1e-4 RELATIVE — wider than
 # the tolerance above — purely because one source rounded. A quantity also
 # matches, then, when the finer value rounds exactly to the coarser one. That
 # rule is bounded to differences no larger than this, so it can only ever
@@ -129,7 +129,7 @@ _PLAID_OPTION_TYPES = frozenset({"derivative", "option"})
 _OPTION_RIGHT = re.compile(r"\b(call|put)\b", re.IGNORECASE)
 _OPTION_STRIKE = re.compile(r"strike of \$\s*([\d,]+(?:\.\d+)?)|\$\s*([\d,]+(?:\.\d+)?)\s*$", re.IGNORECASE)
 _OPTION_EXPIRY = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b")
-# "buy 2.000 QBIT call with strike of ..." / "ACME 09/18/2020 Call $60.00"
+# "buy 3.000 WDGT call with strike of ..." / "ACME 01/17/2025 Call $50.00"
 _UNDERLYING_BEFORE_RIGHT = re.compile(r"\b([A-Za-z]{1,6})\s+(?:call|put)\b", re.IGNORECASE)
 _UNDERLYING_BEFORE_EXPIRY = re.compile(r"\b([A-Za-z]{1,6})\s+\d{1,2}/\d{1,2}/\d{2,4}\b")
 
@@ -138,8 +138,8 @@ def option_identity(*, ticker: str, text: str) -> SecurityIdentity:
     """A canonical identity for one option CONTRACT.
 
     Sources describe the same contract differently: a statement prints
-    "ACME 09/18/2020 Call $60.00", while Plaid puts only the strike in a
-    sentence ("buy 2.000 QBIT call with strike of $12.00 for $3.60 each to
+    "ACME 01/17/2025 Call $50.00", while Plaid puts only the strike in a
+    sentence ("buy 3.000 WDGT call with strike of $10.00 for $1.00 each to
     open") and names the security after the underlying company. Two things
     must both hold — different strikes/expiries must NOT share an identity,
     and the same contract's open and close must, even though the premium and
@@ -160,7 +160,7 @@ def option_identity(*, ticker: str, text: str) -> SecurityIdentity:
     expiry = _OPTION_EXPIRY.search(blob)
     # Plaid gives option securities a null ticker_symbol, so the underlying has
     # to be read out of the text. Falling back to the whole sentence would fold
-    # the premium ("for $3.60 each") into the identity, and a buy-to-open would
+    # the premium ("for $1.00 each") into the identity, and a buy-to-open would
     # never match its own sell-to-close.
     underlying = normalize_ticker(ticker) or _option_underlying(blob)
     parts = [
@@ -453,10 +453,10 @@ def dedupe_security_trades(
         unmatched_documents.append((security_key, dict(trade)))
 
     # Second pass: split fills. A statement prints one order as several
-    # partial-fill rows (2 to 13 in the real corpus) while Plaid posts the
+    # partial-fill rows while Plaid posts the
     # whole trade as one row a settlement-day later. No fill matches the Plaid
     # row one-to-one, so without this pass every such trade double-counts and
-    # the FIFO lots inflate — the motivating VTI position carried exactly 2x
+    # the FIFO lots inflate — a position can carry exactly 2x
     # its held quantity. Fills of one order print under one statement date, so
     # grouping is by (account, security, side, trade_date) and the group's
     # summed quantity/amount must match the Plaid row under the same

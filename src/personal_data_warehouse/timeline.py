@@ -1218,7 +1218,7 @@ _GMAIL_TRAFFIC_NOTICE = (
 # Mass holiday / seasonal mailings sent by organizations (even through a
 # corporate mailbox without bulk headers). Requires both a standalone holiday
 # greeting subject AND a genuine collective-audience or bulk header signal so
-# personal holiday notes ("Happy Holidays from Brattleboro") and plain pitches stay
+# personal holiday notes ("Happy Holidays from Exampleville") and plain pitches stay
 # direct.
 _GMAIL_MASS_HOLIDAY_MAILING = (
     f"({_GMAIL_NOT_A_PERSONS_MAIL} "
@@ -1751,13 +1751,12 @@ _SLACK_DM_CONTEXT = (
 # before 'self': "<@me> has joined the channel" is Slack narrating, not him.
 
 # A big group chat's tier belongs to the group's WEEK, not to the hour of the
-# message. Measured 2026-08-27: one 23-person WhatsApp event-ops group was 140
-# cc / 3 direct rows in a week, the three being reactions that happened to land
-# within six hours of one post of Zach's — the same people, the same
-# conversation, two tiers. He is a participant in a group that week when at
+# message. Judged by the hour, messages near one post of Zach's would get a
+# different tier from the rest of the same
+# conversation among the same people. He is a participant in a group that week when at
 # least two of the messages within +/-7 days are his AND at least one in ten
-# is (Zach's share of that group's traffic is 0.4%; of the groups he actually
-# talks in it is 10-55%). Both probes are bounded LIMIT scans over the chat's
+# is, a share that separates taking part from only
+# being a member. Both probes are bounded LIMIT scans over the chat's
 # (account, chat_id, time) index.
 _GROUP_WEEK_MINE_MIN = 2
 _GROUP_WEEK_SHARE_DENOMINATOR = 10
@@ -1967,8 +1966,8 @@ _TOLL_FREE_AREA_CODES = "(800|833|844|855|866|877|888)"
 # Services that text from an ordinary long number, which neither the short-code
 # nor the toll-free rule can see, matched on the name the sender is saved
 # under. HCB's card bot (receipt reminders, charge alerts, card locks) is the
-# one measured: it was the largest `direct` sender in apple_message,
-# android_message and android_notification on 2026-12-01, and Zach answers it
+# one measured: its texts reached `direct` in apple_message,
+# android_message and android_notification, and a person may answer it
 # with receipt photos, so apple_message's never-replied broadcast rule cannot
 # catch it either. "Alex from HCB" is a person and stays one.
 _SERVICE_SENDER_NAME = "'^HCB( |$)'"
@@ -2128,8 +2127,7 @@ _APPLE_MESSAGE = _simple_adapter(
     # chat.db style: 45 = 1:1 conversation, 43 = group. The roster counts
     # distinct participant addresses excluding Zach's own handle. People
     # accumulate 2-3 numbers/emails over the years, so <= 9 addresses is what
-    # actually covers the family/friend-sized groups the benchmark put at the
-    # attention tier (the main family chat counts 9 addresses for ~4 humans).
+    # actually covers a small group (a few people with several addresses each).
     # A sender that is neither a phone number nor an email address is a
     # business/RCS token (airlines, delivery bots); 3-6 digit senders and
     # shortcode-named group chats are SMS blasts; +1 toll-free numbers are
@@ -2490,7 +2488,7 @@ _CALENDAR_EVENT = _simple_adapter(
     # `priority IN ('self','direct','cc')` review surfaced nothing Zach had
     # organized. An event's tier is a property of who organized it and whether
     # he is going, which is stable, so the ordering below never consults the
-    # clock. Subscribed feeds (yoga studios, holidays) and marketing-mail
+    # clock. Subscribed feeds (class schedules, holidays) and marketing-mail
     # invites (their descriptions carry the invisible-padding chars marketing
     # HTML uses) are noise; events any of Zach's identities organized are his
     # own actions, except Flighty's auto-created ✈-titled flight events; a
@@ -4250,13 +4248,10 @@ _FINANCE_TRANSACTION = _simple_adapter(
         "t.description", "t.merchant", "t.amount", "t.currency", "a.name", "a.institution"
     ),
     # The ledger mixes two very different things under one constant 'self':
-    # money Zach chose to move (a card swipe, a Venmo payment) and money that
+    # money Zach chose to move and money that
     # moved because a machine was scheduled to move it. The second kind is
-    # automated traffic by the tier definitions, and it is the bulk of the
-    # table — 3,981 of 14,372 rows on prod (2026-08-23) are brokerage cash
-    # sweeps into and out of the core FDIC/money-market position, recurring
-    # auto-invest allocations, collateral moves, interest, dividends, fees and
-    # rebates, autopay, payroll and bare ACH transfers. Matching is on the
+    # automated traffic by the tier definitions: the pattern below names the usual
+    # labels for scheduled and automatic movements. Matching is on the
     # provider's own label because that is the only description these carry;
     # `fee` is anchored on word boundaries so a coffee shop is not a fee.
     priority=(
@@ -4574,7 +4569,7 @@ _SCREEN_CAPTURE = _simple_adapter(
 # them apart: paseo launches the sessions Zach types into through the same
 # `sdk-cli` entrypoint as the ones it spawns for itself, and classifying by
 # entrypoint filed 383 of 390 claude_code sessions in a fortnight as
-# background, "how did the freight break down for this?" included (measured on
+# background, plain questions Zach typed included (measured on
 # prod 2026-08-26).
 _AGENT_AUTOMATED_PROMPT_PREFIX = (
     "<paseo-system|recurring (desk )?task\\M|"

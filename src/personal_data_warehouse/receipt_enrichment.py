@@ -9,11 +9,11 @@ and no separate extraction or linking pass.
 
 The window is on arrival, not on the posted date alone, because the ledger
 learns about a card transaction twice: from Plaid within a day, and again
-weeks later when the statement is uploaded and extracted. Audit 2026-08-28:
-506 of 976 posted transactions in 90 days had never been attempted, and every
-one of them had ``created_at - posted_at > 30 days`` -- they were already
-outside the posted-date window on the day they were inserted. A posted-date
-floor (``DEFAULT_MAX_TRANSACTION_AGE_DAYS``) still bounds it: a 2018
+weeks later when the statement is uploaded and extracted. With a window on
+the posted date, a statement transaction with
+``created_at - posted_at > 30 days`` is never attempted: it is already
+outside the window on the day it is inserted. A posted-date
+floor (``DEFAULT_MAX_TRANSACTION_AGE_DAYS``) still bounds it: a years-old
 statement uploaded today does not queue its transactions for research.
 
 One durable row per transaction records both positive and negative findings.

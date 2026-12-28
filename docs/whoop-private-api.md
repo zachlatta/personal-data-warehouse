@@ -180,7 +180,7 @@ every one answered 404. Do not re-walk them.
 
 Inside, the `SCORE_GAUGE` item carries `score_target`, `lower_optimal_percentage` and
 `higher_optimal_percentage`. **They are gauge fractions, not strain units: multiply by
-21.** So a `score_target` of 0.58 is a target strain of 12.2, and the optimal band is
+21.** So a `score_target` of 0.50 is a target strain of 10.5, and the optimal band is
 roughly the target +/- 2.
 
 Three properties were verified against the live account over ten sampled days, and each
@@ -234,7 +234,7 @@ accumulated so a run never holds a whole batch in memory.
 
 **Sizing the stored table from the wire overestimates it by about 13x.** The finished
 walk is the measurement to quote: it completed 2026-08-24, reaching the account's first
-cycle on 2025-10-23, and stores 306 days of each day-keyed kind in a **75 MB** table
+cycle, and stores every day of each day-keyed kind in a **75 MB** table
 (`stress` 38 MB, `sleep_deep_dive` 19 MB, `cardio_details` 8.9 MB, `strain_deep_dive`
 774 kB, `behavior_impact` 115 kB). These payloads are mostly repeated key names and
 presentation scaffolding, so Postgres compresses them hard in TOAST: the 2026-08-23

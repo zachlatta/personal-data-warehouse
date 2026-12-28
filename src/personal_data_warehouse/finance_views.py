@@ -50,9 +50,8 @@ def _newest_posted_day_sql(source: str, account_id_expr: str, day_expr: str) -> 
 
 # A bridge that holds NO flows for an account is behind Plaid only for a
 # posting this recent. The bridge reads ~90 days, so a quiet card whose last
-# movement fell just outside that window (Capital One Savor: one cash-back
-# credit on 06-30, read 2026-09-27) has no bridge flows at all while Plaid
-# keeps the old one -- silence there is not a missed movement.
+# movement fell just outside that window has no bridge flows at all while
+# Plaid keeps the old one -- silence there is not a missed movement.
 BRIDGE_SILENT_ACCOUNT_RECENT_DAYS = 30
 
 
@@ -146,7 +145,7 @@ class FinanceViews:
             """),
             # Plaid records a broken Item by writing the API's error payload to
             # base_plaid.items.error_json — and until this view, nothing in the
-            # warehouse ever read that column back. The Capital One Item sat in
+            # warehouse ever read that column back. A broken Item could sit in
             # ITEM_ERROR / NO_ACCOUNTS with its transactions frozen while the
             # only visible trace was a count of 'action_required' rows rolled
             # up in marts_ops.pipeline_health, which says how many Items need
@@ -154,8 +153,8 @@ class FinanceViews:
             # and the accounts that stop updating with it is the whole point.
             #
             # The run deliberately stays green when this fires (see the note in
-            # plaid_sync.py: failing the asset on a broken Item once produced
-            # 262 consecutive failed runs over five days and buried every other
+            # plaid_sync.py: failing the asset on a broken Item produces an
+            # unbroken string of failed runs that buries every other
             # signal), so a readable row here is the compensating control.
             ("marts_ops_plaid_item_health", """
             CREATE OR REPLACE VIEW @marts_ops_plaid_item_health AS
@@ -196,7 +195,7 @@ class FinanceViews:
                   AND a.item_id = i.item_id
             ) AS linked ON TRUE
             -- A re-link can mint a SECOND live Item for the same real
-            -- accounts (2026-07-25, and again 2026-08-28). Both then sync
+            -- accounts. Both then sync
             -- and every balance is counted twice while each row reads ok,
             -- so an Item is only ok when no OTHER live Item at the same
             -- institution carries a live account with the same mask, type
@@ -280,9 +279,9 @@ class FinanceViews:
             -- The bridge's per-connection message names one institution
             -- ("Connection to <org> may need attention"). It colours that
             -- institution's accounts only; a message naming none of the
-            -- linked institutions still colours every account. On 2026-10-03
-            -- the mortgage servicer's re-login request read `attention` on
-            -- both credit cards, which were current to the hour.
+            -- linked institutions still colours every account. Without
+            -- this, one institution's re-login request reads `attention` on
+            -- another institution's accounts, which are current.
             LEFT JOIN LATERAL (
                 SELECT
                     position(lower(a.org_name) IN lower(COALESCE(conn.error, ''))) > 0
@@ -334,17 +333,16 @@ class FinanceViews:
         # balance carries the bridge's `balance-date`; a Plaid balance carries
         # only the moment Plaid was asked, and Plaid polls every 30 minutes,
         # so on observed_at alone Plaid would win every same-day tie while
-        # its number lagged. Measured 2026-09-27 on Capital One: Plaid 10.00
-        # at 13:30, the bridge 50.00 at 12:56 -- and 50.00 is 10.00 plus the
-        # two purchases Plaid had not posted yet. A newer DAY still wins
+        # its number lagged. An invented example: Plaid polls 100.00 after
+        # the bridge stamped 130.00, and 130.00 is 100.00 plus a purchase
+        # Plaid has not posted yet. A newer DAY still wins
         # outright; this only breaks the same-day tie.
         #
         # The preference is a claim that the bridge is fresher, and the flows
         # say whether it is: the bridge refreshes about once a day, Plaid
-        # through the day. Measured 2026-09-29: the bridge's 01:00 balance
-        # read 50.00 with nothing posted after 09-26 while Plaid had posted
-        # nine purchases dated 09-28 and read 200.00, and net worth quoted
-        # 50.00 all day. So a bridge balance that has not seen the newest
+        # through the day. So the bridge's early balance can miss purchases
+        # Plaid has already posted, and net worth would quote the old number
+        # all day. So a bridge balance that has not seen the newest
         # movement Plaid has POSTED for the account by that day ranks behind
         # Plaid's; with no such evidence the bridge still wins the day.
         source_rank = (
@@ -355,10 +353,10 @@ class FinanceViews:
         # Observation kinds that are facts about an account but NOT what it is
         # worth today. They are stored in the same table on purpose — the
         # ledger holds facts, and status is derived at read time — so every
-        # reader of a VALUE must filter them out explicitly. Two of them are
-        # incidents: a Schedule K-1's tax-basis capital sat in net worth beside
-        # the same fund's NAV (double-counted, on two incompatible measures),
-        # and an unfunded capital commitment had nowhere to live at all.
+        # reader of a VALUE must filter them out explicitly. Two reasons: a
+        # Schedule K-1's tax-basis capital beside the same fund's NAV counts
+        # one position twice, on two incompatible measures,
+        # and an unfunded capital commitment is not something owned.
         # Mirrors NON_VALUE_OBSERVATION_KINDS in finance_ledger.py; the test
         # named there fails if the two lists drift.
         value_kinds = "o.kind NOT IN ('tax_basis', 'commitment', 'called_capital', 'unfunded_commitment')"
@@ -386,9 +384,9 @@ class FinanceViews:
                 --
                 -- A net worth is only as current as its stalest input, and the
                 -- manual sources have no pipeline SLA (the upload is `manual`
-                -- on /pipelines). Measured 2026-08-26 the private-fund
-                -- valuation was 4.5 months old and the mortgage 8 weeks, with
-                -- nothing flagging either. Each account kind carries the
+                -- on /pipelines), so a months-old valuation or statement
+                -- would go
+                -- unflagged. Each account kind carries the
                 -- refresh its source can honestly promise: Plaid balances land
                 -- daily; a mortgage statement is monthly; property, vehicle and
                 -- fund valuations are quarterly documents. `late` is past the
@@ -497,10 +495,10 @@ class FinanceViews:
             ) AS o ON TRUE
             """,
         )
-        # Unfunded capital is a real future cash obligation, and until 2026-08-27
-        # it appeared nowhere in the model: a five-figure uncalled commitment to
-        # a private fund was invisible in every finance surface, even though the
-        # capital call notices stating it were in the corpus. It is deliberately NOT a
+        # Unfunded capital is a real future cash obligation, and without a
+        # surface of its own an uncalled commitment to a private fund is
+        # invisible in every finance surface, even when the
+        # capital call notices state it. It is deliberately NOT a
         # liability in net worth -- a commitment is contingent on the fund
         # calling it, and booking it as debt would make net worth disagree with
         # every statement -- so it gets its own read surface instead.
@@ -737,7 +735,7 @@ class FinanceViews:
                 WHERE h.quantity > 0
                   AND s.ticker_symbol <> '' AND s.ticker_symbol IS NOT NULL
                   AND upper(s.ticker_symbol) NOT LIKE 'CUR:%'
-                  -- Money-market sweep vehicles (SPAXX and friends) are cash:
+                  -- Money-market sweep vehicles are cash:
                   -- their basis IS their value and their "trades" are sweeps
                   -- no statement prints, so coverage against them is pure
                   -- basis_mismatch noise.
@@ -777,10 +775,10 @@ class FinanceViews:
                 -- FULL join, not held-driven: open lots for a security the
                 -- account does NOT hold produced no row at all, so the one
                 -- signature of cross-account double-booking was invisible
-                -- here. A brokerage's crypto statements were booked against
-                -- its cash-brokerage account for six weeks, carrying open lots
-                -- against a position that account never held, and this view
-                -- reported the real crypto account 'complete' throughout.
+                -- here. When statements are booked against the wrong account,
+                -- that account carries open lots
+                -- against a position it never held, and a held-driven view
+                -- still reports the right account 'complete'.
                 SELECT
                     COALESCE(held.account_id, r.account_id) AS account_id,
                     COALESCE(held.ticker, r.ticker) AS ticker,
@@ -845,9 +843,9 @@ class FinanceViews:
 
         ``marts_ops.table_freshness`` answers "is this table still being
         written to"; nothing answered "is this *account* still being written
-        to", and the difference hid a four-month gap on one credit card inside
-        a table that never stopped looking current. See the rationale block in
-        ``pipeline_health.py`` for the incident and how the thresholds were
+        to", and the difference can hide a long gap on one account inside
+        a table that never stops looking current. See the rationale block in
+        ``pipeline_health.py`` for the reasoning and how the thresholds were
         chosen.
 
         Status is derived here rather than stored, for the same reason the

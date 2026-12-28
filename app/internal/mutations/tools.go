@@ -479,8 +479,8 @@ func MutationHelp() MutationHelpDocument {
 					"type":    AppleNotesCreateNoteOperation,
 					"account": "you@example.com",
 					"folder":  "PDW Agent",
-					"name":    "Runway",
-					"body":    "12 months of cash remaining at the current burn.",
+					"name":    "Checklist",
+					"body":    "First item, then the second.",
 				},
 				ExtraNotes: "Executed by the local apple-notes worker on a Mac running Notes.app, so it completes on that Mac's next run rather than within seconds of approval. " +
 					"The result JSON carries the created note's x-coredata:// id. base_apple_notes.notes.note_id holds a different identifier for the same note (ZIDENTIFIER, a UUID) once the uploader syncs it; apple_notes.update_note accepts either form.",
@@ -686,7 +686,7 @@ func MutationHelp() MutationHelpDocument {
 			},
 			{
 				Type:    ResideoSetThermostatOperation,
-				Summary: "Change the heat or cool setpoint on Zach's home thermostat (Resideo). Executed by the cloud worker after a human approves.",
+				Summary: "Change the heat or cool setpoint on a connected thermostat (Resideo). Executed by the cloud worker after a human approves.",
 				Fields: []MutationHelpArg{
 					{Name: "type", JSONType: "string", Required: true, Description: "literal " + ResideoSetThermostatOperation},
 					{Name: "device_id", JSONType: "string", Required: true, Description: "base_resideo.thermostats.device_id"},
@@ -730,7 +730,7 @@ func MutationHelp() MutationHelpDocument {
 			},
 			{
 				Type:    PrinterPrintDocumentOperation,
-				Summary: "Print one PDF in black and white on US Letter on the home Brother MFC-L2710DW. Supports one-sided and two-sided printing.",
+				Summary: "Print one PDF in black and white on US Letter on the configured printer. Supports one-sided and two-sided printing.",
 				Fields: []MutationHelpArg{
 					{Name: "type", JSONType: "string", Required: true, Description: "literal " + PrinterPrintDocumentOperation},
 					{Name: "account", JSONType: "string", Required: false, Description: `"` + PrinterAccount + `", the only printer; may be omitted`},

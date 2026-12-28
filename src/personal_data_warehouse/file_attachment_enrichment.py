@@ -354,7 +354,7 @@ SCANS_SOURCE = FileEnrichmentSource(
 
 def photo_vision_instructions() -> str:
     """Personal-photo emphasis: the goal is finding the photo again later
-    ("the whiteboard in Vermont", "dinner with the red bicycle"), not document
+    ("the whiteboard in Exampleville", "dinner with the red bicycle"), not document
     extraction."""
     pdw_block = (
         "\n\nThe `pdw` CLI is on PATH and authenticated to a read-only personal data warehouse. "
