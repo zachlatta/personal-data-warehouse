@@ -133,6 +133,8 @@ func (s *Service) resolveRelation(ctx context.Context, relation string) (tableRe
 		return tableRef{}, fmt.Sprintf("%q is not a relation name — pass a schema-qualified relation like base_gmail.messages.", relation)
 	}
 
+	// Postgres folds an unquoted name, so OPS.Pipeline_Health is ops.pipeline_health;
+	// the catalog lookups below compare exactly.
 	if strings.EqualFold(schema, "ops") && !strings.Contains(trimmed, `"`) {
 		schema, name = "ops", strings.ToLower(name)
 	}
@@ -148,7 +150,10 @@ func (s *Service) resolveRelation(ctx context.Context, relation string) (tableRe
 	} else if len(matches) > 1 {
 		return tableRef{}, fmt.Sprintf("%q is ambiguous — it exists as %s. Re-run with the schema-qualified name.", name, displayNames(matches))
 	}
-	// An explicit ops name can share its bare name with a public view.
+	// Not in a discoverable schema: one of the hidden relations the query role
+	// still reads (the mutation queue, agent runs, health tables) is described
+	// when named, since `pdw sql` answers it anyway. An explicit ops name is
+	// looked up even when a public view shares its bare name.
 	for _, hidden := range warehouse.QueryReadableHiddenRelations() {
 		if hidden.Name == name && (schema == "" || hidden.Schema == schema) {
 			return tableRef{Schema: hidden.Schema, Name: hidden.Name}, ""
