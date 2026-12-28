@@ -133,6 +133,10 @@ func TestABlockedTimingWriterNeverBlocksTheSearchAndCountsWhatItDropped(t *testi
 		writer := newSearchTimingWriter(sink, quietLogger())
 		writer.readHostFile = func(string) ([]byte, error) { return nil, errors.New("no /proc") }
 		writer.start(time.Hour)
+		// The worker opens with a heartbeat that reports and clears the drops so
+		// far. On a busy machine it could run after the overflow below and leave
+		// the last heartbeat nothing to report, so let it finish first.
+		synctest.Wait()
 		svc := query.NewService(keywordRunner{}, query.Options{TimingRecorder: writer, Logger: quietLogger()})
 
 		// The worker holds one timing in a blocked insert; the queue takes
