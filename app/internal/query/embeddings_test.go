@@ -132,7 +132,7 @@ func TestEmbeddingsClientDoesNotFanASentenceOutIntoLegacyExtraVectors(t *testing
 	})
 	vector, err := client.Embed(
 		context.Background(),
-		"what is still owed to the vet clinic",
+		"what is still on the example list",
 	)
 	if err != nil {
 		t.Fatalf("Embed: %v", err)
@@ -140,7 +140,7 @@ func TestEmbeddingsClientDoesNotFanASentenceOutIntoLegacyExtraVectors(t *testing
 	if len(vector) != 2 {
 		t.Fatalf("want one instructed vector, got %d dimensions", len(vector))
 	}
-	if len(gotInputs) != 1 || gotInputs[0] != "Instruct: retrieve personal data\nQuery:what is still owed to the vet clinic" {
+	if len(gotInputs) != 1 || gotInputs[0] != "Instruct: retrieve personal data\nQuery:what is still on the example list" {
 		t.Fatalf("inputs = %#v", gotInputs)
 	}
 }

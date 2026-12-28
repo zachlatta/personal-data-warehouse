@@ -1,8 +1,8 @@
 """Poll comma.ai: each device, its lifetime totals, and every drive it uploaded.
 
-comma keeps a free account's drives for about three days (measured
-2026-11-08: the API listed Nov 5-8 plus one preserved route, against 2,372
-lifetime routes), so the warehouse is the only lasting copy and a route comma
+comma keeps a free account's drives for about three days (measured: the
+API listed only the last three days' drives plus any preserved route, far
+fewer than the lifetime total), so the warehouse is the only lasting copy and a route comma
 has aged out is never deleted here. A route grows while its segments upload, so
 each poll re-reads the whole retained window and the upsert rewrites a route
 only when something other than ``synced_at`` changed.

@@ -142,12 +142,12 @@ def test_the_hrv_unit_conversion_is_seconds_to_milliseconds() -> None:
     """The 1000x trap, pinned.
 
     The private API reports hrv_rmssd in SECONDS; base_whoop.recoveries reports
-    it in milliseconds. A recovery whose private reading is 0.0821 is 82.1 ms --
+    it in milliseconds. A recovery whose private reading is 0.0643 is 64.3 ms --
     a perfectly ordinary HRV -- while reading the seconds column as if it were
-    the public column's unit yields 0.08 ms, which is not a number a human body
+    the public column's unit yields 0.06 ms, which is not a number a human body
     produces.
     """
-    assert whoop_private_hrv_rmssd_milli(0.0821) == pytest.approx(82.1)
+    assert whoop_private_hrv_rmssd_milli(0.0643) == pytest.approx(64.3)
     assert whoop_private_hrv_rmssd_milli(0) == 0.0
     assert whoop_private_hrv_rmssd_milli(1) == 1000.0
 
@@ -321,7 +321,7 @@ def test_ensure_creates_every_contracted_relation(warehouse: PostgresWarehouse) 
 def test_hrv_survives_the_round_trip_in_both_units(warehouse: PostgresWarehouse) -> None:
     _provision_whoop_private(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
-    seconds = 0.0821
+    seconds = 0.0643
 
     warehouse.insert_whoop_private_recoveries(
         [
@@ -360,7 +360,7 @@ def test_hrv_survives_the_round_trip_in_both_units(warehouse: PostgresWarehouse)
         (ACCOUNT,),
     )
     assert rows[0][0] == pytest.approx(seconds)
-    assert rows[0][1] == pytest.approx(82.1)
+    assert rows[0][1] == pytest.approx(64.3)
     # The 1000x guard stated as the invariant, not as two literals.
     assert rows[0][1] == pytest.approx(rows[0][0] * 1000.0)
     # `state` is a label here even though the global type map calls the name

@@ -23,7 +23,7 @@ STRENGTH_LOG = {
     "weightlifting_workout_id": "wl-1",
     "name": "Lower Body Strength 30",
     "during": "['2025-01-15T10:08:00.319Z','2025-01-15T10:22:31.940Z')",
-    "total_effective_volume_kg": 2000.0,
+    "total_effective_volume_kg": 1000.0,
     "scaled_msk_strain_score": 3.8,
     "total_strain_score": 7.9,
     "cardio_strain_score": 5.5,
@@ -36,18 +36,18 @@ STRENGTH_LOG = {
                 {
                     "sets": [
                         {
-                            "weight_kg": 80.0,
+                            "weight_kg": 50.0,
                             "number_of_reps": 8,
                             "during": "['2025-01-15T10:08:12.879Z','2025-01-15T10:16:27.522Z')",
-                            "msk_total_volume_kg": 640.0,
+                            "msk_total_volume_kg": 400.0,
                             "time_in_seconds": None,
                             "complete": True,
                         },
                         {
-                            "weight_kg": 85.0,
+                            "weight_kg": 55.0,
                             "number_of_reps": 6,
                             "during": "['2025-01-15T10:17:09.908Z','2025-01-15T10:18:12.824Z')",
-                            "msk_total_volume_kg": 510.0,
+                            "msk_total_volume_kg": 330.0,
                             "time_in_seconds": None,
                             "complete": False,
                         },
@@ -103,9 +103,9 @@ def _tile(metric: str, value: str, unit: str, band: str, status: str = "POSITIVE
 HEALTH_MONITOR = {
     "title": "HEALTH MONITOR",
     "items": [
-        _tile("RHR", "60", "bpm", "within 58 - 62"),
-        _tile("SKIN_TEMPERATURE_FAHRENHEIT", "+0.5", "°F", "within -1.2 to +0.7"),
-        _tile("HRV", "32", "ms", "low < 32", "CONCERN_RANGE"),
+        _tile("RHR", "60", "bpm", "within 57 - 66"),
+        _tile("SKIN_TEMPERATURE_FAHRENHEIT", "+0.5", "°F", "within -1.3 to +0.9"),
+        _tile("HRV", "28", "ms", "low < 30", "CONCERN_RANGE"),
         {"type": "MENU_ITEM", "content": {}},
     ],
 }
@@ -117,12 +117,12 @@ def _stat(display: str) -> dict:
 
 STRESS = {
     "stress_state": "BALANCED",
-    "gauge": {"gauge_score_display": "1.8", "gauge_subtext_display": "MEDIUM"},
-    "stress_graph": {"stress_graph_vow_display": "47% of your time was medium."},
+    "gauge": {"gauge_score_display": "2.1", "gauge_subtext_display": "MEDIUM"},
+    "stress_graph": {"stress_graph_vow_display": "50% of your time was medium."},
     "trend_list": [
         {
             "header": {"title_display": "TOTAL DAY"},
-            "trend_stats": {"low": _stat("10:59"), "medium": _stat("11:08"), "high": _stat("1:36")},
+            "trend_stats": {"low": _stat("10:40"), "medium": _stat("11:35"), "high": _stat("1:45")},
         },
         {
             "header": {"title_display": "SLEEP"},
@@ -161,15 +161,15 @@ def _seed(wh: PostgresWarehouse) -> None:
             _doc(
                 "strength_prs",
                 "2026-10-13",
-                {"tiles": [{"exercise_id": "LEGPRESS", "name": "Leg Press", "volume_input_value": "180",
+                {"tiles": [{"exercise_id": "LEGPRESS", "name": "Leg Press", "volume_input_value": "100",
                             "volume_input_units": "lbs", "volume_input_format": "WEIGHT"}]},
             ),
             _doc("strength_prs", "2026-10-14", {"tiles": [{"exercise_id": "LEGPRESS", "name": "Leg Press",
-                                                           "volume_input_value": "190", "volume_input_units": "lbs"}]}),
+                                                           "volume_input_value": "110", "volume_input_units": "lbs"}]}),
             _doc("strain_deep_dive", "2026-10-12", STRAIN_DEEP_DIVE),
             _doc("health_monitor", "2026-10-12", HEALTH_MONITOR),
             _doc("stress", "2026-10-12", STRESS),
-            _doc("stress", "2025-10-23", {}),
+            _doc("stress", "2026-10-01", {}),
             # A December point in a January snapshot belongs to the year before.
             _doc(
                 "trend",
@@ -206,9 +206,9 @@ def test_strength_sets_are_one_row_per_set_with_the_exercise_and_workout(warehou
     assert first["exercise_name"] == "Leg Press"
     assert first["muscle_groups"] == "Legs"
     assert first["reps"] == 8
-    assert first["weight_kg"] == pytest.approx(80.0)
-    assert first["weight_lb"] == pytest.approx(176.4)
-    assert first["volume_kg"] == pytest.approx(640.0)
+    assert first["weight_kg"] == pytest.approx(50.0)
+    assert first["weight_lb"] == pytest.approx(110.2)
+    assert first["volume_kg"] == pytest.approx(400.0)
     assert first["set_start_at"] == datetime(2025, 1, 15, 10, 8, 12, 879000, tzinfo=UTC)
     assert first["workout_start_at"] == datetime(2025, 1, 15, 10, 8, 0, 319000, tzinfo=UTC)
     assert first["is_complete"] == 1 and second["is_complete"] == 0
@@ -225,7 +225,7 @@ def test_strength_prs_mark_the_newest_snapshot(warehouse: PostgresWarehouse) -> 
     latest = [row for row in _dicts(warehouse, "marts_health_strength_prs") if row["is_latest"] == 1]
 
     assert [(row["snapshot_day"], row["pr_value"], row["pr_units"]) for row in latest] == [
-        (date(2026, 10, 14), 190.0, "lbs")
+        (date(2026, 10, 14), 110.0, "lbs")
     ]
 
 
@@ -244,11 +244,12 @@ def test_health_monitor_parses_each_baseline_shape(warehouse: PostgresWarehouse)
     rows = {row["metric"]: row for row in _dicts(warehouse, "marts_health_health_monitor")}
 
     assert set(rows) == {"RHR", "SKIN_TEMPERATURE_FAHRENHEIT", "HRV"}
-    assert (rows["RHR"]["value"], rows["RHR"]["baseline_low"], rows["RHR"]["baseline_high"]) == (60, 58, 62)
+    assert (rows["RHR"]["value"], rows["RHR"]["baseline_low"], rows["RHR"]["baseline_high"]) == (60, 57, 66)
     skin = rows["SKIN_TEMPERATURE_FAHRENHEIT"]
-    assert (skin["value"], skin["baseline_low"], skin["baseline_high"]) == (0.5, -1.2, 0.7)
+    assert (skin["value"], skin["baseline_low"], skin["baseline_high"]) == (0.5, -1.3, 0.9)
     hrv = rows["HRV"]
-    assert hrv["baseline_low"] is None and hrv["baseline_value"] == 32
+    assert hrv["value"] == 28
+    assert hrv["baseline_low"] is None and hrv["baseline_value"] == 30
     assert hrv["baseline_relation"] == "low" and hrv["status"] == "CONCERN_RANGE"
 
 
@@ -258,9 +259,9 @@ def test_stress_days_read_hours_per_scope(warehouse: PostgresWarehouse) -> None:
 
     assert set(rows) == {"TOTAL DAY", "SLEEP"}  # the empty early day has no gauge
     total = rows["TOTAL DAY"]
-    assert total["stress_score"] == pytest.approx(1.8)
-    assert total["low_hours"] == pytest.approx(10 + 59 / 60)
-    assert total["high_hours"] == pytest.approx(1.6)
+    assert total["stress_score"] == pytest.approx(2.1)
+    assert total["low_hours"] == pytest.approx(10 + 40 / 60)
+    assert total["high_hours"] == pytest.approx(1.75)
 
 
 def test_trend_points_infer_the_year_and_prefer_the_newest_snapshot(warehouse: PostgresWarehouse) -> None:

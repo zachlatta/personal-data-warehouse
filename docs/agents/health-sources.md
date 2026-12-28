@@ -9,8 +9,8 @@ contracts and the rules every change needs. Start at [AGENTS.md](../../AGENTS.md
 public developer API (`base_whoop`, summary grain) and the app API (`base_whoop_private`,
 high resolution) — and reading either alone is wrong in a different direction. The public
 source has no time series, no strain components, no sleep debt and no sport catalog; the
-private source is missing rows the public one has (measured 2026-08-26: 305 public sleeps
-vs 294 private, 268 public workouts vs 257). `marts_health.{cycles,sleeps,recoveries,workouts}`
+private source is missing rows the public one has (measured: a few percent of the sleeps
+and workouts). `marts_health.{cycles,sleeps,recoveries,workouts}`
 conforms them, LEFT-joined from the public row outward, with `has_private_detail` saying
 whether the higher-resolution row existed.
 
@@ -64,7 +64,7 @@ SELECT start_at, sleep_performance_percentage FROM base_whoop.sleeps WHERE nap =
 ```
 
 **A cycle is not its start date.** It runs sleep-onset to next sleep-onset, so the day it
-reports is the day it is *awake* for: an onset at 11:12 PM Friday ending 12:07 AM Sunday is
+reports is the day it is *awake* for: an onset at 11:30 PM Friday ending 12:30 AM Sunday is
 the **Saturday** cycle. The in-progress cycle stores `end_at = 1970-01-01T00:00Z` — the
 warehouse-wide "absent" sentinel, not NULL — so `ORDER BY end_at DESC` ranks the running
 cycle *oldest*; bound on `start_at` instead.
@@ -178,8 +178,8 @@ nulls) never replaces a stored day document; the stored one is kept under the ne
 stored for the same reason. That budget is set by bytes, not by the rate limit: a recent
 `stress` day is ~1.7 MB and `sleep_deep_dive` ~935 KB, against ~5 KB and 326 bytes for
 the other two, so lower it (not the kind list) if the pull ever needs to be lighter. Those
-are *wire* bytes and they overstate the disk by ~13x: the walk finished 2026-08-24 at the
-first cycle (2025-10-23) with 306 days of each kind stored in a 75 MB table.
+are *wire* bytes and they overstate the disk by ~13x: the walk finished at the
+first cycle with every day of each kind stored in a 75 MB table.
 
 **Added 2026-12-24**, after an audit of everything WHOOP's cloud serves (results and dead
 ends in [`docs/whoop-private-api.md`](../whoop-private-api.md#what-else-was-tested-on-2026-12-24)):
@@ -195,15 +195,15 @@ ends in [`docs/whoop-private-api.md`](../whoop-private-api.md#what-else-was-test
 
 **The GPS route is `cardio_details`, keyed by workout, and its sweep is cursored by the
 same table.** `kind = 'cardio_details'` (one row per `activity_id`) carries the workout's
-`map` — `gps_coordinates` as a lat/lng point list (a 1.7 mi run is ~1,200 points), plus
+`map` — `gps_coordinates` as a lat/lng point list (a short run is over a thousand points), plus
 display-string `gps_metrics` — and `base_whoop_private.workouts.gps_data_json` carries only
 the distance/elevation summary. Most workouts have no `map` because WHOOP had no phone GPS
-for them (measured 2026-08-27: 47 maps across 260 workouts), not because the pull skipped
+for them, not because the pull skipped
 them. Each run asks for the workouts it just pulled first and then spends what is left of
 `WHOOP_PRIVATE_MAX_WORKOUT_REQUESTS` (25) on stored workouts with no document at all,
 newest first. Until 2026-08-27 only the run's own newest-25 window was ever asked, so a
 workout that landed late — backdated, edited, or restated by a later cycles pull — fell
-out of the window and was never fetched; production held three such workouts.
+out of the window and was never fetched.
 
 **Heart rate is one series at one grain, and it covers every hour, not just
 workouts.** Until 2026-08-26 it was minute-grain all day plus a six-second copy
@@ -238,8 +238,7 @@ never wiped.
 **The backfill floor is the account's first cycle, not `full_sync_start`.** A
 member has no heart rate before they had a WHOOP. Left at the configured floor
 the walk spends ten years of runs asking for windows that cannot contain a
-reading — production had reached 2025-02-03 for an account whose first cycle is
-2025-10-23.
+reading — production had walked months past the account's first cycle.
 
 **After an outage, each collection goes back for what it missed.** A regular run reads only
 the last hours or days, so an outage longer than that used to leave a permanent hole.
@@ -381,8 +380,8 @@ pdw whoop publish-session          # add --dry-run to verify cookie decryption f
 
 ### Healthspan, Advanced Labs and the WHOOP Coach
 
-Added 2026-10-11. Zach asked to be able to answer "how do I reduce my WHOOP Age?" and
-ask detailed Healthspan questions. Before this, the warehouse held only the Health tab's
+Added 2026-10-11, so an agent can answer "how do I reduce my WHOOP Age?" and
+other detailed Healthspan questions. Before this, the warehouse held only the Health tab's
 current hero number. None of these screens exists in the web app. The paths came from the
 Android app's string table, and each was confirmed with a read-only GET (full list in
 [`docs/whoop-private-api.md`](../whoop-private-api.md#healthspan-labs-and-the-coach)).
@@ -391,7 +390,7 @@ them by name on `/pipelines` without stopping the rest.
 
 - **`healthspan`** fetches the current week every run. It then walks history newest-first
   along WHOOP's own chain: each week's payload names the previous week, and the first week
-  (when calibration ended, 2025-11-22 for this account) was a Saturday, not a Sunday. The
+  (when calibration ended) need not start on a Sunday. The
   limit is 12 weeks a run. `healthspan_weeks` is the cursor, and every week is kept, not
   just "current". It also stores the three "Dive into the impact" screens, the Healthspan
   achievements hub and the weekly plan as raw documents.
@@ -417,7 +416,7 @@ Traps the marts translate:
 
 - `years_difference` is WHOOP's sign: **negative is younger**. The mart exposes
   `years_younger` (positive is younger).
-- `7:29` with unit `h` is 7 h 29 min. It is stored as 7.483 hours, not 7.29.
+- `7:30` with unit `h` is 7 h 30 min. It is stored as 7.5 hours, not 7.30.
 - A contributor with no data (lean body mass with no scan) and a biomarker with no optimal
   band are stored as 0 beside a `has_*` flag, because warehouse floats are NOT NULL. The
   marts turn them into NULL.
@@ -454,7 +453,7 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
   failing the sync, and every array goes through a type guard so a reshaped payload yields
   no rows rather than an error. `trend_points` infers each point's year from its snapshot
   date (labels are `TUE, OCT 13`) and prefers the newest snapshot for a day. Measured on
-  production 2026-10-14, the heaviest plain view (`stress_days`, ~356 x 1.6 MB payloads)
+  production 2026-10-14, the heaviest plain view (`stress_days`, hundreds of 1.6 MB payloads)
   reads in about a second.
 - **The Weekly Plan (`marts_health.weekly_plan`, `marts_health.weekly_plan_results`).**
   Added 2026-12-01. The plan is a weekly set of goals: hours of sleep a night, minutes in HR
@@ -524,8 +523,8 @@ Added 2026-10-14, at Zach's request ("build 1 to 3" in the zrl-bot WHOOP thread)
     60 minutes so the span matches true elapsed UTC time. Repeated minute labels (~135/day)
     keep the minute-truncated `sample_at` and are ordered by `point_index` (`0, 1, ...`).
     Docs missing `typeform_url`/anchor, `extended24_hour_graph`, or with unparseable labels
-    yield zero rows and log a warning rather than guessing. The per-minute series starts at
-    `2025-11-01` because the earliest 9 stored stress documents (`2025-10-23`..`2025-10-31`)
+    yield zero rows and log a warning rather than guessing. The per-minute series starts
+    after the account's first cycle because the earliest stored stress documents
     have empty graphs (`no_points`).
   - **Agreement with `marts_health.stress_days`:** total covered hours match within minutes,
     but `extended24_hour_graph` smooths the plotted line slightly toward `MEDIUM` (and

@@ -6685,8 +6685,8 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews):
         app API; they describe the SAME events at different resolutions, and
         reading either alone is wrong in a different direction. The public one
         has no time series and no strain components; the private one is missing
-        rows the public one has (measured 2026-08-26: 305 public sleeps vs 294
-        private, 268 public workouts vs 257). So the union is LEFT-joined from
+        rows the public one has (measured: a few percent of the sleeps and
+        workouts). So the union is LEFT-joined from
         the public row outward: the public source is the spine, the private one
         adds resolution where it exists.
 
@@ -7381,7 +7381,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews):
                 NULLIF(split_part({band}, ' ', 1), '') AS baseline_relation,
                 ({band_match})[1]::double precision AS baseline_low,
                 ({band_match})[2]::double precision AS baseline_high,
-                -- 'near 62', 'low < 32', 'elevated > 51': one number, no band.
+                -- 'near 60', 'low < 30', 'elevated > 50': one number, no band.
                 CASE WHEN {band_match} IS NULL
                      THEN (regexp_match({band}, '([+-]?[0-9]+(?:\\.[0-9]+)?)'))[1]::double precision
                 END AS baseline_value,
@@ -15852,8 +15852,8 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews):
         to be re-resolved rather than made once and frozen. It was written only
         when a group FOUNDED its account, so an account created before the
         corroboration rule existed kept a number no folder and no provider ever
-        confirmed -- in production, a vehicle purchase order's dealer stock
-        number and a payee's bank account, both still presented as the owner's
+        confirmed -- a dealer's stock number off a purchase order, or
+        a payee's bank account, still presented as the owner's
         account identity through `marts_finance.accounts.mask` after the guard
         that was supposed to stop exactly that had shipped.
 

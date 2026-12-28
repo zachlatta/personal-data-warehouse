@@ -1380,7 +1380,7 @@ other Gmail mutation.
 
 ## Printing (printer.print_document)
 
-`printer.print_document` prints one PDF on the home Brother MFC-L2710DW, the
+`printer.print_document` prints one PDF on the configured printer, the
 machine the scanner service also talks to. It prints in black and white on US Letter and
 fits the document to that paper size.
 

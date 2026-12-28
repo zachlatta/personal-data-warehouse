@@ -349,22 +349,22 @@ def test_grounding_arithmetic_allows_small_unitemized_option_fee_residual():
     output = {
         "transactions": [
             {
-                "date": "2026-01-13",
+                "date": "2025-01-06",
                 "description": "Bought option contract",
-                "amount": "2324.78",
+                "amount": "1199.70",
                 "direction": "out",
-                "security_name": "ACME 01/16/2026 Call $10",
+                "security_name": "ACME 01/17/2025 Call $50",
                 "ticker": "ACME",
                 "cusip": "",
-                "quantity": "5",
-                "price_per_share": "4.65000",
+                "quantity": "2",
+                "price_per_share": "6.00000",
                 "trade_side": "buy",
                 "fees": "",
             }
         ]
     }
 
-    summary = grounding_summary(output, source_text="5 4.65000 2324.78")
+    summary = grounding_summary(output, source_text="2 6.00000 1199.70")
 
     assert summary["arithmetic_outlier_count"] == 0
 
@@ -668,8 +668,8 @@ def test_contract_asks_whose_money_the_document_reports():
 
     Every other extracted field agrees between them -- the fund's name, a
     closing balance, a period, transactions -- so without an explicit scope the
-    ledger has nothing to tell them apart, and on 2026-08-27 it booked a
-    partnership's entire members' equity as its investor's largest asset.
+    ledger has nothing to tell them apart, and it would book a
+    partnership's entire members' equity as its investor's asset.
     """
     schema = finance_document_extraction_schema()
     properties = schema["properties"]
@@ -699,7 +699,7 @@ def test_validation_rejects_an_invented_reporting_scope_or_value_basis():
 
 def test_validation_enforces_commitment_fields():
     issues = validate_finance_extraction_result(
-        _agent_output(commitments=[{"date": "2026-04-22", "committed": "40000"}])
+        _agent_output(commitments=[{"date": "2025-02-15", "committed": "5000"}])
     )
     assert any("commitments[0].unfunded" in issue for issue in issues)
 
@@ -725,10 +725,10 @@ def test_runner_stores_scope_basis_and_commitments(warehouse):
                 value_basis="market",
                 commitments=[
                     {
-                        "date": "2026-04-22",
-                        "committed": "40000",
-                        "called": "15000",
-                        "unfunded": "25000",
+                        "date": "2025-02-15",
+                        "committed": "5000",
+                        "called": "2000",
+                        "unfunded": "3000",
                         "description": "Example Fund I LP",
                     }
                 ],
@@ -747,4 +747,4 @@ def test_runner_stores_scope_basis_and_commitments(warehouse):
     assert rows[0]["reporting_scope"] == "account_holder"
     assert rows[0]["account_holder"] == "Zach Lata"
     assert rows[0]["value_basis"] == "market"
-    assert rows[0]["commitments_json"][0]["unfunded"] == "25000"
+    assert rows[0]["commitments_json"][0]["unfunded"] == "3000"

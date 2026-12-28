@@ -2923,8 +2923,8 @@ def test_health_mart_conforms_both_whoop_sources(warehouse: PostgresWarehouse) -
 
     Reading either alone is wrong in a different direction: the public source
     has no strain components, sleep debt, steps or sport catalog, and the
-    private source is missing rows the public one has (measured 2026-08-26:
-    305 public sleeps vs 294 private, 268 public workouts vs 257).
+    private source is missing rows the public one has (measured: a few
+    percent of the sleeps and workouts).
     """
     _seed_health(warehouse)
 

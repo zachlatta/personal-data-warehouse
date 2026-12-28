@@ -193,9 +193,9 @@ def test_dst_spring_forward_and_fall_back_and_travel_offset() -> None:
         datetime(2025, 11, 2, 6, 1, tzinfo=UTC),
     ]
 
-    # Travel offset: UTC-8 (PST). Anchor 2026-11-27T07:30:00Z -> 11:30 PM UTC-8.
+    # Travel offset: UTC-8 (PST). Anchor 2025-01-28T07:30:00Z -> 11:30 PM UTC-8.
     travel_doc = _stress_doc(
-        anchor_iso="2026-11-27T07:30:22Z",
+        anchor_iso="2025-01-28T07:30:22Z",
         segments=[
             [
                 (0.500, "11:29 PM", "1.1", "MEDIUM"),
@@ -204,13 +204,13 @@ def test_dst_spring_forward_and_fall_back_and_travel_offset() -> None:
         ],
     )
     travel = parse_whoop_stress_samples(
-        travel_doc, account=ACCOUNT, doc_key="2026-11-26", synced_at=SYNCED_AT
+        travel_doc, account=ACCOUNT, doc_key="2025-01-27", synced_at=SYNCED_AT
     )
     assert travel.skip_reason is None
     assert travel.utc_offset_minutes == -480
     assert [r["sample_at"] for r in travel.rows] == [
-        datetime(2026, 11, 27, 7, 29, tzinfo=UTC),
-        datetime(2026, 11, 27, 7, 30, tzinfo=UTC),
+        datetime(2025, 1, 28, 7, 29, tzinfo=UTC),
+        datetime(2025, 1, 28, 7, 30, tzinfo=UTC),
     ]
 
     # Positive extreme travel offset: UTC+13 (New Zealand summer, NZDT).

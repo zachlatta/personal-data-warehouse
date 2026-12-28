@@ -1,6 +1,6 @@
-"""Mapper tests built from REAL private-API responses.
+"""Mapper tests in the shape of the private API's own responses.
 
-Every fixture below is the shape of an actual response captured on 2026-08-23,
+Every fixture below has the shape of an actual response, with invented values,
 trimmed but not restructured. They exist because the journal and sports mappers
 were originally written from endpoint names alone, and both silently lost data
 against the real payloads: the journal mapper returned zero rows for a day with
@@ -37,9 +37,9 @@ LIVE_JOURNAL = {
                     "internal_name": "read-in-bed",
                 },
                 "tracker_input": {
-                    "journal_entry_id": 1635358679,
+                    "journal_entry_id": 1000000001,
                     "behavior_tracker_id": 28,
-                    "answered_yes": False,
+                    "answered_yes": True,
                     "magnitude_input_value": None,
                     "time_input_value": None,
                     "source": "USER",
@@ -55,9 +55,9 @@ LIVE_JOURNAL = {
                     "internal_name": "sunlight",
                 },
                 "tracker_input": {
-                    "journal_entry_id": 1635358679,
+                    "journal_entry_id": 1000000001,
                     "behavior_tracker_id": 143,
-                    "answered_yes": True,
+                    "answered_yes": False,
                     "magnitude_input_value": None,
                     "source": "USER",
                 },
@@ -73,8 +73,8 @@ def test_journal_maps_the_real_nested_payload() -> None:
     assert len(rows) == 2, "the real payload nests entries under journal.tracked_behaviors"
     by_id = {row["question_id"]: row for row in rows}
     assert by_id["28"]["question_text"] == "Read (non-screened device) while in bed?"
-    assert by_id["28"]["answer"] == "false"
-    assert by_id["143"]["answer"] == "true"
+    assert by_id["28"]["answer"] == "true"
+    assert by_id["143"]["answer"] == "false"
     assert by_id["143"]["behavior_id"] == "143"
 
 

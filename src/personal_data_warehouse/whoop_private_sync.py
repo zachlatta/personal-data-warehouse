@@ -1377,8 +1377,8 @@ class WhoopPrivateSyncRunner:
           readings.
         * **The floor is the account's first cycle**, not `full_sync_start`. A
           member has no heart rate before they had a WHOOP, and production spent
-          real runs walking an account whose first cycle is 2025-10-23 back to
-          2025-02-03 asking for windows that cannot contain a reading.
+          real runs walking an account back months past its first cycle,
+          asking for windows that cannot contain a reading.
         """
         chunk = timedelta(hours=config.heart_rate_chunk_hours)
         plan = self._plan(

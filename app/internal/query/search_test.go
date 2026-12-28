@@ -959,12 +959,12 @@ func TestSearchDoesNotHintOnATermBagQuery(t *testing.T) {
 	svc := NewService(runner, Options{SearchEmbedder: embedder})
 
 	for _, query := range []string{
-		"vision insurance VSP EyeMed glasses member ID",
-		"pickup truck rear differential fluid",
+		"annual report ACME WidgetCo binder shelf ID",
+		"garden bench green paint tin",
 		"admin/api-keys",
 		"DDP duties customs prepaid shipment fulfillment quote",
-		"invoice 4086724 shipping duties customs prepaid quote order",
-		"mortgage interest rate refinance",
+		"invoice 1234567 shipping duties customs prepaid quote order",
+		"paper size chart comparison",
 	} {
 		resp := svc.Search(context.Background(), SearchRequest{Query: query})
 		if resp.Hint != "" {

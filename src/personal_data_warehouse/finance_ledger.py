@@ -115,10 +115,10 @@ VALUE_BASIS_TAX = "tax"
 # institution name is a PARTY, not an account: keyed on it alone, every
 # document that institution ever sent collapses into one catch-all ledger
 # account, and whatever the biggest number in the pile is becomes the owner's
-# balance. A fund administrator's `<institution>|` key did exactly that on
-# 2026-08-27 -- it swallowed a partnership's own financial statements, three
-# unrelated investment vehicles, a tax notice and the owner's real capital
-# account statements, then reported the FUND's members' equity as his.
+# balance. A fund administrator's `<institution>|` key would swallow a
+# partnership's own financial statements, unrelated investment vehicles and
+# the owner's own capital account statements together, then report the FUND's
+# members' equity as the owner's.
 UNIDENTIFIED_ACCOUNT_KEY = ""
 
 # Valuation `measure` (mirrors the extraction contract; pinned by
@@ -212,7 +212,7 @@ def simplefin_account_mask(name: str, extra: Mapping[str, Any] | None = None) ->
     """The last four digits SimpleFIN's account name (or ``extra``) reveals.
 
     The bridge reports no mask column, but nearly every institution names an
-    account by its last four digits ("Venture X (1002)", "Checking ...1003").
+    account by its last four digits ("Card A (1002)", "Checking ...1003").
     That is the only identity evidence that can land a SimpleFIN account on
     the ledger account Plaid founded, so it is read here rather than trusted
     to a human map. ``extra`` keys are tried first because a bridge that does
@@ -236,9 +236,9 @@ def simplefin_liability_value(bridge_balance: Decimal, *, plaid_balance: Decimal
 
     The bridge signs from the customer's side (owed = negative), so the owed
     amount is ``-balance`` -- except that it reports a card IN CREDIT as
-    negative too: Capital One Savor carried a 12.00 cash-back credit that
-    Plaid reported as -12.00 while the bridge also said -12.00, and booking
-    it as owed turned an asset into a debt. The bridge's magnitude is right
+    negative too. For a card holding an example 10.00 credit, Plaid and the
+    bridge both say -10.00, and booking
+    it as owed turns an asset into a debt. The bridge's magnitude is right
     and its direction is not evidence, so where Plaid reports the same
     account (Plaid: positive = owed, negative = credit) Plaid's sign decides.
     """
@@ -536,9 +536,9 @@ class FinanceLedgerRunner:
                     # a same-day tie between providers on observed_at, and a
                     # ledger run every five minutes would otherwise re-stamp
                     # a balance Plaid last refreshed hours ago as the freshest
-                    # reading there is: measured 2026-09-27, Plaid's Capital
-                    # One balance was still missing the previous day's
-                    # purchases while the SimpleFIN Bridge had them.
+                    # reading there is, although Plaid's balance can still
+                    # be missing the previous day's
+                    # purchases while the SimpleFIN Bridge has them.
                     "observed_at": _ensure_utc_datetime(row["synced_at"], fallback=now),
                     "sync_version": sync_version,
                 }
@@ -664,7 +664,7 @@ class FinanceLedgerRunner:
         doc_account_kinds: dict[str, str] = {}
         doc_account_keys: dict[str, str] = {}  # extraction sha -> the group's account key
         # Group extractions per logical account key first: one folder can span
-        # an account-number change (Robinhood's Apex-era statements carry a
+        # an account-number change (a broker's older statements can carry a
         # different mask than its later ones), so resolution must consider
         # EVERY mask the group's documents report — not whichever document
         # happened to process first.
@@ -735,12 +735,12 @@ class FinanceLedgerRunner:
             # A link is a derived decision, not a fact, so it is re-resolved
             # every run rather than consulted and trusted. A link founded on
             # thinner evidence — fewer statements extracted, a plaid account
-            # not yet linked, a superseded resolver — otherwise freezes: the
-            # Robinhood crypto folder linked to the BROKERAGE account because
-            # the one statement extracted at the time printed the brokerage
+            # not yet linked, a superseded resolver — otherwise freezes: a
+            # broker's crypto folder links to the BROKERAGE account when
+            # the one statement extracted at the time prints the brokerage
             # number in its header, and every later statement naming the
-            # crypto account was ignored. The crypto trades then sat in an
-            # account where nothing could dedupe them against the plaid rows
+            # crypto account is ignored. The crypto trades then sit in an
+            # account where nothing can dedupe them against the plaid rows
             # describing the same trades, double-booking the position.
             account_id, match_method, match_score = self._resolve_document_account_group(
                 group,
@@ -975,8 +975,8 @@ class FinanceLedgerRunner:
     ) -> dict[str, int]:
         """Unify Plaid and statement share movements, then reduce them to lots.
 
-        Plaid only reaches back 730 days; the statement corpus reaches 2018.
-        Their ~20-month overlap is deduped so a trade described by both sources
+        Plaid only reaches back 730 days; the statement corpus reaches further.
+        Their overlap is deduped so a trade described by both sources
         is one fact, not two — a doubled trade yields a confidently wrong lot.
         """
         resolver = SecurityResolver()
@@ -1125,8 +1125,8 @@ class FinanceLedgerRunner:
         Plaid account ids are **item-scoped**: re-linking an institution mints
         a new item_id AND new account_ids for the same real accounts. Keying
         ledger identity on the plaid id alone therefore forks every account on
-        every re-link and double-counts net worth, which is exactly what a
-        re-linked card issuer did in production. So a plaid account resolves the
+        every re-link and double-counts net worth, which is exactly what
+        re-linking an institution does. So a plaid account resolves the
         way a statement document already does — by institution+mask — and only
         founds a new logical account when nothing matches.
 
@@ -1806,19 +1806,19 @@ class FinanceLedgerRunner:
         def put(account_id: str, as_of: date, kind: str, value: Decimal, currency: str, sha: str) -> None:
             # Two DIFFERENT documents claiming one account-day is a conflict the
             # ledger cannot resolve, so it books NEITHER and says which two
-            # documents to look at. Silent last-writer-wins is the mechanism
-            # behind both incidents this guard exists for: it replaced the
-            # owner's own capital balance with the FUND's members' equity, and
-            # it was about to replace an angel position with that SAFE's own
-            # valuation cap, four orders of magnitude larger -- both times
-            # because the wrong document happened to sort later by content
+            # documents to look at. Silent last-writer-wins is the failure
+            # this guard exists for: it can replace the
+            # owner's own capital balance with the FUND's members' equity, or
+            # a cost-basis position with a SAFE's own
+            # valuation cap, orders of magnitude larger -- only
+            # because the wrong document happens to sort later by content
             # sha. Refusing
             # understates by one day, which the account's other observations
             # and net_worth_history's forward fill absorb; guessing does not.
             #
             # Scoped to CROSS-document only. One document restating a running
-            # balance several times for one day (a credit-card statement does
-            # this constantly -- five entries on one day in this corpus) is the
+            # balance several times for one day (a credit-card statement
+            # can do this) is the
             # document restating itself, not two sources disagreeing, so the
             # last entry still wins there.
             key = (account_id, as_of, kind)
@@ -1828,7 +1828,7 @@ class FinanceLedgerRunner:
             # is not: `commitments[]` is one entry per vehicle, so three
             # entries for one day are three different obligations competing
             # for one key, and sort order picks the winner. A fund-portfolio
-            # positions report did exactly that and published one vehicle's
+            # positions report does exactly that and would publish one vehicle's
             # committed/called under another vehicle's name.
             same_document = previous is not None and sources[key] == sha
             conflicting_documents = previous is not None and not same_document
@@ -1891,8 +1891,8 @@ class FinanceLedgerRunner:
             # account, and the total is its value. A fund administrator's
             # positions report lists several VEHICLES plus a total, and the
             # total is the owner's whole portfolio: booked to the folder's
-            # account it published $16,401 as a $6,401 fund interest
-            # (2026-04-11). The folder's own key decides which line is this
+            # account it would publish an example $3,000 total as a $1,000
+            # fund interest. The folder's own key decides which line is this
             # account's; lines naming other ledger accounts are theirs.
             valuation_kind = OBSERVATION_KIND_TAX_BASIS if tax_basis else OBSERVATION_KIND_VALUATION
             own_key = doc_account_keys.get(sha, "")
@@ -2287,7 +2287,7 @@ def _best_identity_match(
     """The oldest existing logical account that is the same real account.
 
     Identity evidence is owner + institution + account mask + side. Without a
-    mask or an institution there is no evidence at all (Venmo and the
+    mask or an institution there is no evidence at all (payment-app and
     valuation-founded accounts report neither), so those never merge.
     """
 
@@ -2406,9 +2406,9 @@ def mask_is_corroborated(mask: str, *, account_folder: str, provider_masks: set[
     belonging to somebody else: a wire-instruction sheet prints the PAYEE's
     bank account, a vehicle purchase order prints the dealer's stock number.
     Stamping one of those on a ledger account makes a counterparty's account
-    number the owner's identity -- which is what put a company's bank mask on a
-    personal angel position, on all three documents in its folder, because the
-    agent carried it across from the wire sheet.
+    number the owner's identity: a company's bank mask lands on a personal
+    investment position when the
+    agent carries it across from the wire sheet.
 
     Two independent corroborations, and the mask needs either:
 
@@ -2423,10 +2423,10 @@ def mask_is_corroborated(mask: str, *, account_folder: str, provider_masks: set[
     * **a provider reports it.** If Plaid lists an account with that mask, it is
       an account of his by definition.
 
-    Measured over the whole corpus 2026-08-28, this keeps every real mask and
-    drops exactly the two counterparty numbers. It has to be BOTH tests, not
-    just the folder: one brokerage folder here is named for the account number
-    it had before a clearing-firm migration, while the live mask differs,
+    Measured over the whole corpus, this keeps every real mask and
+    drops only counterparty numbers. It has to be BOTH tests, not
+    just the folder: a brokerage folder can be named for an account number
+    the broker has since replaced, while the live mask differs,
     so folder-only corroboration would strip a mask Plaid confirms, and
     provider-only would strip every statement-only account's mask.
     """
@@ -2486,17 +2486,17 @@ def _daily_valuations(
     **A `reference` entry is never a value.** A SAFE prints a post-money
     valuation CAP — a contractual ceiling on the ISSUER's valuation — and it is
     the biggest, most prominent number on the page, so every "primary figure
-    first" heuristic picks it. On one live angel position the cap was 12,500x
+    first" heuristic picks it. The cap can be thousands of times
     the cost basis, and the document is unambiguously the investor's own, so
     `reporting_scope` cannot help: only the entry's own `measure` can.
-    `position_value` is preferred, `cost_basis` is the fallback (an angel SAFE
+    `position_value` is preferred, `cost_basis` is the fallback (a SAFE
     IS carried at cost), and `reference` is dropped outright.
 
     **A line naming this account wins over any total.** A fund administrator's
     positions report lists every vehicle the owner holds plus a totals row,
     and it is uploaded into ONE vehicle's folder. Its total is the owner's
-    whole portfolio: booked as the folder's value it published a $16,401 fund
-    interest that was really $6,401 (2026-04-11). So the entry whose
+    whole portfolio: booked as the folder's value it would publish an example
+    $3,000 fund interest that is really $1,000. So the entry whose
     description names the folder's account is that account's value, and when
     the entries name OTHER ledger accounts but never this one the day is
     refused rather than guessed.
@@ -2556,12 +2556,12 @@ def _preferred_measure_entries(entries: list[Any]) -> list[Any]:
     """Keep only the entries that measure the holder's own position.
 
     Ranked, not filtered to one label: a document that states only a cost basis
-    (an angel investment record) must still produce a value, and one that
+    (a private investment record) must still produce a value, and one that
     states both a carrying value and a cost basis must use the carrying value.
     Entries an agent labelled `reference` are dropped at every rank, so a
     valuation cap can never become a position value even when it is the only
     number on the page — in that case the document contributes NO valuation,
-    which is the correct answer rather than a 12,500x wrong one.
+    which is the correct answer rather than a wildly wrong one.
     """
     ranked: dict[str, list[Any]] = {
         VALUATION_MEASURE_POSITION: [],
@@ -2588,12 +2588,10 @@ def _preferred_measure_entries(entries: list[Any]) -> list[Any]:
 def _values_agree(a: Decimal, b: Decimal) -> bool:
     """Whether two documents' claims about one account-day are the same fact.
 
-    Measured over the whole production corpus 2026-08-28: 904 document claims,
-    17 account-days claimed by more than one document, and after the
-    unidentified-key guard exactly TWO genuine cross-document disagreements —
-    a $0.00-vs-$0.50 rounding difference on a 2018 brokerage statement, and the
-    12,500x SAFE valuation cap. The tolerance is set to keep the first and
-    catch the second, so refusing a conflict costs one 2018 half-dollar.
+    Two documents can state one value rounded differently: an example 100.00
+    beside 100.40 is one fact, and refusing it would lose history for nothing.
+    An example 100.00 beside 5,000.00 is two different claims. The absolute and
+    relative tolerances accept the first and refuse the second.
     """
     if a == b:
         return True

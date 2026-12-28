@@ -1014,8 +1014,8 @@ def test_the_cloud_worker_never_claims_a_text_message_send() -> None:
 
 
 def test_the_cloud_worker_never_claims_a_print() -> None:
-    # printer.print_document prints on the home Brother from `pdw mutations printer`
-    # beside the scanner on mew-coolify, the only host on the home LAN. A cloud claim
+    # printer.print_document prints on the configured printer from `pdw mutations printer`
+    # on a host that can reach it. A cloud claim
     # would fail it as unknown-provider and hide it from that worker.
     from personal_data_warehouse.defs.upstream_mutations import LOCAL_ONLY_MUTATION_PROVIDERS
 

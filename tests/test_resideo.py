@@ -235,7 +235,7 @@ def test_a_permanent_hold_is_sent_as_one():
 
 
 def test_with_no_schedule_on_a_temporary_hold_is_sent_as_permanent():
-    """The real T5 runs this way: there is no next period for it to end at."""
+    """With no schedule there is no next period for a temporary hold to end at."""
 
     client = FakeClient([shadow(schedule=False), shadow(heat=68.0, status="PermanentHold", schedule=False)])
     result = executor(client).execute(mutation())

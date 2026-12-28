@@ -179,19 +179,19 @@ WAL_READY_FAILING = 2000
 # --- per-account freshness (marts_finance.account_freshness) ------------------
 #
 # Table-level freshness cannot see one account going quiet. ``base_plaid.
-# transactions`` stayed current for four months while the Capital One Venture X
-# card contributed nothing to it, because Fidelity, Robinhood, and Venmo kept
+# transactions`` stays current while one card contributes nothing to it,
+# because the other institutions keep
 # writing to the same table; ``max(posted_at)`` over the whole table is a
-# max, so the loudest source hides every silent one. The statement side was
+# max, so the loudest source hides every silent one. The statement side is
 # worse than invisible — ``manual_finance`` declares ``data=None`` (a manual
-# upload never goes stale), so the PDF pipeline stopping in March 2026 was by
-# construction not a detectable event. Between them the card had no transaction
-# from 2026-03-21 to 2026-05-12 and nothing noticed.
+# upload never goes stale), so statements that stop being uploaded are by
+# construction not a detectable event. Between them a card can go
+# without a transaction and nothing notices.
 #
 # The fix has to be per-account, and it cannot use one global threshold: a card
-# used daily and a Roth IRA touched twice a year are both healthy. Nor can the
-# interval be declared per account — that is 20+ hand-maintained numbers that
-# rot the moment spending habits change.
+# used daily and an account touched twice a year are both healthy. Nor can the
+# interval be declared per account — those are hand-maintained numbers that
+# rot the moment habits change.
 #
 # So each account is judged against *its own* measured cadence. The estimator
 # is the 90th percentile of the intervals between consecutive transactions,
@@ -213,11 +213,10 @@ WAL_READY_FAILING = 2000
 #     than judged. A p90 over three gaps is not a cadence, and forcing a
 #     verdict there is how a monitor earns the ignore-it reflex.
 #
-# Backtested against the Venture X outage: the card reaches 16x its typical gap
-# by 2026-04-05 and 51x by 2026-05-10, so this reports 'stale' roughly two
-# weeks in instead of four months. At these thresholds the current warehouse
-# has two accounts above 'late' (the broken card, and a receivable that was
-# settled by check), and every actively-used account sits below 1.0x.
+# An invented example: an account that usually posts once a day and then stops
+# is ten times past its typical gap after ten silent days, while an account
+# that posts once a month is still well inside its own. The thresholds below
+# are multiples of that ratio, so each account is late on its own scale.
 ACCOUNT_BASELINE_PERCENTILE = 0.9
 #: How many recent intervals define an account's cadence.
 ACCOUNT_BASELINE_GAPS = 20
@@ -1177,8 +1176,8 @@ PIPELINES: tuple[Pipeline, ...] = (
         ),
         data=DAY,
         basis=(
-            "Zach's phone sends or receives texts every day (84 in the first day"
-            " after the switch on 2026-10-23), so a day without one is the"
+            "a phone in daily use sends or receives texts every day,"
+            " so a day without one is the"
             " uploader stopped. The run heartbeat is the tight detector: it fails"
             " when the phone cannot reach the app"
         ),
@@ -1230,7 +1229,7 @@ PIPELINES: tuple[Pipeline, ...] = (
         ),
         data=DAY,
         basis=(
-            "The strap is worn all day and the app writes about a sample a second while"
+            "A worn strap makes the app write about a sample a second while"
             " it is connected, so a day without a sample is the app or the uploader"
             " stopped. The tight detector is source_upstream_health: a sample in the"
             " phone's database that has not landed reads late after 20 min and failing"
@@ -1514,9 +1513,9 @@ PIPELINES: tuple[Pipeline, ...] = (
         data=7 * DAY,
         run=HOUR,
         basis=(
-            "measured 2026-11-08: comma's own stats count 40 drives in the trailing week, and the"
-            " 19 visible drives of Nov 5-8 never left a gap over a day; a week covers a trip away"
-            " from the car, and the 1h run heartbeat is the sharper signal"
+            "a drive exists only when the car is driven, so a week leaves room for days without"
+            " one and still shows a source that stopped; the 1h run heartbeat is the sharper"
+            " signal"
         ),
         state=StateSource(
             table="comma_sync_state",
@@ -1547,8 +1546,8 @@ PIPELINES: tuple[Pipeline, ...] = (
         ),
         note="action_required means sign in again with `personal-data-warehouse-resideo-auth`",
         basis=(
-            "measured 2026-11-11: p95 0.03d, max 0.06d -- a reading lands "
-            "only on a change, yet the thermostat changes hourly, so 1d is generous"
+            "a reading lands only on a change, and a working thermostat reports "
+            "changes well inside a day, so 1d is generous"
         ),
         exemption=(
             "the API returns only the thermostat's current state, which every 5-minute "
@@ -1574,8 +1573,8 @@ PIPELINES: tuple[Pipeline, ...] = (
             " are skipped; re-authorize WHOOP with `personal-data-warehouse-whoop-auth --install`"
         ),
         basis=(
-            "measured 2026-11-11 on cycles: p95 1.39d, max 9.13d -- WHOOP "
-            "closes a cycle every day the strap is worn, so 2d (late at 4d) is a missed "
+            "WHOOP closes about one cycle a day while a strap is worn, so 2d (late "
+            "at 4d) leaves room for one late cycle and still shows a missed "
             "sync"
         ),
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
@@ -1603,8 +1602,8 @@ PIPELINES: tuple[Pipeline, ...] = (
             " re-publish it with `pdw whoop publish-session`"
         ),
         basis=(
-            "measured 2026-11-11 on cycles: p95 1.08d, max 1.17d -- 2d covers "
-            "the longest gap on record"
+            "WHOOP closes about one cycle a day while a strap is worn, so 2d covers "
+            "the usual gap between cycles"
         ),
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
@@ -1712,8 +1711,8 @@ PIPELINES: tuple[Pipeline, ...] = (
         ),
         note="action_required means an Item needs `pdw ingest plaid link` again",
         basis=(
-            "measured 2026-11-11 on transactions: p95 2.33d, max 8.35d -- 2d "
-            "is tighter than the card-spend p95 on purpose; each Item is judged on its "
+            "transactions arrive irregularly, and 2d is tight on purpose: a quiet "
+            "spell may read late before it is an outage; each Item is judged on its "
             "own in marts_ops.plaid_item_health"
         ),
         detector="marts_ops_plaid_item_health",

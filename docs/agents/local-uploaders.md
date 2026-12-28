@@ -859,8 +859,8 @@ id, not a card). On a hit:
   Go, HEIC and AVIF through macOS `sips`);
 - every other screenshot of the moment is **withheld**: never sent, recorded in the ledger as
   `withheld: card number in accessibility tree` at its size and mtime (`withheld=` in the run
-  line). The tree only sees the frontmost app, and on 2026-10-21 the full card was on the
-  display the tree did not cover. If two displays share a size, a hit has no frame (the
+  line). The tree only sees the frontmost app, so the full card can be on a
+  display the tree does not cover. If two displays share a size, a hit has no frame (the
   iPhone's trees) or the tree cannot be read, every screenshot of the moment is withheld.
 
 The log names each redacted or withheld path and the reason, never the digits. A withheld file

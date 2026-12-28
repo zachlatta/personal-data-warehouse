@@ -80,8 +80,8 @@ const searchPhrasingHint = "This query reads like a sentence. Retrieval here is 
 // capitalized name, no number, no identifier punctuation. Measured on the
 // labeled set 2026-08-27, adding generic words to a distinctive anchor HURTS:
 // "Zorbin Hall" ranks #1 and "Casey Zorbin Hall cancelled postponed weather" is
-// not in the top 50; "Quorvel Tunic" #5 against "store credit issued for
-// a returned shirt Quorvel" #41. Each generic term dilutes both the BM25
+// not in the top 50; "Quorvel Tunic" #5 against "refund notice for
+// an example order Quorvel" #41. Each generic term dilutes both the BM25
 // score and the embedding neighbourhood, and rank fusion then averages the
 // anchor away. The rule is deliberately crude (word count and a lexical anchor
 // test) for the same reason the sentence test is: the alternative is a model
@@ -94,7 +94,7 @@ const searchLongBagHint = "This is a long query with no distinctive anchor (no n
 	"searches over one long one."
 
 // searchLongBagMinWords is the length at which an unanchored query starts to
-// read as a generic bag: "vision insurance VSP EyeMed glasses member ID" is
+// read as a generic bag: "annual report ACME WidgetCo binder shelf ID" is
 // seven words and anchored, "startup founder venture capital book
 // recommendations reading list" is eight and not.
 const searchLongBagMinWords = 7

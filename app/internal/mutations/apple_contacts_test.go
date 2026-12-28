@@ -197,14 +197,14 @@ func TestAWarehouseCardRowBecomesTheMergeRulesCard(t *testing.T) {
 	row := syntheticCardRow(testMergeCard, "Test", "Person", `[{"label":"work","value":"test.person@example.com"}]`, `[{"label":"mobile","value":"+1 802 555 0100","canonicalForm":"+18025550100"}]`)
 	row.MiddleName, row.Department, row.Organization = "Q", "Testing", "Example Org"
 	row.Nicknames = `[{"value":"Tester"}]`
-	row.Addresses = `[{"streetAddress":"1 Example St","city":"Testville","region":"VT","postalCode":"05401","country":"","label":"home"},{"streetAddress":""}]`
+	row.Addresses = `[{"streetAddress":"1 Example St","city":"Testville","region":"ST","postalCode":"12345","country":"","label":"home"},{"streetAddress":""}]`
 	row.Dates = `{"birthdays":[{"date":"2000-01-01T00:00:00+00:00"}],"events":[{"date":"2010-06-01T00:00:00+00:00","label":"anniversary"}],"related_names":[{"value":"Sample Relative"}],"social_profiles":[{"service":"example","username":"tester","url":""}]}`
 	row.Photos = `[{"has_image":true}]`
 	card := row.card()
 	merge := card.Merge
 	if merge.Scalars["middle_name"] != "Q" || merge.Scalars["nickname"] != "Tester" || merge.Scalars["department"] != "Testing" ||
 		strings.Join(merge.Emails, ",") != "test.person@example.com" || strings.Join(merge.Phones, ",") != "+1 802 555 0100" ||
-		strings.Join(merge.Addresses, "|") != "1 Example St, Testville, VT, 05401" || merge.Birthday != "2000-01-01T00:00:00+00:00" ||
+		strings.Join(merge.Addresses, "|") != "1 Example St, Testville, ST, 12345" || merge.Birthday != "2000-01-01T00:00:00+00:00" ||
 		strings.Join(merge.Dates, ",") != "2010-06-01T00:00:00+00:00" || strings.Join(merge.RelatedNames, ",") != "Sample Relative" ||
 		strings.Join(merge.SocialProfiles, ",") != "example tester" || !merge.HasPhoto {
 		t.Fatalf("merge card %+v", merge)

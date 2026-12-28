@@ -3099,7 +3099,7 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
         """
         INSERT INTO @calendar_events (account, calendar_id, event_id, summary, description,
                                      organizer_email, start_at, updated_at, synced_at)
-        VALUES ('z@x.test', 'cal1', 'ev-feed', 'Vinyasa Flow', '',
+        VALUES ('z@x.test', 'cal1', 'ev-feed', 'Example Class', '',
                 'studio_x1@group.calendar.google.com', %s, %s, %s),
                ('z@x.test', 'cal1', 'ev-promo', 'Free Ticket!', 'come along ͏ ­͏ ­',
                 'random@gmail.example', %s, %s, %s),
@@ -3109,7 +3109,7 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
                 'human@example.test', %s, %s, %s),
                ('z@x.test', 'cal1', 'ev-luma', 'AMA with a founder', '',
                 'calendar-invite@lu.ma', %s, %s, %s),
-               ('z@x.test', 'cal1', 'ev-autoflight', 'Flight to Newark (UA 269)',
+               ('z@x.test', 'cal1', 'ev-autoflight', 'Flight to Exampleville (XX 1234)',
                 'To see detailed information for automatically created events like this one, '
                 'use the official Google Calendar app. https://g.co/calendar',
                 'z@x.test', %s, %s, %s)
@@ -3171,10 +3171,10 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
                                           created_at, sync_version)
         VALUES ('ft-coffee', 'fa1', %s, -6.50, 'USD', 'EXAMPLE CAFE', '', 0,
                 'plaid', %s, %s),
-               ('ft-sweep', 'fa1', %s, -3582.92, 'USD',
+               ('ft-sweep', 'fa1', %s, -1000.00, 'USD',
                 'PURCHASE INTO CORE ACCOUNT FDIC INSURED DEPOSIT', '', 0, 'plaid', %s, %s),
                ('ft-interest', 'fa1', %s, 0.55, 'USD', 'Interest Earned', '', 0, 'plaid', %s, %s),
-               ('ft-autopay', 'fa1', %s, -240.00, 'USD', 'CAPITAL ONE AUTOPAY PYMT', '', 0,
+               ('ft-autopay', 'fa1', %s, -240.00, 'USD', 'EXAMPLE BANK AUTOPAY PYMT', '', 0,
                 'plaid', %s, %s)
         """,
         (_NOW, _NOW, sync_version) * 4,
@@ -4264,8 +4264,8 @@ def test_automated_usage_limit_and_mass_holiday_mailings_are_noise_while_human_n
         _sent_by_zach("newsletter-mentions-cancel", to="teammate@example.com", at=later),
         # MUST STAY DIRECT:
         {"id": "friend-holiday-place", "from": "Sam <sam@example-friends.test>",
-         "subject": "Happy Holidays from Brattleboro",
-         "body": "Hope the snowpack on Mount Mansfield is holding up — we should ski in January!"},
+         "subject": "Happy Holidays from Exampleville",
+         "body": "Hope the snow on Example Hill is holding up — we should ski in January!"},
         {"id": "personal-holiday", "from": "Colleague <colleague@example-partner.test>",
          "subject": "Happy Holidays, moonbase pal!",
          "body": "Hi Zach, hope you get a good rest over the break. Let's catch up in January!"},

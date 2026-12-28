@@ -35,7 +35,7 @@ FROM marts_health.cycles ORDER BY start_at DESC LIMIT 7;
 ## Cycles are days, but not calendar days
 
 A cycle runs sleep-onset to next sleep-onset, so it reports the day it is **awake** for:
-an onset at 11:12 PM Friday that ends 12:07 AM Sunday is the Saturday cycle. Twelve
+an onset at 11:30 PM Friday that ends 12:30 AM Sunday is the Saturday cycle. Twelve
 hours past local onset lands in the right day. The in-progress cycle stores
 `end_at = 1970-01-01T00:00Z` (the warehouse absence sentinel, not NULL), so
 `ORDER BY end_at DESC` ranks it oldest — bound on `start_at`. `marts_health.cycles.end_at`
@@ -64,7 +64,7 @@ Read these screens through their views, not the JSON:
 | `marts_health.strain_contributors` | per day since the first cycle: `STEPS`, `HR_ZONES_1_3`, `HR_ZONES_4_5`, `STRENGTH_TRAINING_TIME` (hours), each with `average_30d` |
 | `marts_health.behavior_impacts` | WHOOP's impact of each journal behavior on recovery in percent (yes/no counts only where WHOOP shows them), daily snapshots (`is_latest`); `behavior_impact_days` is what it named each day |
 | `marts_health.heart_rate_zones` | the bpm limits of zones 0–5, daily snapshots (`is_latest`) |
-| `marts_health.health_monitor` | per day and vital: value and Zach's own baseline (`baseline_low`/`high`, or `baseline_value` for "near 62"); `status = 'CONCERN_RANGE'` is outside it |
+| `marts_health.health_monitor` | per day and vital: value and Zach's own baseline (`baseline_low`/`high`, or `baseline_value` for "near 60"); `status = 'CONCERN_RANGE'` is outside it |
 | `marts_health.stress_days` | Stress Monitor score and hours in low/medium/high stress, per day and scope |
 | `marts_health.stress_samples` | per-minute Stress Monitor readings (`sample_at`, `stress` 0–3, `level` LOW/MEDIUM/HIGH) |
 | `marts_health.trend_points` | one value per metric and day from WHOOP's trend charts (STEPS, CALORIES, HRV, VO2_MAX weekly, WEIGHT, WHOOP_AGE, ...) |
@@ -100,7 +100,7 @@ WHOOP updates Healthspan weekly. Every week is kept, back to the week calibratio
 
 The contributors are sleep consistency, hours of sleep, weekly time in HR zones 1-3 and
 4-5, weekly strength activity time, steps, VO2 max, RHR and lean body mass. Durations are
-**hours** (`7:29` is 7.483), sleep consistency is percent, RHR is lower-is-younger.
+**hours** (`7:30` is 7.5), sleep consistency is percent, RHR is lower-is-younger.
 WHOOP scores the **6-month average**; the 30-day value only shows the direction. So a
 contributor moves WHOOP Age slowly, and `gap_to_younger` is distance on that 6-month value.
 NULL means no data (lean body mass with no scan), not zero. `younger_threshold` is read

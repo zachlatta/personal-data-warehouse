@@ -133,7 +133,7 @@ func TestScanLeavesOrdinaryScreensAlone(t *testing.T) {
 		"a field the capture masked":   {{Text: "[redacted: secure field]", Secure: true}},
 		"a video call's join link":     column("https://example.zoom.us/j/48291537604?pwd=aB3dE6gH9jK2mN5pQ8rS1tU4", "48291537604?pwd=aB3dE6gH9jK2mN5pQ8rS1tU4", "pwd=aB3dE6gH9jK2mN5pQ8rS1tU4vW7x.1"),
 		"a promotion":                  column("Use code SAVE2026 at checkout", "Promo code: SPRING25"),
-		"a zip code":                   column("Zip code", "05401"),
+		"a zip code":                   column("Zip code", "12345"),
 		"a year by a code word":        column("Security code", "2026"),
 		"a card's own label":           column("Security code", "CVV"),
 		"a phone's last digits":        column("Enter the code we sent to the number ending in 4821"),

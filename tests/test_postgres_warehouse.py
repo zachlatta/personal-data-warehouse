@@ -822,7 +822,7 @@ def test_attention_heap_warm_reads_the_tier_heap_through_a_prefetched_bitmap_sca
     """The lexical pool's cold cost is the timeline heap, not its indexes.
 
     Measured 2026-11-11 on production: of the 1,529 reads a cold
-    `search_text('boiler inspection', 20, self/direct/cc)` made, 1,309 (86%)
+    `search_text('meeting agenda', 20, self/direct/cc)` made, 1,309 (86%)
     were `timeline.events` heap pages and 171 the attention BM25 index, so a
     warm of the indexes alone leaves the leg cold. The attention-tier heap
     (~14% of heap pages) is warmed by a bitmap heap scan over the priority
@@ -9085,7 +9085,7 @@ def test_search_hybrid_literal_leg_is_gated_on_query_length() -> None:
 def test_search_hybrid_literal_leg_steps_aside_for_a_needle_too_common_to_be_evidence() -> None:
     """A literal match is evidence only while it is rare.
 
-    'Robinhood' matched 113,227 chunks on production (2026-09-30) and the leg
+    One name matched 113,227 chunks on production and the leg
     grouped all of them single-threaded for 7.4s, to rank a word every BM25
     hit already contains. Of the 74 labeled cases only one needle exceeds the
     cap (7,651 chunks) and the leg never ranked its answer, so the cap changes

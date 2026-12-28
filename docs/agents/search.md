@@ -379,7 +379,7 @@ expenses" → "runway burn rate months of cash remaining" — recovered five of 
 nothing in the top 50 to ranks 10, 10, 12, 15 and 48. But the sharper finding is inside the
 term-bag stratum: **adding generic words to a distinctive anchor hurts.** "Zorbin Hall" ranks
 #1 while "Casey Zorbin Hall cancelled postponed weather" is absent from the top 50; "Quorvel
-Tunic" #5 against "store credit issued for a returned shirt Quorvel" #41; the
+Tunic" #5 against "refund notice for an example order Quorvel" #41; the
 term bags that miss are the ones with no name, number or identifier in them ("meeting recording NASA", "DDP duties customs
 prepaid shipment Example Fulfillment" #45). Each generic term dilutes both the BM25 score and the
 embedding neighbourhood, and rank fusion then averages the anchor away. So: search an
@@ -409,7 +409,7 @@ will always sometimes pass a user's question through — and are not fixed by gu
   that took 1.6-11s ("Zorbin Hall" 7.3s, an amount 10.7s) and was, with the chunk part, the
   host's largest block reader (155 GB in three days). A needle found in more than
   `SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES` (5,000) chunks is a word every BM25 hit already
-  contains, and the leg returns nothing for it ("Robinhood": 113,227 chunks, grouped for
+  contains, and the leg returns nothing for it (one name matched 113,227 chunks, grouped for
   7.4s). Since 2026-12-14 a ~1 ms `EXPLAIN (FORMAT JSON)` planner row-estimate gate skips
   common-word scans estimated above `SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS` (20,000, 4× the
   5,000 cap) before touching the trigram index, while keeping rare tokens and narrowly
@@ -794,7 +794,7 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
 
   So the cold lexical leg costs about one random read per pooled row, and those reads
   are the timeline heap, not the index: of the 1,529 reads a cold
-  `search_text('boiler inspection', 20, self/direct/cc)` made, 1,309 (86%) were
+  `search_text('meeting agenda', 20, self/direct/cc)` made, 1,309 (86%) were
   `timeline.events` heap pages and 171 the attention BM25 index. Keeping the BM25 indexes
   resident therefore barely moves it.
 - *Since 2026-12-01 the scoped pools' high-volume partition is split by the index, not
@@ -1433,15 +1433,15 @@ signature: it would re-walk the adapter's whole history unless the revert lists 
 Moved out of [AGENTS.md](../../AGENTS.md#timeline-priority-tiers). Two of the tier lines
 were redrawn on 2026-08-27 after grading twenty random rows per tier, and each is a *why*,
 not a mechanism. **A big group chat is one tier for the week**: the old rule promoted a
-message to `direct` when Zach had posted within six hours, so a 23-person event-ops
-WhatsApp group read 140 `cc` / 3 `direct` in one week — the same people, the same
-conversation, split by the clock. It is `direct` now when at least two of the group's
-messages within ±7 days are his and at least one in ten is (`_group_week_engaged`); his
-share in that group is 0.4%, in the groups he actually talks in 10–55%. **The words Zach
+message to `direct` when Zach had posted within six hours, so one
+conversation among the same people could be split between `cc` and `direct` by the
+clock. It is `direct` now when at least two of the group's
+messages within ±7 days are his and at least one in ten is (`_group_week_engaged`), a
+share that separates taking part from only being a member. **The words Zach
 typed into an agent session are `self`**: turn rows were uniformly `background`, so
 `priorities => ARRAY['self']` could reach a session's title and never a sentence he wrote;
 the model's replies and every harness-injected user turn stay `background`. **A card
 purchase stays `self`**: it was moved to `background` the same day on the argument that
-nobody reads one, and moved back within the hour — a swipe, a bill payment, a Venmo with a
-memo are all actions Zach took, and `self` is "Zach did it", not "Zach would want to read
-it". Only the sweeps, interest, autopay and payroll a machine moved are `noise`.
+nobody reads one, and moved back within the hour — paying for something is an action
+Zach took, and `self` is "Zach did it", not "Zach would want to read
+it". Only scheduled and automatic movements a machine made are `noise`.

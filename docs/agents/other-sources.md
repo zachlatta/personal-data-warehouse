@@ -649,7 +649,7 @@ timeline, and pages Zach.
 
 ## comma.ai (the car's drives)
 
-The car carries a comma 3X running openpilot. comma's API (`api.commadotai.com`, the backend of
+A comma device running openpilot records the drives. comma's API (`api.commadotai.com`, the backend of
 comma connect) is reached with the JWT comma connect holds after a Google sign-in
 (`src/personal_data_warehouse/comma_api.py`). `comma_sync` (Dagster, every 15 minutes) writes
 `base_comma.devices` (the device, its last GPS fix, comma's lifetime and trailing-week totals) and
@@ -662,9 +662,9 @@ comma connect) is reached with the JWT comma connect holds after a Google sign-i
   `action_required` while still polling. To renew: sign in at connect.comma.ai, copy the JWT the
   site sends as `Authorization: JWT <token>`, and set `COMMA_API_TOKEN`. A refused token
   ends the run without retries.
-- **comma deletes a free account's drives after about three days.** Measured 2026-11-08: the API
-  listed the drives of Nov 5-8 and one preserved route, against 2,372 lifetime routes in the
-  device's stats. The warehouse is therefore the only lasting copy: a route comma has aged out is
+- **comma deletes a free account's drives after about three days.** Measured: the API
+  listed only the last three days' drives and any preserved route, far fewer than the lifetime
+  total in the device's stats. The warehouse is therefore the only lasting copy: a route comma has aged out is
   never deleted here, and an outage longer than about three days loses drives for good.
 - **A drive grows while it uploads.** Every poll re-reads the whole retained window; the upsert
   rewrites a route (and re-walks its timeline event) only when something other than `synced_at`
@@ -683,7 +683,7 @@ comma connect) is reached with the JWT comma connect holds after a Google sign-i
 
 ## Resideo thermostat
 
-The T5 thermostat at home is set up in the Resideo Connect app (package
+The integration covers a thermostat set up in the Resideo Connect app (package
 `com.resideo.firstalert`, formerly First Alert). Its cloud is the **unofficial consumer API** at
 `api.ha.resideo.com`, reached with the app's public Auth0 client
 (`src/personal_data_warehouse/resideo_api.py`; the wire format comes from the MIT-licensed
@@ -708,7 +708,7 @@ file.
   thermostat on every load. After approval the worker re-reads the device, refuses a value outside
   its limits, skips a setpoint already held, writes, then reads back for up to 30 s. A 202 only
   means queued, so a change that has not appeared yet is `succeeded` with `verified: false`.
-  With no schedule on (the T5 at home, checked 2026-11-06) a temporary hold has no period to end
+  With no schedule on, a temporary hold has no period to end
   at, so the worker sends a permanent one and the review says so.
   Offline or a 5xx is `failed_retryable`, but an approval over an hour old is `failed_terminal`, so
   a retry cannot change the heat at a time nobody chose. It never sends a command without its

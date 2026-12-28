@@ -93,16 +93,16 @@ STATUS = "SELECT amount, source, reconciliation_status FROM @marts_finance_trans
 
 
 def test_reviewed_tips_and_same_price_repeats_settle_one_to_one(warehouse):
-    # Two 4.40 alerts the same day, each tipped to 5.40 on posting, plus a
+    # Two 5.00 alerts the same day, each tipped to 6.00 on posting, plus a
     # merchant the bank spells longer than the alert does.
     _seed(warehouse, [
-        _alert("m1", "CORNER BREWING CO", "4.40"),
-        _alert("m2", "CORNER BREWING CO", "4.40"),
+        _alert("m1", "EXAMPLE TEA CO", "5.00"),
+        _alert("m2", "EXAMPLE TEA CO", "5.00"),
         _alert("m3", "TEMP HOLD", "9.99"),
     ])
     warehouse.insert_plaid_transactions([
-        _plaid_transaction_row(transaction_id=tid, amount=5.40, name="CORNER BREWING COMPANY",
-                               merchant_name="Corner Brewing", posted_at=PURCHASE + timedelta(days=2))
+        _plaid_transaction_row(transaction_id=tid, amount=6.00, name="EXAMPLE TEA COMPANY",
+                               merchant_name="Example Tea", posted_at=PURCHASE + timedelta(days=2))
         for tid in ("p1", "p2")
     ])
     FinanceLedgerRunner(warehouse=warehouse, now=PURCHASE).sync()
@@ -111,7 +111,7 @@ def test_reviewed_tips_and_same_price_repeats_settle_one_to_one(warehouse):
     ]
 
     # Too fresh: the bank may not have posted yet, so nothing is asked.
-    agent = ChoosingAgent({"CORNER BREWING CO": "CORNER BREWING COMPANY", "TEMP HOLD": "not_posted"})
+    agent = ChoosingAgent({"EXAMPLE TEA CO": "EXAMPLE TEA COMPANY", "TEMP HOLD": "not_posted"})
     assert _runner(warehouse, agent, PURCHASE + timedelta(days=1)).sync().candidates == 0
 
     later = PURCHASE + timedelta(days=3)
@@ -133,10 +133,10 @@ def test_reviewed_tips_and_same_price_repeats_settle_one_to_one(warehouse):
     FinanceLedgerRunner(warehouse=warehouse, now=later).sync()
     assert warehouse._query(STATUS) == [
         (Decimal("-9.99"), "capital_one_alert", "review_not_posted"),
-        (Decimal("-5.40"), "plaid", "posted"),
-        (Decimal("-5.40"), "plaid", "posted"),
-        (Decimal("-4.40"), "capital_one_alert", "provisional"),
-        (Decimal("-4.40"), "capital_one_alert", "provisional"),
+        (Decimal("-6.00"), "plaid", "posted"),
+        (Decimal("-6.00"), "plaid", "posted"),
+        (Decimal("-5.00"), "capital_one_alert", "provisional"),
+        (Decimal("-5.00"), "capital_one_alert", "provisional"),
     ]
     # Settled reviews whose claim was refused are retried the next day.
     assert _runner(warehouse, agent, later + timedelta(hours=1)).sync().candidates == 0
@@ -144,11 +144,11 @@ def test_reviewed_tips_and_same_price_repeats_settle_one_to_one(warehouse):
 
 
 def test_distinct_choices_settle_both_alerts(warehouse):
-    _seed(warehouse, [_alert("m1", "CAFE ONE", "4.40"), _alert("m2", "CAFE TWO", "4.40")])
+    _seed(warehouse, [_alert("m1", "CAFE ONE", "5.00"), _alert("m2", "CAFE TWO", "5.00")])
     warehouse.insert_plaid_transactions([
-        _plaid_transaction_row(transaction_id="p1", amount=5.40, name="CAFE ONE LLC", merchant_name="",
+        _plaid_transaction_row(transaction_id="p1", amount=6.00, name="CAFE ONE LLC", merchant_name="",
                                posted_at=PURCHASE + timedelta(days=2)),
-        _plaid_transaction_row(transaction_id="p2", amount=5.40, name="CAFE 2", merchant_name="",
+        _plaid_transaction_row(transaction_id="p2", amount=6.00, name="CAFE 2", merchant_name="",
                                posted_at=PURCHASE + timedelta(days=2)),
     ])
     FinanceLedgerRunner(warehouse=warehouse, now=PURCHASE).sync()
@@ -156,8 +156,8 @@ def test_distinct_choices_settle_both_alerts(warehouse):
     _runner(warehouse, ChoosingAgent({"CAFE ONE": "CAFE ONE LLC", "CAFE TWO": "CAFE 2"}), later).sync()
     FinanceLedgerRunner(warehouse=warehouse, now=later).sync()
     assert warehouse._query(STATUS) == [
-        (Decimal("-5.40"), "plaid", "posted"),
-        (Decimal("-5.40"), "plaid", "posted"),
+        (Decimal("-6.00"), "plaid", "posted"),
+        (Decimal("-6.00"), "plaid", "posted"),
     ]
     assert warehouse._query(
         "SELECT match_method, count(*) FROM @finance_transaction_links WHERE source = 'capital_one_alert' GROUP BY 1"
@@ -167,7 +167,7 @@ def test_distinct_choices_settle_both_alerts(warehouse):
 
 
 def test_failed_agent_run_writes_no_decision(warehouse):
-    _seed(warehouse, [_alert("m1", "CAFE ONE", "4.40")])
+    _seed(warehouse, [_alert("m1", "CAFE ONE", "5.00")])
     FinanceLedgerRunner(warehouse=warehouse, now=PURCHASE).sync()
     summary = _runner(warehouse, ChoosingAgent({}, exit_code=1), PURCHASE + timedelta(days=3)).sync()
     assert (summary.failed, summary.reviewed) == (1, 0)
