@@ -41,7 +41,7 @@ PDW_INGEST_APPLE_NOTES_FOLDER_ID=<optional-source-folder-id>
 ```
 
 Every page sends browser security headers, with no setting to take them off. See
-[Page security headers](../docs/agents/mutations-and-app.md#page-security-headers).
+[Page security headers](../docs/agents/mutations-and-app/review-ui-and-mcp-apps.md#page-security-headers).
 
 `MCP_MAX_FIELD_CHARS` bounds text previews and other descriptive tool fields;
 the MCP `query` result itself is returned without per-field truncation, up to

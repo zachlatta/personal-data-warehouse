@@ -186,7 +186,7 @@ and unclaimed until it is back on, while Zach's own approvals run; revoking is w
 a token's approvals back to review (see below).
 
 **The CLI is `pdw approval-token`** (`app/cmd/pdw-cli/approval_token.go`; examples in
-[mutations-and-app.md](mutations-and-app.md#delegated-review-temporary-approval-tokens)).
+[policies-tokens-and-browser-changes.md](mutations-and-app/policies-tokens-and-browser-changes.md#delegated-review-temporary-approval-tokens)).
 Its security rules:
 
 - **Neither secret is ever printed.** `request` saves the claim secret to

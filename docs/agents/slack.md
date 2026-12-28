@@ -342,7 +342,7 @@ each type could carry its own history window and candidate cap — and each runn
 same fixed preamble (`ensure_slack_tables`, the full `ops.slack_sync_state` read,
 `auth.test`) plus a `derived_slack.inbox_items` refresh on the way out. Measured that day
 the preamble was ~4 minutes per type (most of it queued behind the index-refresh lock
-described under [Timeline search](search.md#timeline-search-and-hybrid-retrieval)), so a 5-minute
+described under [Timeline search](search/hybrid-retrieval.md#timeline-search-and-hybrid-retrieval)), so a 5-minute
 cron ran 8–23 minutes, skipped every other tick, and DM landing p95 read ~30 minutes
 while every other Slack number was `ok`. The per-type windows and caps survive as
 `freshness_window_by_type` / `freshness_limit_by_type`, applied per priority group inside

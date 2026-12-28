@@ -645,7 +645,7 @@ timeline, and pages Zach.
   its spool cannot send.
 - **Printing:** the same Coolify app runs a second service, `printer`, the worker for
   `printer.print_document` (reviewed prints on this Brother over IPP). See
-  [Printing](mutations-and-app.md#printing-printerprint_document).
+  [Printing](mutations-and-app/account-and-device-mutations.md#printing-printerprint_document).
 
 ## comma.ai (the car's drives)
 

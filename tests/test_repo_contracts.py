@@ -58,7 +58,7 @@ AGENTS_MD = REPO_ROOT / "AGENTS.md"
 # the file every session loads holds the contracts; topic files hold the rest.
 AGENT_DOCS = REPO_ROOT / "docs/agents"
 FINANCE_DOC = AGENT_DOCS / "finance.md"
-SEARCH_DOC = AGENT_DOCS / "search.md"
+SEARCH_PERF_DOC = AGENT_DOCS / "search/performance-contract.md"
 HEALTH_SOURCES_DOC = AGENT_DOCS / "health-sources.md"
 README_MD = REPO_ROOT / "README.md"
 APP_README_MD = REPO_ROOT / "app/README.md"
@@ -807,8 +807,8 @@ def test_agents_md_has_a_general_add_a_source_checklist() -> None:
 
 def test_agents_md_states_the_performance_contract() -> None:
     """C6 is documented nowhere and has already cost three incidents."""
-    assert "docs/agents/search.md#performance-contract" in AGENTS_MD.read_text()
-    text = SEARCH_DOC.read_text()
+    assert "docs/agents/search/performance-contract.md#performance-contract" in AGENTS_MD.read_text()
+    text = SEARCH_PERF_DOC.read_text()
     assert "## Performance contract" in text
     section = text.split("## Performance contract", 1)[1].split("\n## ", 1)[0]
     assert "statement timeout" in section
@@ -1422,13 +1422,54 @@ def test_every_agent_doc_is_indexed_from_agents_md() -> None:
         assert f"docs/agents/{path.name}" in index, f"{path.name} is not linked from AGENTS.md"
 
 
+#: Split areas under docs/agents/ keep a short index file at docs/agents/<area>.md
+#: so parallel changes touch focused topic files instead of clashing on one huge doc.
+SPLIT_AGENT_DOC_INDEX_MAX_BYTES = 8 * 1024
+EXPECTED_SPLIT_AGENT_DOC_AREAS = (
+    "agent-sessions",
+    "mutations-and-app",
+    "pipeline-health",
+    "search",
+)
+
+
+def test_split_agent_doc_indexes_stay_concise_and_link_all_topic_files() -> None:
+    """Every split docs/agents/<area>/ keeps a short index linking every topic file."""
+    subdirs = sorted(p for p in AGENT_DOCS.iterdir() if p.is_dir())
+    names = {p.name for p in subdirs}
+    missing_areas = sorted(set(EXPECTED_SPLIT_AGENT_DOC_AREAS) - names)
+    assert not missing_areas, f"expected split agent doc directories: {missing_areas}"
+    for subdir in subdirs:
+        index_path = AGENT_DOCS / f"{subdir.name}.md"
+        assert index_path.is_file(), f"missing index file {index_path.relative_to(REPO_ROOT)}"
+        size = len(index_path.read_bytes())
+        assert size <= SPLIT_AGENT_DOC_INDEX_MAX_BYTES, (
+            f"{index_path.relative_to(REPO_ROOT)} is {size} bytes (cap {SPLIT_AGENT_DOC_INDEX_MAX_BYTES}); "
+            f"keep detail in focused topic files under docs/agents/{subdir.name}/ instead of refilling the index"
+        )
+        index_text = index_path.read_text(encoding="utf-8")
+        topic_files = sorted(subdir.glob("*.md"))
+        assert topic_files, f"docs/agents/{subdir.name}/ has no topic files"
+        for topic in topic_files:
+            rel = f"{subdir.name}/{topic.name}"
+            assert rel in index_text, f"{rel} is not linked from {index_path.relative_to(REPO_ROOT)}"
+
+
+def test_agents_md_and_landing_rules_state_the_anti_magnet_rule() -> None:
+    """Runs must not append per-PR prose to AGENTS.md or shared index docs."""
+    agents_section = AGENTS_MD.read_text(encoding="utf-8").split("## Where the detail lives", 1)[1].split("\n## ", 1)[0]
+    assert "per-PR" in agents_section and "focused topic file" in agents_section
+    landing_rules = (AGENT_DOCS / "landing-rules.md").read_text(encoding="utf-8")
+    assert "per-PR" in landing_rules and "focused topic file" in landing_rules
+
+
 # ---------------------------------------------------------------------------
 # postgres.py stays split
 # ---------------------------------------------------------------------------
 
 #: Lines in postgres.py when the finance views left it, with no margin. Lower it
 #: when code moves out. Never raise it to make room for a new view or source.
-POSTGRES_PY_MAX_LINES = 23_935
+POSTGRES_PY_MAX_LINES = 23_848
 
 
 def test_postgres_py_does_not_grow_back() -> None:

@@ -115,7 +115,7 @@ that, not from this prose.
   and the weekly `marts_ops.search_benchmark` p50/p90 latency and
   saturation verdict over term bags **and** the one-word queries the guide teaches, and
   `cache_residency` in `marts_ops.search_health`. See
-  [the performance contract](docs/agents/search.md#performance-contract).
+  [the performance contract](docs/agents/search/performance-contract.md#performance-contract).
 - **C7 — pipeline health is inspectable via SQL and web.** Per source, per mart, per
   timeline adapter, plus integrity: `marts_ops.pipeline_health` / `table_freshness`,
   `marts_ops.mart_view_health` (which names the input that coloured it in
@@ -245,6 +245,11 @@ catches and which fail silently, is [Adding a warehouse source](#adding-a-wareho
 ## Where the detail lives
 
 Read the file for the area you are changing before you change it.
+
+**Avoid shared-file merge magnets:** never append per-PR prose or incident notes to
+`AGENTS.md`, `README.md`, or a top-level `docs/agents/<area>.md` index. Add or update a
+focused topic file under `docs/agents/<area>/` (linked from its area index), and put new
+warehouse SQL in a dedicated area module rather than growing `postgres.py`.
 
 | area | file |
 | --- | --- |
@@ -378,7 +383,7 @@ The default scope is **all tiers**; no priorities filter is applied. `unclassifi
 
 Why big group chats are tiered weekly (`_group_week_engaged`), Zach's typed agent turns stay
 `self`, and card purchases stay `self` is in
-[docs/agents/search.md#timeline-priority-tier-history](docs/agents/search.md#timeline-priority-tier-history).
+[docs/agents/search/priority-and-rewalks.md#timeline-priority-tier-history](docs/agents/search/priority-and-rewalks.md#timeline-priority-tier-history).
 
 ```sql
 SELECT occurred_at, priority, source, actor, title, snippet
@@ -427,7 +432,7 @@ expected to be tuned; the sentinel is not.
 `adapter_signature` in `ops.timeline_sync_state`, so the change re-walks **every row the adapter
 owns** (or, with `targeted_rewalk_from_signatures`, only the rows proven to move), bloats the
 table and writes WAL faster than the archiver ships it. Batch such edits, and read
-[the re-walk playbook](docs/agents/search.md#what-a-classification-change-costs) first
+[the re-walk playbook](docs/agents/search/priority-and-rewalks.md#what-a-classification-change-costs) first
 (`TIMELINE_SYNC_BACKFILL_BUDGET_SECONDS` throttles it). There is no fallback tier: a NULL or unknown
 result fails the adapter before the batch is written, and it reads `failing` in
 `marts_ops.timeline_adapter_health`.
@@ -447,7 +452,7 @@ someone notices a gap in an answer).
 2. **The transport** — remote devices POST to the app's `/ingest/<source>/...` endpoints
    (they must not hold the Drive credential); in-process Dagster clients may write Drive
    directly. **SILENT.** See
-   [Client uploads via the app](docs/agents/agent-sessions.md#client-uploads-via-the-app-the-write-path-for-remote-devices).
+   [Client uploads via the app](docs/agents/agent-sessions/client-uploads-and-rollups.md#client-uploads-via-the-app-the-write-path-for-remote-devices).
 3. **The Dagster reader** — the `<source>_drive_inbox_sensor` + `<source>_drive_ingest` asset
    that promotes inbox objects into the raw table, and its schedule/sensor wiring.
    **SILENT.** A remote-device uploader also posts its run heartbeat via
@@ -570,7 +575,7 @@ interpreter, not a broken image.
 
 **A hung run holds a queue slot**, and enough of them starve the five-minute syncs with every
 health number green: how to spot it is in
-[pipeline health](docs/agents/pipeline-health.md#a-hung-run-holds-a-queue-slot).
+[pipeline health](docs/agents/pipeline-health/hung-runs.md#a-hung-run-holds-a-queue-slot).
 
 Coolify management tooling lives in the `sysadmin` repo at `~/dev/zachlatta/sysadmin`:
 

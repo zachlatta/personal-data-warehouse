@@ -58,11 +58,19 @@ checkout's alone: one made in another worktree or on another machine does not co
 
 ## Changing the rules
 
-- `tests/test_landing_files.py` fails when a rule names a path that is gone, and when a file that
-  creates, changes or drops a table has no `solo` line. It cannot see a new re-walk: a new
-  signature, cursor or paid prompt version needs its `solo` line by hand.
+- `.intelligence/queue.txt` runs in `mode land` so non-conflicting changes batch into trains.
+  Keep `solo` strictly limited to breaking schema migrations/destructive purges, true auth/login
+  boundaries, secret-broker/encryption/credential vaults, and deploy/release/landing config.
+  Additive tables/columns and `CREATE OR REPLACE VIEW` definitions batch normally and do not go
+  in `solo`.
+- `tests/test_landing_files.py` fails when a rule names a path that is gone, when a file with
+  breaking/destructive schema DDL (`DROP TABLE/SCHEMA/COLUMN`, `TRUNCATE`, destructive `ALTER`)
+  has no `solo` line, or when core auth/secret/deploy files lose `solo`.
+- **Keep parallel trains conflict-free (anti-magnet rule):** do not append per-PR prose or
+  incident notes to shared docs (`AGENTS.md`, `README.md`, or top-level `docs/agents/*.md`
+  indexes). Add or update a focused topic file under `docs/agents/<area>/` instead, and put new
+  warehouse SQL in a dedicated area module rather than growing `postgres.py`.
 - In `landing.txt` a reason goes on its own line. Words after a `risk` path are read as table names,
   and a `#` there stops every landing.
 - `built` files are left out of the signed patch and written again on the rebased commit. Add one
   only when a test proves that the committed file is what the command writes.
-- Turning the queue on (`mode shadow` or `mode land`) is a change of its own, signed by itself.

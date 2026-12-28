@@ -1594,7 +1594,7 @@ _TEMPORARY_BOX = re.compile(r"-20\d{6}-[0-9a-f]{6,}$")
 
 
 #: The runbook that names every permanent development host with its uploader.
-AGENT_HOSTS_DOC = REPO_ROOT / "docs/agents/agent-sessions.md"
+AGENT_HOSTS_DOC = REPO_ROOT / "docs/agents/agent-sessions/local-uploaders-and-hosts.md"
 
 
 def permanent_hosts() -> tuple[str, ...]:

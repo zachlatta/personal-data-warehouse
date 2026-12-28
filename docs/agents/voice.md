@@ -313,7 +313,7 @@ Zach in `timeline.events` — keeping a spoken first name as spoken when ambigui
 Until 2026-10-27 the Slack part ILIKE-scanned `base_slack.messages` across the 104-day
 window (90 days before the memo, 14 after): 4-10 GB and 20-48 s a call, 144 GB in 19 hours,
 which evicted the search indexes and was the largest single cause of slow agent searches
-that day ([search.md](search.md#performance-contract)). It now asks
+that day ([search/performance-contract.md](search/performance-contract.md#performance-contract)). It now asks
 `timeline.search_text` for 50 BM25 candidates scoped to `slack` since the window start, and
 keeps those that name an event term and a person or team term inside the window, newest
 first. A hint's text is the timeline search document, so it starts with the channel.
@@ -611,7 +611,7 @@ evidence, not permission to invent identities. The existing voice timeline adapt
 with the newest landed call per device and fails after a five-minute gap, or a stale
 uploader heartbeat while calls are pending. An empty local inventory means nothing is
 pending, but only a run that worked can say so: see
-[a failed run](pipeline-health.md#a-failed-uploader-run-and-the-recording-detectors). The
+[a failed run](pipeline-health/source-sla.md#a-failed-uploader-run-and-the-recording-detectors). The
 recordings folder must exist: a run that finds none fails, and an empty one succeeds. Each run posts one
 heartbeat with the uploader's resolved device and current inventory, including an empty
 inventory after reaping. Before the first heartbeat there is no inventory verdict.
@@ -669,7 +669,7 @@ reaches the phone is the carrier's leg. `marts_ops.android_voicemails_health` is
 detector: the uploader's newest settled voicemail per device (`newest_finished_at` on its
 heartbeat, the message's time plus its length) against the newest one landed. A device
 whose last run failed reads `failing`
-([a failed run](pipeline-health.md#a-failed-uploader-run-and-the-recording-detectors)); one
+([a failed run](pipeline-health/source-sla.md#a-failed-uploader-run-and-the-recording-detectors)); one
 whose last successful run reported no voicemail reads `ok`. Once it has reported one, the row
 reads `failing` when that heartbeat is more than 30 minutes old (whether or not anything
 is pending), or when the reported voicemail is more than five minutes old and newer than
