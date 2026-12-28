@@ -21,6 +21,7 @@ WAREHOUSE_SOURCE_FILES: tuple[Path, ...] = (
     SRC_ROOT / "pipeline_health_views.py",
     SRC_ROOT / "search_functions.py",
     SRC_ROOT / "finance_views.py",
+    SRC_ROOT / "schema_migrations.py",
 )
 
 

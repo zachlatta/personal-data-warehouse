@@ -20,6 +20,7 @@ built app/internal/cardpolicy/policy_gen.go
 risk src/personal_data_warehouse/postgres.py
 risk src/personal_data_warehouse/schema.py
 risk src/personal_data_warehouse/schema_upgrade.py
+risk src/personal_data_warehouse/schema_migrations.py
 risk src/personal_data_warehouse/relations.py
 risk src/personal_data_warehouse/warehouse_catalog.json
 risk src/personal_data_warehouse/warehouse_catalog.py

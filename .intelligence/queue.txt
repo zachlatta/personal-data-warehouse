@@ -1,195 +1,63 @@
-# The merge queue: off. While it is off every change lands by itself, as it always has.
-# The solo lines are read only once the mode changes: a change to one of these paths goes in a
-# train of its own, for the reason after the #. What each file here does: docs/agents/landing-rules.md.
-# A path ending in / is a folder and all in it; * matches within one name. Any other word turns the
-# queue off. tests/test_landing_files.py holds that each path exists and that no file that changes a
-# table is missing.
-mode off
+# The merge queue: live (`mode land`). Changes batch in trains by default.
+# `solo` is reserved strictly for:
+#   1. Breaking schema migrations and destructive data purges/rewrites
+#   2. True auth/login boundaries
+#   3. Secret-broker, encryption, and credential vaults
+#   4. Deploy, release, container, and landing config
+#
+# Additive tables/columns (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN`) and
+# `CREATE OR REPLACE VIEW` definitions batch normally and do NOT belong here.
+# A path ending in / is a folder and all in it; * matches within one name.
+# What each file here does: docs/agents/landing-rules.md.
+# tests/test_landing_files.py checks that each path exists and that breaking schema files go alone.
+mode land
 
-# Tables: PDW keeps its schema in code, so a migrations folder would show none of it.
-solo src/personal_data_warehouse/postgres.py # creates and changes the warehouse's tables, views, functions and indexes
-solo src/personal_data_warehouse/schema.py # the columns of every table: a new one is added to live tables
-solo src/personal_data_warehouse/schema_upgrade.py # moves, renames and drops live tables
-solo src/personal_data_warehouse/relations.py # which physical table every statement names
-solo src/personal_data_warehouse/warehouse_catalog.json # declares every table, its place and who may read it
-solo src/personal_data_warehouse/warehouse_catalog.py # reads that declaration for every statement
-solo app/internal/warehouse/ # the same declaration for the app's statements
-solo src/personal_data_warehouse/email_delivery.py # builds indexes on large tables, and is part of what restarts a timeline re-walk
-solo src/personal_data_warehouse/feed.py # creates and changes the feed's tables
-solo src/personal_data_warehouse/search_functions.py # replaces the search functions, and decides when they are built again
-solo src/personal_data_warehouse/notifications.py # changes the notification tables and the trigger on the timeline
-solo src/personal_data_warehouse/pipeline_health_views.py # replaces the health views
-solo src/personal_data_warehouse/finance_views.py # replaces the finance views
-solo src/personal_data_warehouse/pipeline_health.py # its limits and registry are written into the health views
-solo src/personal_data_warehouse/source_sla.py # replaces the source health view
-solo src/personal_data_warehouse/slack_sync.py # its poll intervals are written into a health view, and it owns the history backfill
-solo app/internal/externalfeeds/ # creates and changes its own tables as the app starts
-solo app/internal/notifications/ # creates and changes the mute table
-solo app/internal/push/ # creates and changes the device table that phone alerts need
-solo app/internal/scripts/ # creates the saved-script table
-solo app/internal/server/heartbeat_ingest.go # creates and changes the uploader heartbeat table
-solo app/internal/server/screen_timelapse_ingest.go # creates and changes the screen capture tables
-solo app/internal/server/search_timings.go # creates and changes the search timing table
-solo app/internal/server/source_observation_ingest.go # creates and changes the source observation table
-
-# Re-walks: an edit can make production read or write a source's whole history again.
-solo src/personal_data_warehouse/timeline.py # an adapter's SQL is its signature: a change re-walks every row it owns
-solo src/personal_data_warehouse/agent_delivery.py # its SQL is part of the timeline adapters' signatures
-solo src/personal_data_warehouse/timeline_fast_lane.py # moves the same cursors as the timeline walk
-solo src/personal_data_warehouse/defs/timeline_sync.py # starts the timeline walk and sets how much of a run it may take
-solo src/personal_data_warehouse/search_index.py # cuts the search chunks and drives the embedding backfill
-solo src/personal_data_warehouse/defs/search_index.py # starts the chunk, embedding and index work
-solo src/personal_data_warehouse/whoop_private_sync.py # a collection's signature: a change walks every day again
-solo src/personal_data_warehouse/finance_ledger.py # rebuilds the ledger and deletes rows its sources no longer give
-solo src/personal_data_warehouse/gmail_sync.py # a full load reads a mailbox again and marks what it did not find as deleted
-solo src/personal_data_warehouse/calendar_sync.py # marks events that a full reading did not find as deleted
-solo src/personal_data_warehouse/contacts_sync.py # marks cards that a full reading did not find as deleted
-solo src/personal_data_warehouse/manual_finance_extraction.py # a new prompt version pays to read every document again
-solo src/personal_data_warehouse/receipt_enrichment.py # a new prompt version pays to judge the history again
-solo src/personal_data_warehouse/capital_one_alert_review.py # a new prompt version pays to judge the history again
-solo src/personal_data_warehouse/scrub_conversation_*.py # rewrites stored conversations and their copies
+# Breaking schema changes & destructive data purges
+solo src/personal_data_warehouse/schema_upgrade.py # moves, renames and drops live tables and schemas
+solo src/personal_data_warehouse/schema_migrations.py # one-way column renames/drops and retired table drops
 solo src/personal_data_warehouse/screen_timelapse_purge.py # deletes stored captures and all made from them
 
-# Login: who can sign in, and to what.
-solo app/internal/auth/ # sign-in and the check on every request
-solo app/internal/accesstokens/ # access tokens, and their table
-solo app/internal/server/review_signin.go # the review page's own sign-in
-solo app/internal/server/tools_cli_authorize.go # gives a new machine its token
-solo app/internal/cliconfig/ # where a machine keeps its token
-solo app/cmd/pdw-cli/auth.go # signs a machine in
-solo app/cmd/pdw-cli/token.go # makes and ends access tokens
-solo app/cmd/pdw-cli/run.go # finds the machine's token, and starts every command
-solo src/personal_data_warehouse/*_auth.py # sign-in to the source accounts
-solo app/internal/server/server.go # which routes need a sign-in, and what checks it
-solo app/internal/server/timeline.go # which timeline routes need a sign-in
-solo app/internal/server/pipelines.go # which health routes need a sign-in
-solo app/internal/server/objects_http.go # a stored file's signed link is its only key
-solo app/internal/server/ingest.go # checks the signature on every upload
-solo app/cmd/pdw-mcp/ # builds the sign-in service from the keys as the app starts
-solo app/internal/cliclient/ # sends a machine's token
-solo app/internal/ingestclient/ # signs a device's uploads, and picks the address they go to
-solo src/personal_data_warehouse/ingest_client.py # the same for the Python uploaders
-solo mobile/src/app/login.tsx # the phone's sign-in screen
-solo mobile/src/lib/session.tsx # the phone's sign-in and sign-out
-solo mobile/src/lib/config.ts # where the phone keeps its token
-solo mobile/src/lib/api.ts # sends the phone's token, its approvals and its policy changes
-solo mobile/src/lib/request.ts # sends every request of the phone
+# Auth and login boundaries
+solo app/internal/auth/ # sign-in and request authentication
+solo app/internal/accesstokens/ # access tokens, OAuth/review grants and their tables
+solo app/internal/server/review_signin.go # review page sign-in boundary
+solo app/internal/server/tools_cli_authorize.go # issues new machine tokens
+solo app/internal/server/ingest.go # verifies HMAC signatures on device uploads
+solo app/internal/server/objects_http.go # signed links guarding stored files
+solo app/cmd/pdw-mcp/ # builds the auth and MCP service from keys at startup
+solo mobile/src/app/login.tsx # phone sign-in screen
+solo mobile/src/lib/session.tsx # phone sign-in and sign-out state
 
-# Secrets: where they are kept, and what keeps them out of stored text and logs.
-solo app/internal/config/ # reads the app's secrets, and stops its start when one is missing
-solo src/personal_data_warehouse/config.py # reads the jobs' secrets
-solo app/internal/mcpproxy/ # the connected tools' sign-ins, and their table
-solo app/internal/onepassword/ # the password manager's sign-in, and its table
-solo app/internal/browsersessions/ # reads browser sessions on a device
-solo app/internal/chatgptsession/ # stores the ChatGPT session a source needs, and its table
-solo app/internal/hackernewssession/ # stores the Hacker News session a source needs, and its table
-solo app/internal/slacksession/ # stores the Slack session a source needs, and its table
-solo app/internal/whoopsession/ # stores the WHOOP session a source needs, and its table
-solo app/internal/server/credential_ingest.go # stores a device's session, and its table
-solo src/personal_data_warehouse/slack_session.py # uses a stored session
-solo src/personal_data_warehouse/chatgpt_backend.py # uses a stored session
-solo src/personal_data_warehouse_claude_desktop/ # uses a stored session
-solo src/personal_data_warehouse_whatsapp/session_store.py # stores and restores the linked WhatsApp login
-solo app/cmd/pdw-cli/chatgpt.go # publishes a browser session
-solo app/cmd/pdw-cli/claudedesktop.go # publishes a desktop session
-solo app/cmd/pdw-cli/hackernews.go # publishes a browser session
-solo app/cmd/pdw-cli/slack.go # publishes a browser session
-solo app/cmd/pdw-cli/whoop.go # publishes a browser session
-solo app/internal/uploaders/x/session.go # reads a browser session on a device
-solo bin/*-auth-* # publishes sessions from a device on a schedule
-solo bin/_pdw-upload-lib.sh # gives every device job its token
-solo app/internal/uploaders/plaid/ # links and unlinks banks, and stores their access tokens
-solo src/personal_data_warehouse/plaid_sync.py # uses the banks' access tokens
-solo src/personal_data_warehouse/simplefin_sync.py # its access address is itself the secret
-solo app/internal/objectstore/ # reads the file store's keys, and keeps a token to its own host
-solo src/personal_data_warehouse/objectstore/ # reads the file store's keys
-solo src/personal_data_warehouse/*_api.py # each sends a source's token, and some renew and store it
-solo src/personal_data_warehouse/whoop_sync.py # renews a sign-in and stores the new one
-solo src/personal_data_warehouse/hacker_news_sync.py # uses a stored session
-solo src/personal_data_warehouse/intelligence_sync.py # sends a key, and masks secrets in what it copies
-solo src/personal_data_warehouse/apple_voice_memos_transcription.py # sends a paid service its key, and every recording
-solo src/personal_data_warehouse_alice_voice_recordings/api.py # signs in to a source
-solo app/internal/server/tools_connections.go # calls the connected tools with their sign-ins
-solo mobile/src/app/connections.tsx # where a connected tool's secret is typed
-solo mobile/src/lib/connections.ts # how the phone signs a connected tool in
-solo src/personal_data_warehouse/agent_runner.py # gives an agent container its model login
-solo src/personal_data_warehouse/agent_tool_proxy.py # keeps the app's token out of the agent container
-solo app/internal/redaction/ # masks cards and credentials in what the app stores
-solo app/internal/cardpolicy/ # what counts as a card number, for the app
-solo app/internal/screenguard/ # refuses a screen capture that shows a secret
-solo app/internal/uploaders/screentimelapse/redact.go # covers a card number before a capture leaves the device
-solo app/internal/uploaders/screentimelapse/sync.go # holds back a capture that shows one
-solo app/internal/uploaders/muse/inventory.go # holds back files that look like credentials
-solo app/internal/logsafe/ # keeps secrets out of the logs
-solo src/personal_data_warehouse/*_redaction.py # masks cards and credentials in what the jobs store
-solo src/personal_data_warehouse/card_*.* # what counts as a card number, and the search for them
-solo src/personal_data_warehouse/tax_id_copies.py # masks tax numbers in stored copies
-solo scripts/generate_go_card_policy.py # writes the app's copy of the card rules
-solo scripts/generate_go_warehouse_catalog.py # writes the app's copy of the declared tables, and who may read them
+# Secret broker, encryption, and credential vaults
+solo app/internal/config/config.go # reads app secrets and refuses to start when missing
+solo src/personal_data_warehouse/config.py # reads job secrets and database URLs
+solo app/internal/onepassword/ # password manager credentials and vault store
+solo app/internal/server/credential_ingest.go # stores uploaded device session credentials
+solo app/internal/objectstore/ # object store credentials and host-pinned downloads
+solo src/personal_data_warehouse/objectstore/ # Python object store credentials
+solo src/personal_data_warehouse/agent_tool_proxy.py # keeps app tokens out of agent containers
+solo app/internal/logsafe/ # strips secrets from logs
+solo src/personal_data_warehouse_whatsapp/session_store.py # stores and restores linked WhatsApp login
+solo app/internal/uploaders/plaid/ # links/unlinks banks and stores access tokens
 
-# Approvals and mutations: what changes the owner's accounts, and what is shown before it does.
-solo app/internal/mutations/ # requests, approvals, policies and approval tokens, and their tables
-solo app/internal/mutationworkers/ # carries out approved changes on a device
-solo app/internal/webapp/ # the review page and the card: what is shown is what is approved
-solo app/internal/mcpapps/ # puts the review card in a chat
-solo app/cmd/pdw-cli/mutations.go # files requests
-solo app/cmd/pdw-cli/approval_token.go # asks for and uses approval tokens
-solo src/personal_data_warehouse/*_mutations.py # carries out approved changes in each account
-solo src/personal_data_warehouse/upstream_mutation_*.py # claims approved changes, and checks the policy again
-solo src/personal_data_warehouse/stale_mutation_reconciliation.py # settles changes whose outcome is not known
-solo src/personal_data_warehouse/google_write_once.py # keeps a change from being made twice
-solo src/personal_data_warehouse/defs/upstream_mutations.py # the job that carries out approved changes
-solo src/personal_data_warehouse/mutation_notifications.py # wakes the workers that carry out approved changes
-solo app/internal/uploaders/applecontacts/cli.go # its upload run also carries out approved changes
-solo app/internal/uploaders/applenotes/cli.go # its upload run also carries out approved changes
-solo bin/*-mutation-worker-launchd # runs those workers on a device
-solo mobile/src/app/mutations/ # the phone's review screen
-solo mobile/src/app/approval-tokens/ # the phone's approval token screens
-solo mobile/src/app/(tabs)/mutations.tsx # the phone's list of requests
-solo mobile/src/components/*-review.tsx # what the phone shows of each kind of request
-solo mobile/src/components/approval-tokens-row.tsx # the phone's way to the approval tokens
-solo mobile/src/components/policy-switches.tsx # switches automatic approvals on and off
-solo mobile/src/components/undo-bar.tsx # the time to take a decision back
-solo mobile/src/components/stale-claim-bar.tsx # settles a change that may have been carried out
-solo mobile/src/components/compose-meta.tsx # shows who a message goes to
-solo mobile/src/components/email-*.tsx # shows and edits the email that is approved
-solo mobile/src/hooks/use-review-draft-state.ts # the phone's edits before an approval
-solo mobile/src/lib/mutation-*.ts # the phone's approve and reject calls
-solo mobile/src/lib/review-*.ts # the phone's review queue and drafts
-solo mobile/src/lib/approval-tokens.ts # the phone's approval token calls
-solo mobile/src/lib/email-*.ts # shows and edits the email that is approved
-solo mobile/src/lib/undo-decision.ts # holds a decision for a moment, then sends it
-solo mobile/src/lib/push.ts # approves and denies from an alert
-
-# Deploys: a failure here stops a service, a build or a release, not one feature.
-solo .intelligence/ # the rules every landing is held to
-solo .github/ # the checks and releases that GitHub runs
-solo Dockerfile # the jobs' image
-solo .dockerignore # what the images are built from
-solo docker/ # the database, backups, agent image and how the jobs start
-solo app/Dockerfile # the app's image
-solo app/printer.Dockerfile # the printer service's image
-solo app/scanner.Dockerfile # the scanner service's image
-solo app/scanner-compose.yaml # how the scanner service runs
-solo embeddings/ # the embedding service that search needs
-solo workspace.yaml # what the job server loads
-solo src/personal_data_warehouse/definitions.py # every job: one bad import and none runs
-solo src/personal_data_warehouse/dagster_bootstrap.py # runs as the job server starts
-solo pyproject.toml # the jobs' dependencies and commands
-solo uv.lock # the jobs' dependencies
-solo .python-version # the jobs' Python
-solo app/go.mod # the app's dependencies and Go version
-solo app/go.sum # the app's dependencies
-solo app/internal/clirelease/ # serves the installer and the client release
-solo app/internal/selfupdate/ # a bad release here cannot replace itself
-solo scripts/ci_test_setup.sh # sets up the machines of the test run
-solo scripts/ci_agent_image.sh # builds the agent image for the test run
-solo scripts/go_lint.sh # the lint check itself
-solo scripts/contract_audit.py # its credential scan is part of the public check
-solo tests/test_no_agent_output_tracked.py # part of the public check
-solo bin/sync-*-device-runtime # puts the uploaders on the devices
-solo ops/ # how the devices run the uploaders
-solo mobile/app.json # the phone app's build and links
-solo mobile/eas.json # the phone app's build and update channel
-solo mobile/package.json # the phone app's dependencies
-solo mobile/package-lock.json # the phone app's dependencies
+# Deploy, release, container, and landing config
+solo .intelligence/queue.txt # merge queue mode and solo rules
+solo .intelligence/landing.txt # rebase risk and built-file rules
+solo .intelligence/gates.yaml # required checks and deploy verification
+solo .github/workflows/ # CI checks and release workflows
+solo Dockerfile # Dagster/jobs production image
+solo .dockerignore # image build context
+solo docker/ # Postgres/pgBackRest image, backups, agent image and job startup
+solo app/Dockerfile # Go app production image
+solo app/printer.Dockerfile # printer service image
+solo app/scanner.Dockerfile # scanner service image
+solo app/scanner-compose.yaml # scanner service runtime config
+solo embeddings/docker-compose.yaml # embedding service runtime config
+solo workspace.yaml # Dagster code location loader
+solo src/personal_data_warehouse/dagster_bootstrap.py # Dagster container startup bootstrap
+solo app/internal/clirelease/clirelease.go # serves CLI installer and releases
+solo app/internal/clirelease/install.sh # CLI install script
+solo app/internal/selfupdate/selfupdate.go # CLI self-updater
+solo app/internal/selfupdate/trial.go # CLI self-update trial gate
+solo mobile/app.json # mobile app build and deep links
+solo mobile/eas.json # mobile build and OTA update channels

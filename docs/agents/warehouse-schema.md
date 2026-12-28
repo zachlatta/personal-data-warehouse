@@ -12,7 +12,7 @@ The top level of `src/personal_data_warehouse/`, by what a file is for:
 | `warehouse_catalog.json`, `warehouse_catalog.py`, `relations.py` | every managed object's name and schema, and the `@marker` expansion |
 | `schema.py` | the column lists |
 | `postgres.py` | `PostgresWarehouse`: the table specs, indexes, `ensure_*` methods, reads and writes |
-| `finance_views.py`, `pipeline_health_views.py`, `search_functions.py` | the SQL of one area each, in a class `PostgresWarehouse` inherits |
+| `finance_views.py`, `pipeline_health_views.py`, `search_functions.py`, `schema_migrations.py` | the SQL of one area each, in a class `PostgresWarehouse` inherits |
 | `pipeline_health.py`, `source_sla.py` | which pipeline feeds each table, and the SLA of each source |
 | the `timeline` module | the timeline adapters, their priority tiers and the sync engine |
 | `search_index.py` | the chunks and embeddings behind hybrid search |

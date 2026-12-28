@@ -1,10 +1,16 @@
-"""The landing rules in .intelligence/ name real paths, and every file that changes a table goes alone.
+"""The landing rules in .intelligence/ name real paths, keep the merge queue live, and gate only solo-worthy files.
 
 A rule for a path that moved away protects nothing and says nothing, so these tests read the files
-as their own readers do (docs/agents/landing-rules.md).
+as their own readers do (docs/agents/landing-rules.md). ``solo`` is reserved strictly for:
+- breaking schema changes and destructive data purges/rewrites
+- true auth/login boundaries
+- secret-broker, encryption, and credential vaults
+- deploy, release, container, and landing config
+
+Additive tables/columns and ``CREATE OR REPLACE VIEW`` definitions batch normally and do not force
+``solo``.
 """
 
-import ast
 import re
 import subprocess
 from fnmatch import fnmatchcase
@@ -15,16 +21,23 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 LANDING = ".intelligence/landing.txt"
 QUEUE = ".intelligence/queue.txt"
 
-#: Files with table statements that change no warehouse table.
+#: Files with DDL statements that never touch a warehouse table.
 NOT_THE_WAREHOUSE = {
     "app/internal/uploaders/": "an uploader's own state file on its device",
     "app/internal/browsersessions/chromium/chromiumtest/": "a made-up browser profile for tests",
     "src/personal_data_warehouse_whatsapp/state.py": "the client's own state file",
     "src/personal_data_warehouse/collation_health.py": "names the repair in a message and runs none",
 }
-_TABLE_STATEMENT = re.compile(
-    r"\b(?:CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY|UNLOGGED|UNIQUE|MATERIALIZED)\s+)*"
-    r"(?:TABLE|VIEW|INDEX|SCHEMA|TYPE|FUNCTION|TRIGGER|SEQUENCE|EXTENSION|DATABASE|ROLE)\b"
+
+#: Breaking/destructive schema DDL that requires a solo train. Additive DDL
+#: (CREATE TABLE IF NOT EXISTS, ALTER TABLE ... ADD COLUMN, CREATE OR REPLACE VIEW,
+#: CREATE INDEX) and trigger clauses (AFTER TRUNCATE ON) intentionally do not match.
+_BREAKING_SCHEMA_STATEMENT = re.compile(
+    r"\b(?:"
+    r"DROP\s+(?:TABLE|SCHEMA|COLUMN|DATABASE|ROLE|EXTENSION)\b"
+    r"|TRUNCATE\s+(?:TABLE\s+)?(?![Oo][Nn]\b)[A-Za-z_@{\"]"
+    r"|ALTER\s+TABLE\b[^;\n]*\b(?:DROP\s+COLUMN|RENAME\s+(?:TO|COLUMN)|SET\s+SCHEMA|ALTER\s+COLUMN\b[^;\n]*\bTYPE)\b"
+    r")"
 )
 
 
@@ -54,6 +67,11 @@ def _goes_alone(path: str) -> bool:
     return any(_matches(rule, path) for rule in _solo())
 
 
+def test_queue_mode_is_land():
+    modes = [rule[1] for rule in _rules(QUEUE) if rule[0] == "mode"]
+    assert modes == ["land"], f"expected `mode land` in {QUEUE}, got {modes!r}"
+
+
 def test_every_landing_rule_names_a_path_that_exists():
     paths = [rule[1] for name in (LANDING, QUEUE) for rule in _rules(name) if rule[0] != "mode"]
     assert paths
@@ -66,7 +84,7 @@ def test_a_risk_path_stands_alone_on_its_line():
     assert [rule for rule in _rules(LANDING) if len(rule) != 2] == []
 
 
-def test_every_file_that_changes_a_table_goes_alone():
+def test_every_file_with_breaking_schema_changes_goes_alone():
     missed = [
         path
         for path in _tracked()
@@ -74,19 +92,60 @@ def test_every_file_that_changes_a_table_goes_alone():
         and path.endswith((".py", ".go", ".sql"))
         and not path.endswith("_test.go")
         and not path.startswith(tuple(NOT_THE_WAREHOUSE))
-        and _TABLE_STATEMENT.search((REPO_ROOT / path).read_text(encoding="utf-8"))
+        and _BREAKING_SCHEMA_STATEMENT.search((REPO_ROOT / path).read_text(encoding="utf-8"))
         and not _goes_alone(path)
     ]
-    assert not missed, f"add a solo line to {QUEUE} for {missed}"
+    assert not missed, f"add a solo line to {QUEUE} for breaking schema file(s): {missed}"
 
 
-def test_every_module_the_timeline_adapters_are_built_from_goes_alone():
-    """An adapter's SQL is its signature, so an edit there can restart a walk of its whole history."""
-    package = "src/personal_data_warehouse/"
-    built_from = [
-        node.module.removeprefix("personal_data_warehouse.")
-        for node in ast.parse((REPO_ROOT / package / "timeline.py").read_text(encoding="utf-8")).body
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("personal_data_warehouse.")
-    ]
-    assert built_from
-    assert [name for name in built_from if not _goes_alone(f"{package}{name.replace('.', '/')}.py")] == []
+def test_additive_schema_and_view_files_do_not_force_solo():
+    """Additive columns and CREATE OR REPLACE VIEW definitions batch in normal trains."""
+    batchable = (
+        "src/personal_data_warehouse/postgres.py",
+        "src/personal_data_warehouse/schema.py",
+        "src/personal_data_warehouse/warehouse_catalog.json",
+        "src/personal_data_warehouse/pipeline_health_views.py",
+        "src/personal_data_warehouse/finance_views.py",
+        "src/personal_data_warehouse/source_sla.py",
+        "src/personal_data_warehouse/pipeline_health.py",
+        "app/internal/selfupdate/trial_test.go",
+        "app/internal/config/config_test.go",
+    )
+    still_solo = [path for path in batchable if _goes_alone(path)]
+    assert not still_solo, f"these non-breaking/test files should batch, not force solo: {still_solo}"
+
+
+def test_auth_secret_breaking_migration_and_deploy_files_go_alone():
+    """Core auth, secret-broker, breaking migration, and deploy/release files stay solo."""
+    required_solo = (
+        # Breaking schema migrations & destructive purges
+        "src/personal_data_warehouse/schema_upgrade.py",
+        "src/personal_data_warehouse/schema_migrations.py",
+        "src/personal_data_warehouse/screen_timelapse_purge.py",
+        # Auth / login
+        "app/internal/auth/service.go",
+        "app/internal/accesstokens/service.go",
+        "app/internal/server/review_signin.go",
+        "app/internal/server/ingest.go",
+        "app/cmd/pdw-mcp/main.go",
+        "mobile/src/app/login.tsx",
+        # Secret broker / encryption / vaults
+        "app/internal/config/config.go",
+        "src/personal_data_warehouse/config.py",
+        "app/internal/onepassword/service.go",
+        "app/internal/server/credential_ingest.go",
+        "app/internal/objectstore/credentials.go",
+        "src/personal_data_warehouse/agent_tool_proxy.py",
+        "app/internal/logsafe/logsafe.go",
+        # Deploy / release / queue config
+        ".intelligence/queue.txt",
+        ".intelligence/gates.yaml",
+        ".github/workflows/python-tests.yml",
+        "Dockerfile",
+        "app/Dockerfile",
+        "docker/dagster.yaml",
+        "app/internal/selfupdate/selfupdate.go",
+        "app/internal/clirelease/clirelease.go",
+    )
+    missing = [path for path in required_solo if not _goes_alone(path)]
+    assert not missing, f"required solo paths missing from {QUEUE}: {missing}"
