@@ -30,7 +30,10 @@ solo mobile/src/lib/session.tsx # phone sign-in and sign-out state
 
 # Secret broker, encryption, and credential vaults
 solo app/internal/config/config.go # reads app secrets and refuses to start when missing
+solo app/internal/config/mutation_staging.go # loads mutation S3 credentials and enforces HTTPS/tailnet endpoints
 solo src/personal_data_warehouse/config.py # reads job secrets and database URLs
+solo app/internal/mcpproxy/store.go # AES-GCM encrypted credential vault and master-secret rotation
+solo app/internal/mcpproxy/oauth.go # OAuth secret broker for remote MCP servers
 solo app/internal/onepassword/ # password manager credentials and vault store
 solo app/internal/server/credential_ingest.go # stores uploaded device session credentials
 solo app/internal/objectstore/ # object store credentials and host-pinned downloads
@@ -44,6 +47,7 @@ solo app/internal/uploaders/plaid/ # links/unlinks banks and stores access token
 solo .intelligence/queue.txt # merge queue mode and solo rules
 solo .intelligence/landing.txt # rebase risk and built-file rules
 solo .intelligence/gates.yaml # required checks and deploy verification
+solo .intelligence/environment.yaml # V2 container environment; a broken edit stops every new V2 run
 solo .github/workflows/ # CI checks and release workflows
 solo Dockerfile # Dagster/jobs production image
 solo .dockerignore # image build context

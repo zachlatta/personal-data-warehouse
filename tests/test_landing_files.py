@@ -110,6 +110,7 @@ def test_additive_schema_and_view_files_do_not_force_solo():
         "src/personal_data_warehouse/pipeline_health.py",
         "app/internal/selfupdate/trial_test.go",
         "app/internal/config/config_test.go",
+        "app/internal/mcpproxy/oauth_test.go",
     )
     still_solo = [path for path in batchable if _goes_alone(path)]
     assert not still_solo, f"these non-breaking/test files should batch, not force solo: {still_solo}"
@@ -131,7 +132,10 @@ def test_auth_secret_breaking_migration_and_deploy_files_go_alone():
         "mobile/src/app/login.tsx",
         # Secret broker / encryption / vaults
         "app/internal/config/config.go",
+        "app/internal/config/mutation_staging.go",
         "src/personal_data_warehouse/config.py",
+        "app/internal/mcpproxy/store.go",
+        "app/internal/mcpproxy/oauth.go",
         "app/internal/onepassword/service.go",
         "app/internal/server/credential_ingest.go",
         "app/internal/objectstore/credentials.go",
@@ -140,6 +144,7 @@ def test_auth_secret_breaking_migration_and_deploy_files_go_alone():
         # Deploy / release / queue config
         ".intelligence/queue.txt",
         ".intelligence/gates.yaml",
+        ".intelligence/environment.yaml",
         ".github/workflows/python-tests.yml",
         "Dockerfile",
         "app/Dockerfile",

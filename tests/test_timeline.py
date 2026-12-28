@@ -6813,18 +6813,18 @@ def test_moving_to_occurred_at_rewrites_no_file_and_resets_no_backfill(warehouse
 def test_the_move_fails_the_run_on_a_held_lock_and_never_leaks_its_timeout(warehouse, monkeypatch):
     import psycopg2
 
-    from personal_data_warehouse import postgres as postgres_module
+    from personal_data_warehouse import schema_migrations as schema_migrations_module
 
     warehouse.ensure_search_index_tables()
     warehouse.ensure_timeline_tables()
     _restore_old_shape(warehouse, "alias")
-    monkeypatch.setattr(postgres_module, "EVENT_TS_RENAME_LOCK_TIMEOUT", "200ms")
+    monkeypatch.setattr(schema_migrations_module, "EVENT_TS_RENAME_LOCK_TIMEOUT", "200ms")
     session_timeout = warehouse._query("SHOW lock_timeout")
     holder = psycopg2.connect(_postgres_url())
     try:
         with holder.cursor() as cursor:
             cursor.execute(f"LOCK TABLE {warehouse.sql_relation('timeline_events')} IN ACCESS SHARE MODE")
-        with pytest.raises(postgres_module.EventTsRenameLockTimeout):
+        with pytest.raises(schema_migrations_module.EventTsRenameLockTimeout):
             warehouse.ensure_timeline_tables()
         assert warehouse._query("SHOW lock_timeout") == session_timeout
         assert _time_column_kinds(warehouse, "timeline_events") == {"occurred_at": "", "event_ts": "v"}
