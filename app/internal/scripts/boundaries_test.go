@@ -88,8 +88,10 @@ func TestEngineHasPinnedHash(t *testing.T) {
 	}
 }
 
+// Not parallel: a parallel test that starts a process while this one writes its
+// worker can hold the new file open, and starting it then fails with "text file
+// busy".
 func TestForgedWorkerRequestNeverReachesBroker(t *testing.T) {
-	t.Parallel()
 	path := filepath.Join(t.TempDir(), "forged-worker")
 	if e := os.WriteFile(path, []byte("#!/bin/sh\nread input\nprintf '%s\\n' '{\"calls\":[{\"id\":1,\"method\":\"connection_call\",\"input\":{}}],\"done\":false}'\n"), 0700); e != nil {
 		t.Fatal(e)
