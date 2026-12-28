@@ -1242,7 +1242,7 @@ FINANCE_ALERT_REVIEW_COLUMNS = (
 # many shares, and at what price — the facts a purchase lot is made of, and
 # the ones a v1 statement extraction threw away. Plaid only reaches back 730
 # days, so the manual statement corpus is the sole source before that; the
-# ~20-month overlap is deduped (same account/security/side/quantity within a
+# overlap is deduped (same account/security/side/quantity within a
 # few days, Plaid winning precedence) via finance.security_transaction_links.
 # `price_is_derived` marks a price computed from amount/quantity because the
 # document did not print one.
@@ -1369,8 +1369,8 @@ MANUAL_FINANCE_EXTRACTION_COLUMNS = (
     # unaudited financial statements and its investor's capital account
     # statement are the same shape in every other column, so without these a
     # partnership's total members' equity is indistinguishable from the
-    # owner's holding -- which is how a fund's whole balance sheet became the
-    # largest asset in a personal net worth on 2026-08-27.
+    # owner's holding, and a fund's whole balance sheet could become the
+    # largest asset in a personal net worth.
     "reporting_scope",
     "account_holder",
     "value_basis",
@@ -2115,7 +2115,7 @@ def whoop_private_hrv_rmssd_milli(hrv_rmssd_seconds: float) -> float:
 
     Kept as a named function rather than an inline ``* 1000`` so that the one
     place the two units meet is greppable and test-covered: a recovery whose
-    ``hrv_rmssd_seconds`` is 0.0821 is 82.1 ms, and reading the seconds column
+    ``hrv_rmssd_seconds`` is 0.0500 is 50.0 ms, and reading the seconds column
     as if it were the public API's milliseconds understates HRV by 1000x.
     """
     return float(hrv_rmssd_seconds) * WHOOP_PRIVATE_HRV_MILLI_PER_SECOND
@@ -2398,7 +2398,7 @@ WHOOP_PRIVATE_HEALTHSPAN_CONTRIBUTOR_COLUMNS = (
     "pillar",
     "title",
     "sort_order",
-    # percent / hours / steps / ml_kg_min / bpm; '7:29' h is stored as 7.483 hours.
+    # percent / hours / steps / ml_kg_min / bpm; '7:30' h is stored as 7.5 hours.
     "unit",
     "has_value",
     "six_month_value",

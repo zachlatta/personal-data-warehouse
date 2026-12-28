@@ -378,7 +378,7 @@ expenses" → "runway burn rate months of cash remaining" — recovered five of 
 nothing in the top 50 to ranks 10, 10, 12, 15 and 48. But the sharper finding is inside the
 term-bag stratum: **adding generic words to a distinctive anchor hurts.** "Zorbin Hall" ranks
 #1 while "Casey Zorbin Hall cancelled postponed weather" is absent from the top 50; "Quorvel
-Tunic" #5 against "store credit issued for a returned shirt Quorvel" #41; the
+Tunic" #5 against "refund notice for an example order Quorvel" #41; the
 term bags that miss are the ones with no name, number or identifier in them ("meeting recording NASA", "DDP duties customs
 prepaid shipment Example Fulfillment" #45). Each generic term dilutes both the BM25 score and the
 embedding neighbourhood, and rank fusion then averages the anchor away. So: search an
@@ -408,7 +408,7 @@ will always sometimes pass a user's question through — and are not fixed by gu
   that took 1.6-11s ("Zorbin Hall" 7.3s, an amount 10.7s) and was, with the chunk part, the
   host's largest block reader (155 GB in three days). A needle found in more than
   `SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES` (5,000) chunks is a word every BM25 hit already
-  contains, and the leg returns nothing for it ("Robinhood": 113,227 chunks, grouped for
+  contains, and the leg returns nothing for it (one name matched 113,227 chunks, grouped for
   7.4s). Since 2026-12-14 a ~1 ms `EXPLAIN (FORMAT JSON)` planner row-estimate gate skips
   common-word scans estimated above `SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS` (20,000, 4× the
   5,000 cap) before touching the trigram index, while keeping rare tokens and narrowly

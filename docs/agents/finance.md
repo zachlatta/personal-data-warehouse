@@ -63,15 +63,15 @@ verification or zero available accounts returns nonzero and leaves the existing 
 
 **Historical duplicate trap.** Before update mode existed, a fresh Link run used as a repair only
 sometimes repaired the existing Item; it could instead mint a NEW `item_id` with NEW account ids
-for the same real accounts and leave the dead Item linked beside it (this happened on 2026-07-25).
+for the same real accounts and leave the dead Item linked beside it.
 Both Items then sync: every
 balance is counted twice in `marts_finance.net_worth` and the transaction overlap is duplicated.
 When auditing an old repair or suspected duplicate, start with `marts_ops.plaid_item_health`, which
 reads `duplicate` (with
 `duplicate_item_ids`) for every live Item whose live accounts share mask + type + subtype with
-another live Item at the same institution, because it happened a second time — two Capital One
-Items, both `ok`, both syncing, two `marts_finance.net_worth` rows per card — and every health
-surface stayed green for at least a day. Only after confirming which Item is the duplicate should
+another live Item at the same institution, because two such
+Items are both `ok`, both syncing, with two `marts_finance.net_worth` rows per account, and every
+other health surface stays green. Only after confirming which Item is the duplicate should
 an operator deliberately retire it with `pdw ingest plaid unlink <item-id>` (`--dry-run` first; the
 id may be an unambiguous prefix). Unlink is never an automatic `action_required` remediation. The
 ledger side self-heals from there: plaid account identity resolves by
@@ -94,9 +94,9 @@ for all settings and safe aggregate verification queries.
 
 ## SimpleFIN Finance (a second provider over the same accounts)
 
-SimpleFIN is the second provider feed beside Plaid, added 2026-09-27 because Plaid's
-Capital One Item kept going quiet (it was 5–20 hours stale on the day this landed) while
-the SimpleFIN Bridge served the same cards with a same-day balance. It is read-only, one
+SimpleFIN is the second provider feed beside Plaid, added because a Plaid
+Item can go quiet for hours while
+the SimpleFIN Bridge serves the same accounts with a same-day balance. It is read-only, one
 claimed access URL for every institution connected in the bridge, and it lands in
 `base_simplefin.accounts` / `.transactions` / `.holdings` with `ops.simplefin_sync_state`
 as its state (`simplefin_sync.py`, Dagster asset `simplefin_finance_sync`, hourly at `:07`).
@@ -104,7 +104,7 @@ as its state (`simplefin_sync.py`, Dagster asset `simplefin_finance_sync`, hourl
 **The whole point is that both providers describe the SAME accounts, so the ledger has to
 land them on one logical account each — or net worth doubles.** The bridge reports no
 account type and no mask, so `finance_ledger.py` infers both: the last four digits in the
-account name (`simplefin_account_mask`: "Venture X (1002)", "Checking ...1003") and a
+account name (`simplefin_account_mask`: "Card A (1002)", "Checking ...1003") and a
 kind/side from name keywords with the balance sign as tiebreak
 (`simplefin_account_kind_side`). Resolution then runs exactly as Plaid's does — owner +
 institution + mask + side against the ledger index, which already holds the Plaid-founded
@@ -119,13 +119,13 @@ Once landed: the bridge balance is a second `balance` observation with `source =
 balance observation now carries `base_plaid.accounts.synced_at` rather than the run time
 (it used to be re-stamped `now()` by every five-minute ledger run). `marts_finance.net_worth`
 takes the newer DAY outright and, on the same day, ranks the bridge's institution-stamped
-balance ahead of Plaid's poll-stamped one (`source_rank` in the view): measured
-2026-09-27, Plaid's Capital One balance read 10.00 at 13:30 while the bridge read 50.00 at
-12:56, and 50.00 was 10.00 plus the two purchases Plaid had not posted yet. **That
+balance ahead of Plaid's poll-stamped one (`source_rank` in the view): Plaid's later poll can
+still read an example 100.00 while the bridge reads 130.00, which is 100.00 plus a
+purchase Plaid has not posted yet. **That
 preference is conditional on the flows**, because the bridge refreshes about once a day
-(around 01:00Z) while Plaid posts through the day: measured 2026-09-29, the bridge's
-01:00 balance read 50.00 with nothing posted after 09-26 while Plaid had posted nine
-purchases dated 09-28 and read 200.00, and net worth quoted 50.00 all day. A bridge
+while Plaid posts through the day: the bridge's
+early balance can miss purchases Plaid has already posted,
+and net worth would quote the old number all day. A bridge
 balance whose newest POSTED movement for the account (read from each provider's own
 rows through the account links, UTC days) is older than Plaid's by that day now ranks
 behind Plaid's; with no such evidence the bridge still wins the day. And
@@ -135,8 +135,8 @@ none. Plaid goes first and keeps field precedence. **Signs are opposite and stor
 faithfully**: SimpleFIN `amount` is positive-in (the ledger's convention, no negation),
 Plaid's is positive-out; a SimpleFIN credit-card `balance` is negative when owed, so a
 liability-side observation is booked as `-balance` — **except that the bridge also
-reports a card in CREDIT as negative**: Capital One Savor carried a 12.00 cash-back
-credit that Plaid reported as -12.00 and the bridge as -12.00 too, which booked an asset
+reports a card in CREDIT as negative**: for a card holding an example 10.00
+credit, Plaid and the bridge both report -10.00, which would book an asset
 as a debt. The bridge's magnitude is right and its sign is not evidence, so where Plaid
 reports the same account Plaid's sign decides (`simplefin_liability_value`).
 `marts_ops.simplefin_account_health` is the reconciliation surface — `ledger_account_id`,
@@ -184,8 +184,8 @@ enrichment layer.
   reconcile in code only against a unique account/currency/merchant/exact-amount match within
   seven days. Capital One reaches Plaid posted-only (no pending row, no
   `pending_transaction_id`), so a tip, a merchant spelled differently (a truncated name,
-  "Capital One Travel" vs "COT*FLT") or two same-price alerts left 30 alerts
-  open on 2026-11-03. The hourly `capital_one_alert_review` asset asks an agent about every
+  a brand beside its card descriptor) or two same-price alerts leave alerts
+  open. The hourly `capital_one_alert_review` asset asks an agent about every
   alert still open two days after its purchase, with the posted rows on its card around
   that date; its decision (`settled_by` a listed row, `not_posted`, `undetermined`) lands
   in `derived_finance.alert_reviews`, and the next ledger run applies a high-confidence one
@@ -208,8 +208,8 @@ enrichment layer.
   assets/liabilities/net series). **Every net-worth row says how stale it is**: `age_days`,
   `expected_refresh_days` (3 for Plaid-fed kinds, 35 for a mortgage statement, 120 for
   property / vehicle / private_fund / receivable valuations) and `staleness`
-  (`ok` / `late` / `stale` at 1x / 3x). Measured 2026-08-26 the private-fund valuation was
-  4.5 months old and the mortgage 8 weeks with nothing flagging either; quote a net worth
+  (`ok` / `late` / `stale` at 1x / 3x). Without it a months-old valuation or statement
+  sits in the total with nothing flagging it; quote a net worth
   with its stalest input, not as today's number. `marts_finance.accounts` (accounts + latest observation) and
   `marts_finance.transactions` (the ledger joined to accounts) REPLACED the old Plaid passthrough
   views of the same names; the plaid-specific `marts_finance.investment_*` / `marts_finance.liabilities`
@@ -220,8 +220,8 @@ enrichment layer.
 Manually uploaded finance documents — bank/credit/brokerage/mortgage statements, property/vehicle
 valuation screenshots, private-fund position docs, CSV/OFX/QFX exports — land in
 `base_manual_finance.documents` (one row per doc, native id = content sha) with agent extractions in
-`derived_finance.document_extractions`. The mortgage servicer is not Plaid-supported, so mortgage
-statements are the mortgage's only source.
+`derived_finance.document_extractions`. When a loan servicer is not Plaid-supported, the uploaded
+statements are that loan's only source.
 
 - Upload: `pdw ingest manual-finance <files-or-dir>` (native Go,
   `app/internal/uploaders/manualfinance`; the envelope's provenance dedup sha is mirrored
@@ -266,15 +266,15 @@ statements are the mortgage's only source.
 ### A document about an ENTITY is never one of Zach's accounts
 
 **The upload folder is the account, and a document that names no account is refused.**
-On 2026-08-27 a batch of private-fund files was uploaded to the *root* of the corpus. With
-no folder, `document_account_key` fell back to `institution|mask` — and a fund's financial
-statement prints no account mask, so the key degenerated to **`<institution>|`**: a
-catch-all keyed on a counterparty rather than an account. It swallowed three unrelated
-investment vehicles, a tax notice, Zach's real capital account statements and the fund's OWN
-unaudited financials, then reported the **fund's** total members' equity as his largest
-asset — `marts_finance.net_worth` came back more than an order of magnitude too high. The
-same account took the fund's portfolio SAFE purchases into `marts_finance.transactions` and
-two phantom `marts_finance.tax_lots` for a company Zach has never held directly. Every other
+Take private-fund files uploaded to the *root* of the corpus. With
+no folder, `document_account_key` falls back to `institution|mask` — and a fund's financial
+statement prints no account mask, so the key degenerates to **`<institution>|`**: a
+catch-all keyed on a counterparty rather than an account. It swallows unrelated
+investment vehicles, the investor's own capital account statements and the fund's OWN
+unaudited financials, then reports the **fund's** total members' equity as the investor's
+asset, and `marts_finance.net_worth` comes back far too high. The
+same account takes the fund's portfolio purchases into `marts_finance.transactions` and
+phantom `marts_finance.tax_lots` for companies the investor never held directly. Every other
 branch of that function names exactly one account (a folder by the uploader's contract, a
 mask by account number, a filename by document), so `institution|` with an empty mask now
 returns `UNIDENTIFIED_ACCOUNT_KEY` and the group books **nothing** — no account, no
@@ -297,47 +297,45 @@ position.** An executed SAFE prints a **post-money valuation cap** — a ceiling
 ISSUER's valuation, contractually, not what the investor's stake is worth. It is the
 largest and most prominent number on the page, so every "primary figure first" heuristic
 picks it, and the document is unambiguously the investor's own, so `reporting_scope` cannot
-help. Found live 2026-08-28 on a small angel position whose SAFE stated a cap **12,500x
-its cost basis**, fifteen minutes before a scheduled ledger run. Two guards, because either
+help. The cap can be **thousands of times the cost basis**. Two guards, because either
 alone is insufficient:
 
 - Each `valuations[]` entry now carries a **`measure`** — `position_value` / `cost_basis` /
   `reference` / `unknown`. `_daily_valuations` prefers `position_value`, falls back to
-  `cost_basis` (an angel SAFE really is carried at cost), and **drops `reference`
+  `cost_basis` (a SAFE really is carried at cost), and **drops `reference`
   outright**: a valuation cap, an option strike, a bond's face value, a discount rate, an
   appraisal's high/low bound. A document whose only number is a `reference` contributes no
-  valuation at all, which is the correct answer rather than a 12,500x wrong one. Pre-v3
+  valuation at all, which is the correct answer rather than a wildly wrong one. Pre-v3
   entries have no `measure`, are read as `unknown`, and behave exactly as before.
 - **Two DIFFERENT documents claiming one `(account, day, kind)` book NEITHER**, and the
   runner logs both content shas. Silent last-writer-wins is the mechanism behind both
-  incidents — it replaced a real capital balance with a fund's members' equity, and it was
-  about to replace an angel position with that SAFE's valuation cap — and both times the
+  mistakes — it can replace a real capital balance with a fund's members' equity, or
+  a position with its SAFE's valuation cap — and the
   wrong document
-  won only because it sorted later by content sha. Refusing understates by one day, which
+  wins only because it sorts later by content sha. Refusing understates by one day, which
   the account's other observations and `net_worth_history`'s forward fill absorb. The
   refusal is **cross-document only**: one statement restating a running balance several
-  times for a day (a credit-card statement in this corpus does it five times) is the
-  document restating itself. Tolerance is measured, not guessed — over the whole corpus
-  (904 claims, 17 multi-document account-days) the only other genuine disagreement is a
-  $0.00-vs-$0.50 rounding difference on a 2018 statement, so 1% or $1 keeps it.
+  times for a day (a credit-card statement can) is the
+  document restating itself. Two documents can also state one value rounded differently,
+  and that is not a conflict: values within 1% or $1 of each other agree.
   `observation_conflicts` on the `finance_ledger` asset counts refusals; unlike the
   withholding counters it is **not self-healing** and means a source document needs a human.
 
 **A mask is only identity when something other than the agent vouches for it.** An
 extracted `account_mask` is whatever looked most account-number-shaped on the page, and
 documents routinely print somebody else's number: a wire-instruction sheet prints the
-PAYEE's bank account, a vehicle purchase order the dealer's stock number. Both ended up
-stamped on personal ledger accounts. A mask now becomes identity only when the **upload
+PAYEE's bank account, a vehicle purchase order the dealer's stock number. Neither belongs
+on a personal ledger account. A mask now becomes identity only when the **upload
 folder names it** (the uploader's `<institution>-<name>-<mask>/` convention, so a human
 typed it) or a **provider reports it** (Plaid listing an account with that mask makes it
-his by definition) — `mask_is_corroborated`. It must be both tests: one brokerage folder is
+his by definition) — `mask_is_corroborated`. It must be both tests: a brokerage folder can be
 named for a retired account number while the live mask differs, so folder-only would strip
 a mask Plaid confirms, and provider-only would strip every statement-only account's. An
 uncorroborated mask is dropped rather than stamped, and cannot be matched on; the account
 keeps its folder identity and its values are untouched. **A mask is re-resolved every run,
 like an account link** — it used to be written only when a group FOUNDED its account, so an
-account created before this rule kept a number nothing vouched for, and two such accounts
-were still presenting a counterparty's number as the owner's identity a day after the guard
+account created before this rule kept a number nothing vouched for, still
+presenting a counterparty's number as the owner's identity after the guard
 shipped. `clear_uncorroborated_finance_account_masks` reconciles them, counted as
 `masks_cleared` on the run summary. It only ever CLEARS, and never an account a provider
 also links, so the failure direction is a missing mask rather than somebody else's. **The
@@ -364,7 +362,7 @@ commitment, from a set the ledger just said it could not attribute.
 `unfunded` (falling back to `committed - called`, floored at zero because an SPV routinely
 calls slightly more than the subscription and a negative "still owed" is not a refund) and
 `unfunded_basis` (`stated` / `derived` / `unknown`). Reading a NULL as no obligation is how
-a real five-figure future capital call stayed invisible. **`unfunded` is NULL, never zero,
+a real future capital call stays invisible. **`unfunded` is NULL, never zero,
 when the basis is `unknown`** — a signed subscription states committed and nothing else,
 and the obvious `COALESCE(unfunded, GREATEST(committed - called, 0))` publishes that whole
 obligation as `0`, because Postgres `GREATEST` **ignores** its NULL arguments rather than
@@ -381,10 +379,10 @@ not needed and may not even exist on the machine you are on.
 **The re-file's dedup sha folds in the destination folder, and it has to.** The obvious
 version re-posts under `provenance_dedup_sha256`, which excludes `original_path` — and
 that makes the re-post byte-identical to the original claim, so the app's `PutJSON` finds
-the existing object by that sha and returns it **without writing**. Measured 2026-08-28:
-19 re-posts, zero new inbox objects, and `manual_finance_drive_inbox_sensor` went on
+the existing object by that sha and returns it **without writing**. Measured:
+no new inbox objects, and `manual_finance_drive_inbox_sensor` went on
 reporting *"No manual finance inbox metadata found in object storage"* while the script
-printed 19 successes. Excluding the path prevents a DUPLICATE; it does not perform an
+printed only successes. Excluding the path prevents a DUPLICATE; it does not perform an
 UPDATE. `refile_dedup_sha256` derives a sha from the provenance sha plus the folder, so a
 new inbox object is written, the reader upserts it onto the same document row — the PK is
 `source`/`account`/`source_native_id`/`content_sha256`, none of which a re-file moves —
@@ -394,8 +392,8 @@ landed**: check `manual_finance_drive_inbox_sensor`'s skip reason, or that
 `base_manual_finance.documents.original_path` actually moved.
 
 **`value_basis` keeps a tax number out of a market total.** A Schedule K-1's partner capital
-account is a *tax* basis. It sat in net worth beside the same fund's NAV: the position
-counted twice, and the second count on an incompatible measure. A `value_basis = 'tax'`
+account is a *tax* basis. In net worth beside the same fund's NAV the position is
+counted twice, and the second count is on an incompatible measure. A `value_basis = 'tax'`
 document's balances become `tax_basis` observations, which `marts_finance.net_worth`
 excludes, and its line items book no transactions (a K-1 reports allocated shares of
 partnership income, not money that moved).
@@ -444,9 +442,9 @@ in their own layer.
 
 **Do not answer a holdings/returns/cost-basis question from
 `marts_finance.investment_transactions`** — that view is a Plaid passthrough, and Plaid's
-lookback is a hard **730 days** (trade history starts 2024-07-16). Reading it alone is how an
-agent concluded in 2026-08 that pre-2024 lots were "not reconstructable from Plaid" and told
-the user to ask the broker, while the buys sat in the statement corpus back to 2018.
+lookback is a hard **730 days**. Reading it alone is how an
+agent concludes that older lots are "not reconstructable from Plaid" and tells
+the user to ask the broker, while the buys sit in the statement corpus.
 
 Use instead:
 
@@ -459,7 +457,7 @@ Use instead:
 - `derived_finance.security_transactions` is one row per real share movement across Plaid and
   manual statements, with `derived_finance.security_transaction_links` recording how each source
   row resolved (`source_id` founded it, `security_quantity_date` merged it into a Plaid twin).
-  The ~20-month statement/Plaid overlap **must** dedup — a doubled trade yields a confidently
+  The statement/Plaid overlap **must** dedup — a doubled trade yields a confidently
   wrong lot. Sides are `buy` / `sell` / `transfer_in` / `transfer_out`.
 - `derived_finance.tax_lots` is the FIFO reduction, rebuilt wholesale each run (it is a
   reduction, not accumulated state, so it must be able to shrink). It never invents a basis:
@@ -469,7 +467,7 @@ Use instead:
   governs at tax time.
 - **`asset_class` is not cosmetic.** An option prints under the underlying's ticker but one
   contract is 100 shares. Plaid compounds this by labelling option trades `type = 'equity'` on
-  the security while the transaction name reads *"buy 2.000 QBIT call with strike of $12.00"*.
+  the security while the transaction name reads *"buy 3.000 WDGT call with strike of $10.00"*.
   Options therefore get their own `security_key` and are excluded from spot pricing/coverage.
 - **Check `position_coverage` before quoting a return.** `coverage_status` is `complete` /
   `partial` / `none` / `lots_exceed_holding` / `basis_mismatch` / `no_holding`. The last three
@@ -479,14 +477,14 @@ Use instead:
   problems because it is capped at 100.
 - **A trade is only deduped against its twin inside ONE ledger account, so an account
   misresolution double-books the position and nothing downstream can tell.** That is what
-  happened to Robinhood crypto, and it survived six weeks because it was invisible from every
-  direction. Robinhood reports crypto as its own Plaid account while its crypto statements live
+  can happen to a broker's crypto account, and it is invisible from every
+  direction. The broker reports crypto as its own Plaid account while its crypto statements live
   in their own upload folder; the folder's `derived_finance.account_links` row was made from the
   one statement extracted at the time, which printed the *brokerage* account number in its
-  header, and links were consulted before resolution and never revisited — so 48 statement
+  header, and links were consulted before resolution and never revisited — so the statement
   crypto trades sat in the brokerage account, where nothing could merge them into the Plaid rows
-  describing the same trades. `marts_finance.tax_lots` then reported phantom open BTC/ETH/SOL
-  lots — worth more than the whole real position — in an account that never held a coin.
+  describing the same trades. `marts_finance.tax_lots` then reports phantom open crypto
+  lots in an account that never held a coin.
   Three things now hold this shut, and each was independently necessary:
   - **Document account links are re-resolved every run** and an evidence-backed match supersedes
     a stored link (`links_relinked` in the run summary). A link is a derived decision, and this
@@ -495,14 +493,14 @@ Use instead:
     is never orphaned. Statement observations are reconciled to the current corpus for the same
     reason — otherwise a relinked group leaves balances behind on its old account.
   - **Quantity equality tolerates the coarser source's rounding.** Plaid prints crypto share
-    counts to six decimals; on a 0.003271 BTC buy that is 1.4e-4 *relative*, wider than
-    `QUANTITY_MATCH_TOLERANCE`, so even in one account five of those buys still would not have
+    counts to six decimals; on an example 0.002143 BTC buy that is 2.1e-4 *relative*, wider than
+    `QUANTITY_MATCH_TOLERANCE`, so even in one account such a buy still would not have
     merged. A quantity now also matches when the finer value rounds exactly to the coarser one,
     bounded to sub-microshare differences so a share count printed without decimals can never
     absorb a trade half a share larger.
-  - **`marts_finance.position_coverage` reports lots the account does not hold.** It used to
-    start from held positions, so the phantom lots produced no row and the real crypto account
-    read `complete` throughout. It is a FULL join now, and open lots with no holding behind them
+  - **`marts_finance.position_coverage` reports lots the account does not hold.** A view that
+    starts from held positions gives phantom lots no row, and the right account still
+    reads `complete`. It is a FULL join, and open lots with no holding behind them
     read `no_holding` — but only for an account whose holdings Plaid actually reports, because a
     statement-only account has no feed to disagree with and judging its lots against silence
     would make every reconstructed position look broken.
@@ -531,5 +529,5 @@ printed detail; `scripts/verify_securities_ledger_e2e.py <extraction json>...` r
 data plus real extractions through the production runner into a throwaway schema. The ledger's
 full-replay contract is deterministic test coverage rather than an operator script:
 `test_crypto_relink_converges_to_the_same_state_as_a_full_replay` first reproduces the frozen
-Robinhood link, repairs it incrementally, deletes all derived finance state, and proves a clean
+crypto-folder link, repairs it incrementally, deletes all derived finance state, and proves a clean
 rebuild from the complete source corpus produces exactly the same links, trades, and lots.

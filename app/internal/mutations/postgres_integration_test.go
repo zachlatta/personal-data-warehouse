@@ -350,7 +350,7 @@ func TestGetRequestHydratesCalendarCreateWithTheOwnersWholeDay(t *testing.T) {
 		) VALUES
 			($1, 'primary', 'morning', 'confirmed', 0, 'Morning run', '', '', $1, $1,
 			 '2026-09-19 11:30:00+00', '2026-09-19 12:15:00+00', '', '', 0, '', '[]', '{}', ARRAY[]::text[], 'default', '{}', now(), '2026-09-02 20:45:00+00'),
-			($1, 'work', 'overlap', 'confirmed', 0, 'Breakfast with Ada', 'Planning over coffee', 'Davis Square', 'ada@example.test', 'ada@example.test',
+			($1, 'work', 'overlap', 'confirmed', 0, 'Breakfast with Ada', 'Planning over coffee', 'Example Square', 'ada@example.test', 'ada@example.test',
 			 '2026-09-19 13:30:00+00', '2026-09-19 14:30:00+00', '', '', 0,
 			 'https://calendar.google.com/calendar/event?eid=abc',
 			 '[{"email":"zach@example.test","self":true,"responseStatus":"accepted"},{"email":"ada@example.test","displayName":"Ada Lovelace","organizer":true,"responseStatus":"accepted"}]',

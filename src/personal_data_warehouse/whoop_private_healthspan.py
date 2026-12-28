@@ -37,8 +37,8 @@ class HealthspanShapeError(ValueError):
 
 
 #: A contributor's value is a display string; these turn it into a number in
-#: the contributor's own unit. "7:29" with unit "h" is hours and minutes, not
-#: 7.29 hours -- the one trap here worth a name.
+#: the contributor's own unit. "7:30" with unit "h" is hours and minutes, not
+#: 7.30 hours -- the one trap here worth a name.
 _UNIT_BY_DISPLAY = {
     "h": "hours",
     "steps": "steps",
@@ -51,7 +51,7 @@ _UNIT_BY_DISPLAY = {
 
 
 def parse_display_number(display: Any) -> float | None:
-    """'67%' -> 67, '7:29' -> 7.4833 (h:mm), '11,020' -> 11020, '16K' -> 16000, '--' -> None."""
+    """'50%' -> 50, '7:30' -> 7.5 (h:mm), '10,000' -> 10000, '16K' -> 16000, '--' -> None."""
 
     text = str(display or "").strip()
     if not text or set(text) <= {"-", " "}:

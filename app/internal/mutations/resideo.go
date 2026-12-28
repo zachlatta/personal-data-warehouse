@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// resideo.set_thermostat changes a setpoint on Zach's home thermostat. The
+// resideo.set_thermostat changes a setpoint on a connected thermostat. The
 // executor is the cloud worker (src/personal_data_warehouse/resideo_mutations.py),
 // which re-reads the device before writing and reads it back after.
 //

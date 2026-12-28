@@ -98,7 +98,7 @@ func openState(t *testing.T) *WorkspaceState {
 func TestWorkspaceShipsTextInlineAndBinariesAsBlobs(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	write(t, home, "MEMORY.md", []byte("# MEMORY\n- Zach lives in Vermont\n"))
+	write(t, home, "MEMORY.md", []byte("# MEMORY\n- Zach prefers test tea\n"))
 	write(t, home, "memory/people/INDEX.md", []byte("people"))
 	write(t, home, "workspace/podcasts/ep/ep.mp3", []byte("ID3\x00\x01binary"))
 	transport := &fakeTransport{}
@@ -115,7 +115,7 @@ func TestWorkspaceShipsTextInlineAndBinariesAsBlobs(t *testing.T) {
 	}
 	records := transport.records()
 	memory := records["MEMORY.md"]
-	if memory["is_text"] != true || memory["content_text"] != "# MEMORY\n- Zach lives in Vermont\n" || memory["mime_type"] != "text/markdown" {
+	if memory["is_text"] != true || memory["content_text"] != "# MEMORY\n- Zach prefers test tea\n" || memory["mime_type"] != "text/markdown" {
 		t.Fatalf("MEMORY.md = %v", memory)
 	}
 	if len(memory["content_sha256"].(string)) != 64 || memory["size_bytes"].(float64) != 33 || memory["deleted"] != false {

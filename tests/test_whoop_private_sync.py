@@ -270,7 +270,7 @@ CYCLE_RECORD = {
         "recovery_score": 66,
         "resting_heart_rate": 52,
         # SECONDS in the private API; the public API's hrv_rmssd_milli is 1000x.
-        "hrv_rmssd": 0.0731,
+        "hrv_rmssd": 0.0643,
         "skin_temp_celsius": 33.4,
         "spo2": 96.5,
         "calibrating": False,
@@ -680,8 +680,8 @@ def test_recovery_row_stores_hrv_in_both_units() -> None:
     """
     row = recovery_to_row(account=ACCOUNT, payload=CYCLE_RECORD["recovery"], synced_at=NOW)
 
-    assert row["hrv_rmssd_seconds"] == 0.0731
-    assert row["hrv_rmssd_milli"] == pytest.approx(73.1)
+    assert row["hrv_rmssd_seconds"] == 0.0643
+    assert row["hrv_rmssd_milli"] == pytest.approx(64.3)
     # Booleans are bigint 0/1 in this warehouse, never bool.
     assert row["calibrating"] == 0
     assert row["activity_id"] == "sleep-abc"
@@ -1162,7 +1162,7 @@ def test_the_heart_rate_backfill_stops_at_the_accounts_first_cycle(monkeypatch) 
 
     Left at `full_sync_start`, the walk spends ten years of runs asking for
     windows that cannot contain a reading -- which is exactly what production
-    did, reaching 2025-02-03 for an account whose first cycle is 2025-10-23.
+    did, walking months past the account's first cycle.
     """
     first_cycle = date(2026, 8, 20)
     state = {

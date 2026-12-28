@@ -265,9 +265,9 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +2 marts: marts_ops.search_benchmark (latest health verdict) and
             # marts_ops.search_benchmark_history (append-only quality/latency trend).
         # +1 marts: marts_finance.commitments. Unfunded capital is a real future
-        # cash obligation that had nowhere to live: a five-figure uncalled
-        # commitment to a private fund was in the corpus and no finance surface
-        # said so. It is deliberately not a
+        # cash obligation that had nowhere to live: an uncalled
+        # commitment to a private fund could be in the corpus and no finance surface
+        # would say so. It is deliberately not a
         # net-worth liability -- a commitment is contingent on the fund calling
         # it -- so it needed its own read interface.
             # +3 marts: marts_health.healthspan_weeks/.healthspan_contributors/

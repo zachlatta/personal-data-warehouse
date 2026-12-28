@@ -30,10 +30,10 @@ Search scope `finance` covers transactions; a receipt's link to its transaction 
   against each kind's own refresh expectation (days for a Plaid balance, weeks for a
   mortgage statement, months for a property or fund valuation). Quote a net worth with
   its stalest input, not as today's number.
-- **Sanity-check every line against the scale of Zach's actual finances.** Two past
-  incidents booked somebody else's balance sheet as one of his accounts — an
-  entity-scoped fund statement, and a SAFE's post-money valuation cap — and net worth
-  read an order of magnitude high with every health surface green. Both are guarded now
+- **Sanity-check every line against the scale of Zach's actual finances.** A document
+  can state somebody else's balance sheet, not his account — an
+  entity-scoped fund statement, or a SAFE's post-money valuation cap — and booking it
+  puts net worth far too high with every health surface green. Both are guarded now
   (`reporting_scope`, `measure`, and a refusal when two different documents claim one
   account-day), which means a line can be *missing* for a day rather than wrong; the
   `finance_ledger` asset's `observation_conflicts` counter says so.
@@ -55,7 +55,7 @@ Search scope `finance` covers transactions; a receipt's link to its transaction 
 
 ## History has edges
 
-- **Plaid holds at most 730 days of transactions, and one card issuer hands it only ~90
+- **Plaid holds at most 730 days of transactions, and some card issuers hand it only ~90
   days and no pending items.** Anything older lives only in the statement corpus, so a
   spending-history question is answered from `marts_finance.transactions` (which merges
   statements in), never from `base_plaid.transactions` alone. `authorized_at` is the epoch

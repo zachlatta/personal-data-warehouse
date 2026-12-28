@@ -236,10 +236,10 @@ func TestEvidenceThatLeftACardSinceTheProposalStopsTheMerge(t *testing.T) {
 
 func TestDataTheMergeCannotCopyBlocksTheDeletion(t *testing.T) {
 	keep := card(keepID, "Test", "Person", []string{"test.person@example.com"}, nil)
-	keep.Addresses = []string{"1 Example St, Testville, VT, 05401"}
+	keep.Addresses = []string{"1 Example St, Testville, ST, 12345"}
 	keep.Birthday = "2000-01-01"
 	other := card(otherID, "Test", "Person", []string{"test.person@example.com"}, nil)
-	other.Addresses = []string{"1 example st., testville VT 05401", "2 Sample Rd, Testville"}
+	other.Addresses = []string{"1 example st., testville ST 12345", "2 Sample Rd, Testville"}
 	other.Birthday = "2000-01-01"
 	other.Dates = []string{"anniversary 2010-06-01"}
 	other.RelatedNames = []string{"Sample Relative"}

@@ -24,7 +24,7 @@ def email(**overrides):
                 ]
             }
         },
-        "body_text": "About your Venture X Card ending in 1234\nAs requested, we're notifying you that on Sep. 16, 2026, at SP TEST COFFEE, a pending authorization or purchase in the amount of $6.25 was placed or charged on your Venture X Card.",
+        "body_text": "About your Example Card ending in 1234\nAs requested, we're notifying you that on Sep. 16, 2026, at SP TEST COFFEE, a pending authorization or purchase in the amount of $6.25 was placed or charged on your Example Card.",
         **overrides,
     }
 

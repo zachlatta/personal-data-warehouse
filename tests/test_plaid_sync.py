@@ -389,8 +389,8 @@ def _plaid_config() -> PlaidConfig:
 
 def test_plaid_sync_marks_permanently_broken_product_action_required_without_failing_run() -> None:
     # A linked Item can stop exposing accounts entirely. NO_ACCOUNTS never
-    # clears on retry, so failing the run turned one dead institution into 262
-    # consecutive red Dagster runs that buried every other signal.
+    # clears on retry, so failing the run turns one dead institution into
+    # consecutive red Dagster runs that bury every other signal.
     class NoAccountsClient(FakePlaidClient):
         def accounts_get(self, access_token: str):
             raise PlaidAPIError("NO_ACCOUNTS: no valid accounts were found for this item")
@@ -425,7 +425,7 @@ def test_plaid_sync_marks_permanently_broken_product_action_required_without_fai
 
 
 def test_plaid_sync_records_a_product_the_item_has_no_accounts_for_as_unsupported() -> None:
-    # A Venmo Item has one depository account and no credit line, and Plaid can
+    # An Item can have one depository account and no credit line, and Plaid can
     # still list liabilities among its products. /liabilities/get then answers
     # NO_LIABILITY_ACCOUNTS on every run. No re-link changes that, so it is the
     # same fact as the product missing from the Item's metadata, not a broken
@@ -540,8 +540,8 @@ def _investments_config() -> PlaidConfig:
 
 def test_a_complete_investment_fetch_reconciles_the_window_it_read() -> None:
     """Plaid re-issues investment transactions under new ids and has no removed
-    list for them. Rows it stopped returning stayed forever: 427 of 1,764 rows
-    in production were content duplicates on 2026-10-01, and the ledger booked
+    list for them. Rows it stopped returning stayed forever
+    as content duplicates, and the ledger booked
     those buys twice (open lots exactly 2x the shares held). A fetch that read
     every page Plaid reported is the authoritative set for its date window."""
     warehouse = FakePlaidWarehouse()

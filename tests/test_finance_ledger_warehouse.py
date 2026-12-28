@@ -279,8 +279,8 @@ def test_net_worth_signs_liabilities_and_uses_latest_observation(warehouse):
 
 def test_net_worth_says_how_stale_each_input_is_by_account_kind(warehouse):
     """A net worth is as current as its stalest input, and the manual kinds
-    have no pipeline SLA: the private-fund valuation was 4.5 months old on
-    2026-08-26 with nothing flagging it. Each kind carries the refresh its
+    have no pipeline SLA: a private-fund valuation can be months old
+    with nothing flagging it. Each kind carries the refresh its
     source can promise -- daily for Plaid balances, monthly for a mortgage
     statement, quarterly for valuation documents."""
     warehouse.ensure_finance_tables()
@@ -390,11 +390,11 @@ def test_net_worth_history_excludes_accounts_before_first_observation(warehouse)
 
 # --- per-account freshness (marts_finance.account_freshness) -------------------
 #
-# Regression cover for the Venture X outage: one credit card stopped producing
-# transactions on 2026-03-21 and nothing noticed until 2026-08-16, because
-# table-level freshness on base_plaid.transactions stayed green the whole time
-# (three other institutions kept writing to it) and the statement pipeline that
-# had been covering the card is declared manual, hence never stale.
+# Regression cover for a one-card outage: a credit card stops producing
+# transactions and nothing notices for months, because
+# table-level freshness on base_plaid.transactions stays green the whole time
+# (the other institutions keep writing to it) and the statement pipeline that
+# covers the card is declared manual, hence never stale.
 
 
 def _txn_row(**overrides) -> dict:

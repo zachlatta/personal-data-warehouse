@@ -62,7 +62,7 @@ TASK_TYPE = "manual_finance_extraction"
 # prints (`commitments`). Everything before it treated a partnership's own
 # unaudited financial statements exactly like its investor's capital account
 # statement, because in every other field they look identical -- both name the
-# fund, both print a closing balance, both list transactions. On 2026-08-27 that
+# fund, both print a closing balance, both list transactions. That would
 # put a partnership's entire members' equity and its portfolio purchases into
 # one limited partner's personal ledger.
 PROMPT_VERSION = "manual-finance-agent-v3"

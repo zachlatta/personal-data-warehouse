@@ -26,8 +26,8 @@ PLAID_STATUS_ACTION_REQUIRED = "action_required"
 # Plaid error codes that retrying can never clear: the Item's credentials,
 # consent, or account selection have to be re-established through Link.
 # Treating them as run failures turns one dead institution into a permanently
-# red sync job: a single linked Item answering NO_ACCOUNTS produced 262
-# consecutive failed runs over five days, burying every other schedule signal.
+# red sync job: a single linked Item answering NO_ACCOUNTS fails
+# every run for days, burying every other schedule signal.
 # They get their own terminal state instead: recorded in plaid.sync_state,
 # warned about on every run, and surfaced in the asset's Dagster metadata,
 # without pretending the pull succeeded and without failing the run.
@@ -52,7 +52,7 @@ PLAID_ACTION_REQUIRED_ERROR_CODES = frozenset(
     }
 )
 
-# A product the Item simply holds no accounts for: a Venmo checking Item asked
+# A product the Item simply holds no accounts for: a checking-only Item asked
 # for liabilities, a credit card asked for investments. Plaid can list the
 # product on the Item and still answer this on every call, and no Link run
 # changes it, so it is recorded exactly like a product missing from the Item's
@@ -524,8 +524,8 @@ class PlaidSyncRunner:
         self._warehouse.insert_plaid_investment_transactions(investment_transactions)
         # Plaid re-issues investment transactions under new ids and publishes
         # no removed list for them, so an id it stopped returning stayed in
-        # base_plaid.investment_transactions forever: 427 of 1,764 rows were
-        # content duplicates on 2026-10-01 and the ledger booked those buys
+        # base_plaid.investment_transactions forever as a content
+        # duplicate and the ledger booked that buy
         # twice. A fetch that read every page Plaid reported is the whole set
         # for its date window; a short one proves nothing and removes nothing.
         if offset >= total and len(investment_transactions) == total:

@@ -1,12 +1,12 @@
 """Agent review of Capital One purchase alerts that exact matching left open.
 
 The finance ledger reconciles an alert in code only on an unambiguous
-account/currency/merchant/exact-amount edge. Capital One reaches Plaid
-posted-only for Zach's cards (no pending row, no ``pending_transaction_id``),
-so the bank never says which posted charge an alert became. Measured
-2026-11-03: of 30 open alerts, most were a tip added after authorization
-(4.40 -> 5.40), a merchant the alert and the bank spell differently
-(a name truncated one letter short, "Capital One Travel" / "COT*FLT"),
+account/currency/merchant/exact-amount edge. Capital One can reach Plaid
+posted-only (no pending row, no ``pending_transaction_id``),
+so the bank never says which posted charge an alert became. Most alerts
+left open are a tip added after authorization
+(say 10.00 -> 12.00), a merchant the alert and the bank spell differently
+(a name truncated one letter short, a brand beside its card descriptor),
 or two same-price alerts facing two same-price posted rows.
 
 Those are judgments, so an agent with PDW access makes them, one alert at a

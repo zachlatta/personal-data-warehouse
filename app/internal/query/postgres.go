@@ -373,10 +373,10 @@ func queryRoleSQL(role string) (string, error) {
 
 // normalizeValue renders a scanned value for JSON. dbType is the Postgres
 // type name of the column. Only timestamptz is an instant, so only it gets a
-// "Z"; a timestamp without time zone (what AT TIME ZONE 'America/Chicago'
+// "Z"; a timestamp without time zone (what AT TIME ZONE 'America/Denver'
 // returns) is a wall-clock reading and keeps no zone suffix, and a date is a
-// bare day. On 2026-10-11 a local 13:30 rendered as "13:30:00Z" was converted
-// to Central a second time and an agent told Zach 8:30am.
+// bare day. A local 09:17 rendered as "09:17:00Z" reads as an instant, so an
+// agent converts it to the zone a second time and reports the wrong hour.
 func normalizeValue(value any, dbType string) any {
 	switch v := value.(type) {
 	case nil:

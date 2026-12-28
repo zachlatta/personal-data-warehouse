@@ -191,9 +191,9 @@ def test_worklist_is_recent_posted_transactions_not_artifacts():
     assert captured["limit"] == DEFAULT_TRANSACTION_LIMIT
     candidate_sql = next(sql for sql, _ in warehouse.queries if "FROM @finance_transactions AS t" in sql)
     # A transaction is due when it ARRIVED in the ledger recently, not only
-    # when it posted recently: audit 2026-08-28 found 506 of 976 transactions
-    # in 90 days never attempted, every one of them a statement transaction
-    # whose created_at trailed its posted_at by more than the 30-day window.
+    # when it posted recently: a statement transaction's
+    # created_at can trail its posted_at by more than the 30-day window,
+    # and it would never be attempted.
     assert "(t.posted_at >= %(since)s OR t.created_at >= %(since)s)" in candidate_sql
     assert "t.posted_at >= %(posted_floor)s" in candidate_sql
     assert "t.pending = 0" in candidate_sql

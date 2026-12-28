@@ -152,14 +152,14 @@ func TestPostgresRunnerRendersTimestampsByColumnType(t *testing.T) {
 		t.Fatalf("NewPostgresRunner returned error: %v", err)
 	}
 	result, err := runner.Query(context.Background(), `SELECT
-		timestamptz '2026-10-12 18:30:00+00' AS tz,
-		timestamptz '2026-10-12 18:30:00+00' AT TIME ZONE 'America/Chicago' AS local,
-		date '2026-10-12' AS day`, 1)
+		timestamptz '2025-07-01 15:17:00+00' AS tz,
+		timestamptz '2025-07-01 15:17:00+00' AT TIME ZONE 'America/Denver' AS local,
+		date '2025-07-01' AS day`, 1)
 	if err != nil {
 		t.Fatalf("Query returned error: %v", err)
 	}
 	row := result.Rows[0]
-	if row["tz"] != "2026-10-12T18:30:00Z" || row["local"] != "2026-10-12T13:30:00" || row["day"] != "2026-10-12" {
+	if row["tz"] != "2025-07-01T15:17:00Z" || row["local"] != "2025-07-01T09:17:00" || row["day"] != "2025-07-01" {
 		t.Fatalf("row = %#v", row)
 	}
 }

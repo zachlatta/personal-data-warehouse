@@ -11,7 +11,7 @@ Measured on the labeled benchmark (68 cases, hybrid, depth 50): a bare identifie
 MRR 0.68 (hit@10 19/20), a term bag 0.42, a sentence-shaped question 0.29. Inside the
 term-bag stratum, **adding generic words to a distinctive anchor hurts** — "Zorbin Hall" #1
 against "Zorbin Hall cancelled postponed weather" absent from the top 50; "Quorvel
-Tunic" #5 against "store credit issued for a returned shirt Quorvel" #41. The
+Tunic" #5 against "refund notice for an example order Quorvel" #41. The
 queries that miss are the ones with no name, number or identifier in them.
 
 So: anchor on a name, a product, an amount, an id or a subject-line phrase; search an

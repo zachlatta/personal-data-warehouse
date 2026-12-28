@@ -1,7 +1,7 @@
 // Package printer prints approved printer.print_document mutations on the
-// home Brother MFC-L2710DW. It runs beside the scanner service on
-// mew-coolify (app/scanner-compose.yaml), the one host with a leg on the
-// home LAN, and uses standard tools rather than its own printer code:
+// configured printer. It runs beside the scanner service
+// (app/scanner-compose.yaml), on a host that can reach the
+// printer, and uses standard tools rather than its own printer code:
 // pdfinfo counts the pages, Ghostscript renders them as PWG raster (the
 // printer takes no PDF) and ipptool sends one IPP Print-Job and reads the
 // job's state.
@@ -143,7 +143,7 @@ func (e *Executor) Execute(mutation queue.Mutation) queue.Result {
 		return terminal(fmt.Sprintf("the PDF has %d pages, not the %d the request showed; nothing was sent", pages, wantPages), result)
 	}
 	duplex := strconv.FormatBool(sides != mutations.PrintOneSided)
-	// The home Brother reports pwg-raster-document-sheet-back=rotated.
+	// The configured printer reports pwg-raster-document-sheet-back=rotated.
 	// Ghostscript rotates the back of long-edge sheets for that feed path.
 	if out, err := e.runFor(renderTimeout, "gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE",
 		"-sDEVICE=pwgraster", "-r600", "-sPAPERSIZE=letter", "-dFIXEDMEDIA", "-dPDFFitPage",

@@ -93,7 +93,7 @@ func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testin
 			Status:         "confirmed",
 			Summary:        "Breakfast with Ada",
 			Description:    "Planning over coffee",
-			Location:       "Davis Square",
+			Location:       "Example Square",
 			CreatorEmail:   "ada@example.test",
 			OrganizerEmail: "ada@example.test",
 			Start:          time.Date(2026, 9, 19, 13, 30, 0, 0, time.UTC),
@@ -143,7 +143,7 @@ func TestApplyCalendarDayPreviewRowsCarriesTheWholeDayAndInviteDetails(t *testin
 		t.Fatalf("events are not calendar ordered: %#v", events)
 	}
 	timed := events[1]
-	if timed["description"] != "Planning over coffee" || timed["location"] != "Davis Square" {
+	if timed["description"] != "Planning over coffee" || timed["location"] != "Example Square" {
 		t.Fatalf("human details = %#v", timed)
 	}
 	if timed["organizer_email"] != "ada@example.test" || timed["conference_link"] != "https://meet.google.com/abc-defg-hij" {

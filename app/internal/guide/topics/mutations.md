@@ -13,7 +13,7 @@ Prefer this path for any change to Zach's Gmail (mail, labels and filters), Goog
 (a message sent as him, or his read state), Apple Notes, or a text message (RCS/SMS from his Pixel); use a direct connector only for
 something PDW has no mutation type for, and say why. Deleting a screen capture from the warehouse is a mutation too
 (`screen_timelapse.purge_moment`); never delete warehouse rows or stored objects by hand. Printing a PDF on
-the home Brother printer is one too (`printer.print_document`).
+the configured printer is one too (`printer.print_document`).
 
 ## The two calls
 
@@ -186,7 +186,7 @@ authoritative when this list and it disagree.
   `application/pdf`, `data_base64` (the PDF, at most 20 MiB) and `page_count` (count it, e.g.
   with `pdfinfo`; a different real count is refused at print time), optional `copies` (1 to
   20) and optional `sides`. Omit `sides` for `one-sided`. Use `two-sided-long-edge` for
-  book-style binding or `two-sided-short-edge` to flip along the short edge. The home Brother
+  book-style binding or `two-sided-short-edge` to flip along the short edge. The printer
   prints in black and white on US Letter. Render other formats to PDF first. Say in `reason`
   what the document is. The review shows the file, page count, copies, sides and sha256.
   One approval prints at most once: a job that may have

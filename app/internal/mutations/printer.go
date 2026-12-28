@@ -19,9 +19,9 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/pageheaders"
 )
 
-// printer.print_document prints one PDF on Zach's home printer, the Brother
-// MFC-L2710DW the scanner service also talks to. The executor is
-// `pdw mutations printer` beside the scanner on mew-coolify
+// printer.print_document prints one PDF on the configured printer, the
+// machine the scanner service also talks to. The executor is
+// `pdw mutations printer` beside the scanner service
 // (mutationworkers/printer): it checks the bytes against the sha256 stored
 // here, counts the pages, turns them into PWG raster with Ghostscript and
 // sends one IPP Print-Job with ipptool.

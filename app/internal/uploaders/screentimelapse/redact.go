@@ -17,8 +17,8 @@ import (
 // a screenshot whose display the hit can be placed on exactly goes up with a
 // red box over the number and the card's other fields, and every other
 // screenshot of the moment is withheld. The tree only sees the frontmost app,
-// so a screen the box does not touch may show the card in pixels alone (on
-// 2026-10-21 the full card was on the second display while the tree had it in
+// so a screen the box does not touch may show the card in pixels alone (the
+// full card on a second display while the tree has it in
 // a checkout form on the first).
 
 const cardReason = "card number in accessibility tree"

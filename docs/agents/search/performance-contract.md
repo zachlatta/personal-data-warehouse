@@ -266,7 +266,7 @@ guest saw as idle. Three plan faults, fixed in the functions themselves, and a c
 
   So the cold lexical leg costs about one random read per pooled row, and those reads
   are the timeline heap, not the index: of the 1,529 reads a cold
-  `search_text('boiler inspection', 20, self/direct/cc)` made, 1,309 (86%) were
+  `search_text('meeting agenda', 20, self/direct/cc)` made, 1,309 (86%) were
   `timeline.events` heap pages and 171 the attention BM25 index. Keeping the BM25 indexes
   resident therefore barely moves it.
 - *Since 2026-12-01 the scoped pools' high-volume partition is split by the index, not

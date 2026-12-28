@@ -474,10 +474,10 @@ def test_plaid_item_health_names_the_broken_item(warehouse: PostgresWarehouse) -
     ``base_plaid.items.error_json`` was written by every sync and read by
     nothing. The only visible trace of a dead Item was the 'action_required'
     tally on marts_ops.pipeline_health, which says how many need attention but
-    never which — so a Capital One Item sat in ITEM_ERROR / NO_ACCOUNTS with
+    never which — so an Item could sit in ITEM_ERROR / NO_ACCOUNTS with
     its card frozen and no way to see it short of querying the raw column by
-    hand. The run stays green on purpose (failing it once produced 262
-    consecutive failed runs), so this row is the compensating signal.
+    hand. The run stays green on purpose (failing it produces an unbroken
+    string of failed runs), so this row is the compensating signal.
     """
     warehouse.ensure_plaid_tables()
     now = datetime(2026, 8, 16, 5, 0, tzinfo=UTC)
@@ -501,7 +501,7 @@ def test_plaid_item_health_names_the_broken_item(warehouse: PostgresWarehouse) -
     warehouse.insert_plaid_accounts(
         [
             checking,
-            _plaid_account_row("item-broken", "acc-broken", "Venture X", now=now),
+            _plaid_account_row("item-broken", "acc-broken", "Card A", now=now),
         ]
     )
     rows = warehouse._query(
@@ -512,7 +512,7 @@ def test_plaid_item_health_names_the_broken_item(warehouse: PostgresWarehouse) -
         """
     )
     assert rows == [
-        ("item-broken", "action_required", "NO_ACCOUNTS", "ITEM_ERROR", "Venture X", 1),
+        ("item-broken", "action_required", "NO_ACCOUNTS", "ITEM_ERROR", "Card A", 1),
         ("item-ok", "ok", "", "", "Checking", 1),
     ]
 
@@ -531,7 +531,7 @@ def test_plaid_item_health_reports_the_frozen_accounts_last_transaction(
     frozen_at = datetime(2026, 8, 8, 12, 0, tzinfo=UTC)
     warehouse.insert_plaid_items([_item_row("item-1", now=now)])
     warehouse.insert_plaid_accounts(
-        [_plaid_account_row("item-1", "acc-1", "Venture X", now=now)]
+        [_plaid_account_row("item-1", "acc-1", "Card A", now=now)]
     )
     warehouse.insert_plaid_transactions(
         [
@@ -592,9 +592,9 @@ def test_plaid_item_health_flags_two_live_items_over_the_same_accounts(
 ) -> None:
     """A re-link that minted a second Item double-counts every balance.
 
-    Measured 2026-08-28: two Capital One Items, both ``ok``, both syncing,
-    both carrying the same two cards by mask, and marts_finance.net_worth
-    held two rows per mask -- while every health surface read green. An
+    Two Items at one institution, both ``ok``, both syncing,
+    both carrying the same cards by mask, put two rows per mask in
+    marts_finance.net_worth -- while every health surface reads green. An
     Item is only healthy if it is also the ONLY live Item for its accounts;
     the older one (by newest transaction) is the one to retire.
     """
@@ -612,8 +612,8 @@ def test_plaid_item_health_flags_two_live_items_over_the_same_accounts(
     other["type"] = "depository"
     warehouse.insert_plaid_accounts(
         [
-            _plaid_account_row("item-old", "acc-old", "Venture X", now=now),
-            _plaid_account_row("item-new", "acc-new", "Venture X", now=now),
+            _plaid_account_row("item-old", "acc-old", "Card A", now=now),
+            _plaid_account_row("item-new", "acc-new", "Card A", now=now),
             other,
         ]
     )
@@ -638,10 +638,10 @@ def test_plaid_item_health_ignores_removed_accounts_when_looking_for_duplicates(
     warehouse.ensure_plaid_tables()
     now = datetime(2026, 8, 28, 2, 0, tzinfo=UTC)
     warehouse.insert_plaid_items([_item_row("item-a", now=now), _item_row("item-b", now=now)])
-    removed = _plaid_account_row("item-b", "acc-b", "Venture X", now=now)
+    removed = _plaid_account_row("item-b", "acc-b", "Card A", now=now)
     removed["is_removed"] = 1
     warehouse.insert_plaid_accounts(
-        [_plaid_account_row("item-a", "acc-a", "Venture X", now=now), removed]
+        [_plaid_account_row("item-a", "acc-a", "Card A", now=now), removed]
     )
     rows = warehouse._query(
         "SELECT item_id, status FROM @marts_ops_plaid_item_health ORDER BY item_id"

@@ -83,8 +83,8 @@ DEVICE = {
     "public_key": "-----BEGIN PUBLIC KEY-----\n...",
 }
 STATS = {
-    "all": {"distance": 18787.3, "minutes": 39637, "routes": 2372},
-    "week": {"distance": 319.4, "minutes": 692, "routes": 40},
+    "all": {"distance": 1000.5, "minutes": 2000, "routes": 100},
+    "week": {"distance": 50.5, "minutes": 90, "routes": 5},
 }
 LOCATION = {"dongle_id": DONGLE, "lat": 40.3, "lng": -75.1, "time": START_MS + 26 * 60_000}
 
@@ -278,7 +278,7 @@ def test_a_poll_stores_the_device_its_totals_and_every_route():
     assert (summary.devices, summary.routes_seen, summary.routes_written) == (1, 1, 1)
     device = warehouse.devices[0]
     assert device["account"] == USER
-    assert device["total_routes"] == 2372 and device["week_distance_miles"] == 319.4
+    assert device["total_routes"] == 100 and device["week_distance_miles"] == 50.5
     assert device["location_at"] == datetime.fromtimestamp(LOCATION["time"] / 1000, tz=UTC)
     assert device["last_polled_at"] == NOW
     assert warehouse.routes[0]["dongle_id"] == DONGLE
@@ -384,7 +384,7 @@ def test_devices_and_state_round_trip(warehouse) -> None:
         "SELECT device_type, total_routes, has_location, location_lat, last_polled_at FROM @comma_devices"
     )
     # A poll that cannot place the device keeps the last position it had.
-    assert [tuple(row) for row in device] == [("threex", 2372, 1, 40.3, NOW + timedelta(minutes=15))]
+    assert [tuple(row) for row in device] == [("threex", 100, 1, 40.3, NOW + timedelta(minutes=15))]
     state = warehouse._query("SELECT status, routes_seen, last_success_at, token_expires_at FROM @comma_sync_state")
     assert [tuple(row) for row in state] == [("ok", 1, NOW + timedelta(minutes=15), NOW + timedelta(days=90))]
 

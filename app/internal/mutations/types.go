@@ -42,7 +42,7 @@ const (
 	ResideoAccount                = "home"
 	PrinterProvider               = "printer"
 	PrinterPrintDocumentOperation = "printer.print_document"
-	// PrinterAccount is the only printer: the home Brother MFC-L2710DW.
+	// PrinterAccount is the only configured printer.
 	PrinterAccount = "home-brother"
 
 	defaultRequestedBy = "mcp"
