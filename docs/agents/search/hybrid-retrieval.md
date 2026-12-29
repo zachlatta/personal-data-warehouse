@@ -159,8 +159,8 @@ operator and otherwise re-scores every row of a selective adapter filter, ~5.6ms
 document) — but **only** for the scans: the pool is collected into arrays in its own
 statement and the hint is restored before the ranking runs, because leaving it over the
 whole plan left the planner no sane way to feed the window function and one query then ran
-for five MINUTES. The only window allowed under the hint is the bare `row_number() OVER ()`
-that captures the ordinal, which needs no sort.
+for five MINUTES. No window runs under the hint: `search_text_pool_partition()` counts the
+ordinal in its loop ([why](#a-bm25-scan-is-a-statement-of-its-own)).
 The low-volume partition needs its OWN index — scanning those adapters through the global
 index walks past millions of gmail/slack documents and took 15-16s on an unlucky query.
 And the pool depth is a measured trade (`SEARCH_TEXT_BROAD_POOL`): deeper gives the
