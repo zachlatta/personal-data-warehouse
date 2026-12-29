@@ -1010,9 +1010,11 @@ class WhoopPrivateSyncRunner:
             raise WhoopPrivateActionRequiredError(skip_reason)
 
         early_refresh = state_by_key.get(early_refresh_key(session.refresh_token))
-        if early_refresh and early_refresh.get("status") == WHOOP_PRIVATE_EARLY_REFRESH_REFUSED:
+        self._early_refusal_stands = bool(
+            early_refresh and early_refresh.get("status") == WHOOP_PRIVATE_EARLY_REFRESH_REFUSED
+        )
+        if self._early_refusal_stands:
             session = replace(session, refresh_refused=True)
-            self._early_refusal_stands = True
         client = self._build_client(config, session)
         if (
             early_refresh is None

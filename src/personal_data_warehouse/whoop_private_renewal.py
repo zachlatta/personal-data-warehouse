@@ -107,7 +107,8 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
         return LoginHealth(
             "failing",
             f"the feed has stopped: WHOOP refused this login at {text(rejected_at)}; {access} at {text(ends)}. "
-            f"To repair it, {NEW_LOGIN_HINT}",
+            + (f"It had refused the early renewal at {text(early_at)}. " if refused else "")
+            + f"To repair it, {NEW_LOGIN_HINT}",
             rejected_at,
         )
     if refused and ended and now - ends > expiry_grace:

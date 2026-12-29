@@ -146,6 +146,7 @@ def test_the_feed_that_died_of_a_refused_renewal_reads_failing(feed):
         f"the feed has stopped: WHOOP refused this login at {_stamp(feed.now - 10 * MINUTE)}; "
         f"its access ended at {_stamp(ends)}"
     )
+    assert f"It had refused the early renewal at {_stamp(feed.now - 4 * HOUR)}" in row["last_error"]
     assert "pdw whoop publish-session" in row["last_error"]
     assert row["last_error_at"] == feed.now - 10 * MINUTE
 
