@@ -233,14 +233,21 @@ def build_reverse_import_graph(root: Path) -> tuple[dict[str, str], dict[str, st
     return file_to_mod, mod_to_file, rev_deps
 
 
+# Active source, object and embed inputs from go help list. CompiledGoFiles
+# requires -compiled and includes generated outputs of these sources.
+GO_PRODUCTION_FIELDS = (
+    "GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles",
+    "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles", "EmbedFiles",
+)
+
 # -test resolves TestEmbedFiles and XTestEmbedFiles. Keep the original packages
 # matched by ./..., excluding generated test binaries and recompiled variants.
 GO_LIST_FORMAT = (
     '{{if and .Match (not .ForTest)}}'
     '{{.ImportPath}}\t{{.Dir}}\t{{join .Imports " "}}\t{{join .TestImports " "}}\t{{join .XTestImports " "}}'
     '\t{{.Incomplete}}\t{{if or .EmbedPatterns .TestEmbedPatterns .XTestEmbedPatterns}}embed{{end}}'
-    '{{range .EmbedFiles}}\tprod:{{.}}{{end}}'
-    '{{range .TestEmbedFiles}}\ttest:{{.}}{{end}}'
+    + "".join('{{range .%s}}\tprod:{{.}}{{end}}' % field for field in GO_PRODUCTION_FIELDS)
+    + '{{range .TestEmbedFiles}}\ttest:{{.}}{{end}}'
     '{{range .XTestEmbedFiles}}\ttest:{{.}}{{end}}'
     '{{end}}'
 )
@@ -274,7 +281,7 @@ def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple
     packages: dict[Path, str] = {}
     patterns: dict[str, str] = {}
     embedding: set[Path] = set()
-    embedded_by: dict[Path, set[str]] = defaultdict(set)
+    production_readers: dict[Path, set[str]] = defaultdict(set)
     test_embedded_by: dict[Path, set[str]] = defaultdict(set)
     callers: dict[str, set[str]] = defaultdict(set)
     test_callers: dict[str, set[str]] = defaultdict(set)
@@ -293,7 +300,7 @@ def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple
             kind, asset = item.split(":", 1)
             if kind not in {"prod", "test"} or not asset:
                 return FULL_GO
-            readers = embedded_by if kind == "prod" else test_embedded_by
+            readers = production_readers if kind == "prod" else test_embedded_by
             readers[rel / asset].add(name)
         for dependency in imports.split():
             callers[dependency].add(name)
@@ -313,7 +320,7 @@ def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple
         if not (app / file).exists() and embedding.intersection(owner.parents):
             return FULL_GO
         package = packages[owner]
-        production.update(embedded_by[file])
+        production.update(production_readers[file])
         selected.update(test_embedded_by[file])
         if file.suffix == ".go":
             if file.name.endswith("_test.go"):
@@ -324,10 +331,10 @@ def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple
                 # source, including packages that pgpool never imports.
                 if pgpool := packages.get(Path("internal/pgpool")):
                     selected.add(pgpool)
-        elif package in test_embedded_by[file]:
-            # Any production embed was already seeded above.
+        elif package in production_readers[file] or package in test_embedded_by[file]:
+            # Both sets of readers were seeded above, even when they overlap.
             continue
-        elif not owner.parts and package not in embedded_by[file]:
+        elif not owner.parts:
             return FULL_GO
         else:
             production.add(package)

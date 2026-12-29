@@ -189,6 +189,22 @@ def test_production_embed_of_test_source_reaches_importers(go_repo, asset):
     assert mod.select_plan(go_repo, [path]).go_packages == tuple(sorted({*LIB_AFFECTED, owner}))
 
 
+@pytest.mark.parametrize("package,field", [("lib", "TestEmbedFiles"), ("lib_test", "XTestEmbedFiles")])
+def test_test_embed_of_assembly_preserves_production_importers(go_repo, package, field):
+    _write(go_repo, "app/lib/fixture.s", "// Assembly input\n")
+    _write(go_repo, "app/lib/fixture.txt", "test data")
+    _write(go_repo, "app/lib/embed_test.go",
+           f'package {package}\nimport "embed"\n//go:embed fixture.s fixture.txt\nvar data embed.FS\n')
+    listed = subprocess.check_output(
+        ["go", "-C", "app", "list", "-test", "-f", "{{.SFiles}} {{." + field + "}}", "./lib"],
+        cwd=go_repo, text=True, timeout=60,
+    )
+    assert listed.splitlines()[0] == "[fixture.s] [fixture.s fixture.txt]"
+    mod = _load_module()
+    assert mod.select_plan(go_repo, ["app/lib/fixture.txt"]).go_packages == ("./lib",)
+    assert mod.select_plan(go_repo, ["app/lib/fixture.s"]).go_packages == LIB_AFFECTED
+
+
 def test_test_embed_does_not_hide_production_inputs(go_repo):
     _write(go_repo, "app/lib/embed_test.go",
            'package lib\nimport "embed"\n//go:embed main.go main_test.go\nvar data embed.FS\n')
