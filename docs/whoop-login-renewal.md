@@ -41,6 +41,39 @@ Until both are seen, call renewal unproven. The try is made once per login: publ
 same login again does not repeat it. `ops.whoop_private_sync_state` (superuser only) holds the full
 redacted answer in the row whose `collection` starts with `early_refresh:`.
 
+## If WHOOP refuses it: what the login tells us
+
+The sync records facts about the captured login with the refusal, and the row shows them
+after "The login says:". They are read from the access token that was captured with it,
+without another request. The refresh token itself can only be read by WHOOP, and its web
+code stores the two together, so this is evidence about it, not proof.
+
+| fact | value | meaning | next step |
+| --- | --- | --- | --- |
+| `client id match` | `yes` | the login was issued to the client PDW names | the client id is not the cause |
+| | `no` | it was issued to another client | **the likely cause.** Find which WHOOP page issued it before changing the request |
+| `renewed before capture` | `no` | the access token dates from the sign-in itself | no renewal by the browser is seen in the captured pair |
+| | `yes` | it was issued more than a minute after the sign-in | WHOOP does renew web logins, so compare PDW's request again. Also check for a second user of the login |
+| either | `unknown` | the token could not be read or lacks the claim | WHOOP changed its tokens or the capture is damaged; look at the capture first |
+
+`yes` and `no` together, the normal case, leave two explanations: the token was replaced or
+revoked without the browser storing a new one, or WHOOP decides on something other than the token.
+**One control separates them, and needs no new sign-in and no new code.** It is a person's
+choice, in the Chrome that holds the login:
+
+1. Leave WHOOP closed until the last hour of the access (the time in `last_error`), then
+   run `pdw whoop publish-session --dry-run` and keep `refresh_token_sha256` and
+   `access_expires_at`.
+2. Between 60 and 10 minutes before the end, open `https://id.whoop.com/sign-in/` by hand.
+   WHOOP's own code tries to renew a login with less than an hour left when that page loads.
+3. Wait a minute for Chrome to save its cookies, then run the dry run again.
+
+| second dry run | meaning | next step |
+| --- | --- | --- |
+| a later `access_expires_at` | WHOOP renewed the same login for its own page: **the login was good and PDW's request is at fault** | close the tab and publish at once, no sign-in needed; then compare the requests |
+| no login found, or only one cookie of two | WHOOP's page cleared the login: **it was refused there too**, or the page signed out | the token or the account is the problem, not PDW's request |
+| nothing changed | the page did not try, or got no answer | proves nothing |
+
 ## How the row is judged
 
 `whoop_private_renewal.py` reads the login the sync uses, matched by hash. The token never

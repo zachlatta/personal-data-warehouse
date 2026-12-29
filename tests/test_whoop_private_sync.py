@@ -1743,7 +1743,9 @@ def test_an_early_refresh_whoop_never_answers_is_not_a_refusal_and_not_repeated(
 
     assert login.http.refreshed == ["refresh-1"]
     [early] = login.warehouse.early_refreshes
-    assert (early["status"], early["error"]) == ("unanswered", "timed out sending [redacted]")
+    assert early["status"] == "unanswered"
+    assert early["error"].startswith("[client id match: unknown, ")
+    assert early["error"].endswith("] timed out sending [redacted]")
     assert login.warehouse.collection_statuses == {"ok"}
 
 

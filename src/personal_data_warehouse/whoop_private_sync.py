@@ -84,6 +84,7 @@ from personal_data_warehouse.whoop_private_renewal import (
     WHOOP_PRIVATE_EARLY_REFRESH_STARTED,
     WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED,
     WHOOP_PRIVATE_STATUS_ACTION_REQUIRED,
+    with_login_facts,
 )
 from personal_data_warehouse.whoop_private_stress import parse_whoop_stress_samples
 from personal_data_warehouse.whoop_sync import (
@@ -2239,7 +2240,7 @@ class WhoopPrivateSyncRunner:
             rotated = client.refresh()
         except WhoopPrivateRefreshRefusedError as error:
             reason = f"refused while fresh: {error.refusal}"
-            record(WHOOP_PRIVATE_EARLY_REFRESH_REFUSED, error=reason)
+            record(WHOOP_PRIVATE_EARLY_REFRESH_REFUSED, error=with_login_facts(reason, session.access_token))
             self._early_refusal_stands = True
             self._logger.warning(
                 "WHOOP private early refresh %s; syncing on with the access token, which is good until %s",
@@ -2252,7 +2253,7 @@ class WhoopPrivateSyncRunner:
                 # WHOOP answered and storing the new pair failed: fail loudly.
                 raise
             reason = redact_private(_describe(error), session)
-            record(WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED, error=reason)
+            record(WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED, error=with_login_facts(reason, session.access_token))
             self._logger.warning("WHOOP private early refresh got no usable answer: %s", reason)
             return session
         changed = rotated.refresh_token != session.refresh_token

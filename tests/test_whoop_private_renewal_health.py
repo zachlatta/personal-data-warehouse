@@ -6,6 +6,7 @@ collector then writes the row ``/pipelines`` shows. Every value here is made up.
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime, timedelta
 import json
 
@@ -13,6 +14,7 @@ import pytest
 
 from personal_data_warehouse import whoop_private_renewal
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector, pipeline
+from personal_data_warehouse.whoop_private_api import WHOOP_WEB_CLIENT_ID
 from personal_data_warehouse.whoop_private_sync import (
     WHOOP_PRIVATE_COLLECTIONS,
     WhoopPrivateActionRequiredError,
@@ -29,6 +31,21 @@ HOUR = timedelta(hours=1)
 
 def _stamp(moment: datetime) -> str:
     return f"{moment:%Y-%m-%d %H:%M} UTC"
+
+
+SIGNED_IN = datetime(2035, 1, 1, 3, 0, tzinfo=UTC)
+
+
+def access_token(claims: object) -> str:
+    """A made-up token of the shape Cognito issues, with private claims that must never show."""
+    if isinstance(claims, dict):
+        claims = {"sub": "private-user-id", "username": "private-name", "jti": "private-jti", **claims}
+    return "access-header." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".signature"
+
+
+def claims(*, issued_after: timedelta = timedelta(0), client_id: object = WHOOP_WEB_CLIENT_ID) -> dict:
+    signed_in = int(SIGNED_IN.timestamp())
+    return {"client_id": client_id, "auth_time": signed_in, "iat": signed_in + int(issued_after.total_seconds())}
 
 
 class Whoop:
@@ -62,11 +79,12 @@ class Feed:
         self.wh, self.monkeypatch, self.whoop = wh, monkeypatch, Whoop()
         self.now = datetime.now(tz=UTC).replace(microsecond=0)
 
-    def publish(self, *, ago=2 * HOUR, access_ends, refresh_token="refresh-a", account=ACCOUNT, session_key="default"):
+    def publish(self, *, ago=2 * HOUR, access_ends, refresh_token="refresh-a", account=ACCOUNT, session_key="default",
+                access="access-a"):
         self.wh.replace_whoop_private_session(
             account=account,
             session_key=session_key,
-            access_token="access-a",
+            access_token=access,
             refresh_token=refresh_token,
             access_expires_at=access_ends,
             refresh_expires_at=self.now + timedelta(days=29),
@@ -108,7 +126,7 @@ class Feed:
     def row(self) -> dict:
         row = self.rows()["whoop_private"]
         shown = f"{row['last_error']} {row['note']}"
-        assert not any(private in shown for private in ("refresh-", "access-", ACCOUNT, "early_refresh:"))
+        assert not any(private in shown for private in ("refresh-", "access-", "private-", "signature", ACCOUNT, "early_refresh:"))
         return row
 
 
@@ -412,3 +430,73 @@ def test_the_stored_answer_is_read_without_its_diagnostics():
     )
     assert whoop_private_renewal.refusal_reason(error) == "HTTP 401, SomeException: No."
     assert whoop_private_renewal.refusal_reason("") == "no reason given"
+
+
+# --- what the captured login says about itself --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("token", "client", "renewed"),
+    [
+        (access_token(claims()), "yes", "no"),
+        (access_token(claims(issued_after=30 * timedelta(seconds=1))), "yes", "no"),
+        (access_token(claims(issued_after=2 * HOUR)), "yes", "yes"),
+        (access_token(claims(client_id="another-client")), "no", "no"),
+        (access_token({"client_id": WHOOP_WEB_CLIENT_ID}), "yes", "unknown"),
+        (access_token({**claims(), "auth_time": "soon"}), "yes", "unknown"),
+        (access_token({**claims(), "iat": True}), "yes", "unknown"),
+        (access_token({**claims(), "iat": 10**30}), "yes", "unknown"),
+        (access_token({**claims(), "iat": float("inf")}), "yes", "unknown"),
+        (access_token({**claims(), "iat": 0}), "yes", "unknown"),
+        (access_token(claims(issued_after=-HOUR)), "yes", "unknown"),
+        (access_token(claims(client_id=None)), "unknown", "no"),
+        (access_token(claims(client_id=["x"])), "unknown", "no"),
+        (access_token(["not", "claims"]), "unknown", "unknown"),
+        ("access-header.!!!.signature", "unknown", "unknown"),
+        ("access-header.\u00e9\u00e9.signature", "unknown", "unknown"),
+        ("one-part", "unknown", "unknown"),
+        ("", "unknown", "unknown"),
+    ],
+)
+def test_a_captured_login_gives_yes_no_facts_and_never_fails(token, client, renewed):
+    facts = whoop_private_renewal.captured_login_facts(token)
+
+    assert facts.startswith(f"client id match: {client}, renewed before capture: {renewed}, signed in: ")
+    assert not any(private in facts for private in ("private-", "another-client", WHOOP_WEB_CLIENT_ID, "signature"))
+    assert "1970" not in facts
+
+
+def test_the_times_of_a_captured_login():
+    facts = whoop_private_renewal.captured_login_facts(access_token(claims(issued_after=2 * HOUR)))
+    assert facts.endswith("signed in: 2035-01-01 03:00 UTC, access issued: 2035-01-01 05:00 UTC")
+
+
+def test_a_refused_login_shows_its_facts_before_and_after_the_feed_stops(feed):
+    feed.whoop.renewal = "refuse"
+    feed.publish(ago=5 * HOUR, access_ends=feed.now - 20 * MINUTE, access=access_token(claims(issued_after=2 * HOUR)))
+    feed.sync(ago=4 * HOUR)
+    shown = "client id match: yes, renewed before capture: yes, signed in: 2035-01-01 03:00 UTC"
+    before = feed.row()["last_error"]
+    assert shown in before and "HTTP 401, NotAuthorizedException: Incorrect username or password." in before
+
+    feed.sync(ago=10 * MINUTE, dies=True)
+    after = feed.row()["last_error"]
+    assert after.startswith("the feed has stopped: ") and shown in after
+
+
+def test_an_unanswered_early_try_shows_the_facts_in_the_note(feed):
+    feed.whoop.renewal = TimeoutError("timed out")
+    feed.publish(access_ends=feed.now + 9 * HOUR, access=access_token(claims()))
+    feed.sync(ago=HOUR)
+
+    row = feed.row()
+
+    assert row["status"] == "ok"
+    assert "client id match: yes, renewed before capture: no" in row["note"]
+
+
+def test_a_refusal_recorded_before_the_facts_existed_reads_as_it_did():
+    row = {"early_status": "refused_while_fresh", "early_error": "refused while fresh: HTTP 401, No.; x-amzn-errortype=none"}
+    detail = whoop_private_renewal.login_health(row, now=SIGNED_IN, expiry_grace=HOUR).detail
+    assert "HTTP 401, No." in detail
+    assert "client id" not in detail

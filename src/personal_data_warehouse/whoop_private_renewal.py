@@ -8,12 +8,15 @@ token itself never leaves the database: rows are matched by its hash.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+import json
+import re
 from typing import Any
 
-from personal_data_warehouse.whoop_private_api import REFRESH_PATH
+from personal_data_warehouse.whoop_private_api import REFRESH_PATH, WHOOP_WEB_CLIENT_ID
 
 #: A newly published login is refreshed once on its first sync, so a refusal is
 #: known in minutes instead of when the access token expires a day later. The
@@ -69,6 +72,61 @@ LOGIN_SQL_PARAMS = {
 NEW_LOGIN_HINT = "sign in at app.whoop.com, then run `pdw whoop publish-session`"
 
 
+#: Cognito stamps a sign-in's own access token with the sign-in time.
+RENEWED_AFTER = timedelta(minutes=1)
+
+
+def captured_login_facts(access_token: str) -> str:
+    """What the captured access token says about its login: yes, no or unknown, and two times.
+
+    WHOOP's web code stores the access and refresh tokens together, so these facts
+    are the best evidence about the refresh token, which nobody but WHOOP can read.
+    A token that cannot be read gives ``unknown``. Nothing else of it is returned.
+    """
+    try:
+        payload = access_token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except Exception:  # noqa: BLE001 - a diagnostic must never stop the sync
+        claims = None
+    claims = claims if isinstance(claims, dict) else {}
+
+    def moment(name: str) -> datetime | None:
+        value = claims.get(name)
+        if type(value) is not int or value <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(value, UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    client_id, signed_in, issued = claims.get("client_id"), moment("auth_time"), moment("iat")
+    client = "unknown"
+    if isinstance(client_id, str) and client_id:
+        client = "yes" if client_id == WHOOP_WEB_CLIENT_ID else "no"
+    renewed = "unknown"
+    if signed_in and issued and issued >= signed_in:
+        renewed = "yes" if issued - signed_in > RENEWED_AFTER else "no"
+    return (
+        f"client id match: {client}, renewed before capture: {renewed}, "
+        f"signed in: {_time(signed_in)}, access issued: {_time(issued)}"
+    )
+
+
+def with_login_facts(reason: str, access_token: str) -> str:
+    """The stored reason of an early try that failed, led by the login's facts."""
+    return f"[{captured_login_facts(access_token)}] {reason}"
+
+
+def _split_facts(error: str) -> tuple[str, str]:
+    """The facts and the reason of a stored error. An older row has no facts."""
+    found = re.match(r"\[(client id match: [^\]]*)\] ", error)
+    return (found[1], error[found.end():]) if found else ("", error)
+
+
+def _time(moment: datetime | None) -> str:
+    return f"{moment:%Y-%m-%d %H:%M} UTC" if moment else "a time not known"
+
+
 @dataclass(frozen=True)
 class LoginHealth:
     """``status`` is ``ok`` or ``attention``; ``detail`` says whether the feed will stop or has."""
@@ -80,7 +138,7 @@ class LoginHealth:
 
 def refusal_reason(error: str) -> str:
     """WHOOP's own answer in a stored refusal, without the response headers and body."""
-    return error.removeprefix("refused while fresh: ").split("; x-amzn-errortype=")[0].strip() or "no reason given"
+    return _split_facts(error)[1].removeprefix("refused while fresh: ").split("; x-amzn-errortype=")[0].strip() or "no reason given"
 
 
 def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedelta) -> LoginHealth:
@@ -90,14 +148,13 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
         moment = row.get(column)
         return moment if moment is not None and moment.year > 1970 else None
 
-    def text(moment: datetime | None) -> str:
-        return f"{moment:%Y-%m-%d %H:%M} UTC" if moment else "a time not known"
-
     ends, early_at, rejected_at = when("access_expires_at"), when("early_at"), when("rejected_at")
     refused = row.get("early_status") == WHOOP_PRIVATE_EARLY_REFRESH_REFUSED
     ended = ends is not None and ends <= now
+    facts, _ = _split_facts(str(row.get("early_error") or ""))
+    captured = f"The login says: {facts}. " if facts else ""
     early_refusal = (
-        f"WHOOP refused to renew this login at {text(early_at)}: {refusal_reason(str(row.get('early_error') or ''))}"
+        f"WHOOP refused to renew this login at {_time(early_at)}: {refusal_reason(str(row.get('early_error') or ''))}"
         if refused
         else ""
     )
@@ -106,38 +163,39 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
         access = "before its access was due to end" if ends and ends > rejected_at else "its access ended"
         return LoginHealth(
             "attention",
-            f"the feed has stopped: WHOOP refused this login at {text(rejected_at)}; {access} at {text(ends)}. "
-            + (f"It had refused the early renewal at {text(early_at)}. " if refused else "")
+            f"the feed has stopped: WHOOP refused this login at {_time(rejected_at)}; {access} at {_time(ends)}. "
+            + (f"It had refused the early renewal at {_time(early_at)}. " if refused else "")
+            + captured
             + f"To repair it, {NEW_LOGIN_HINT}",
             rejected_at,
         )
     if refused and ended and now - ends > expiry_grace:
         return LoginHealth(
             "attention",
-            f"the feed has stopped: its access ended at {text(ends)} and no sync has renewed it. {early_refusal} "
-            f"To repair it, {NEW_LOGIN_HINT}",
+            f"the feed has stopped: its access ended at {_time(ends)} and no sync has renewed it. {early_refusal} "
+            f"{captured}To repair it, {NEW_LOGIN_HINT}",
             early_at,
         )
     if refused:
         if ended:
-            stops = f"access ended at {text(ends)} and the next sync will try once more to renew it"
+            stops = f"access ended at {_time(ends)} and the next sync will try once more to renew it"
         elif ends:
-            stops = f"the feed stops at {text(ends)} unless WHOOP renews this login by then"
+            stops = f"the feed stops at {_time(ends)} unless WHOOP renews this login by then"
         else:
             stops = "the feed stops when this login's access ends (time unknown) unless WHOOP renews it"
-        return LoginHealth("attention", f"{stops}. {early_refusal} To keep it running, {NEW_LOGIN_HINT}", early_at)
+        return LoginHealth("attention", f"{stops}. {early_refusal} {captured}To keep it running, {NEW_LOGIN_HINT}", early_at)
 
     published, updated = when("published_at"), when("updated_at")
-    lasts = f"its access lasts until {text(ends)}"
+    lasts = f"its access lasts until {_time(ends)}"
     if updated and (published is None or updated > published):
-        return LoginHealth("ok", f"This login was last renewed at {text(updated)}; {lasts}")
+        return LoginHealth("ok", f"This login was last renewed at {_time(updated)}; {lasts}")
     if early_at is not None and row.get("early_status") in (
         WHOOP_PRIVATE_EARLY_REFRESH_STARTED,
         WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED,
     ):
         return LoginHealth(
             "ok",
-            f"The early try to renew this login at {text(early_at)} got no usable answer, "
-            f"so renewal is unproven; {lasts}",
+            f"The early try to renew this login at {_time(early_at)} got no usable answer, "
+            f"so renewal is unproven; {lasts}" + (f". {captured[:-2]}" if captured else ""),
         )
-    return LoginHealth("ok", f"This login was published at {text(published)} and has not been renewed yet; {lasts}")
+    return LoginHealth("ok", f"This login was published at {_time(published)} and has not been renewed yet; {lasts}")
