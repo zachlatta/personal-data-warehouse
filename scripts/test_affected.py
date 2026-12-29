@@ -233,10 +233,16 @@ def build_reverse_import_graph(root: Path) -> tuple[dict[str, str], dict[str, st
     return file_to_mod, mod_to_file, rev_deps
 
 
+# -test resolves TestEmbedFiles and XTestEmbedFiles. Keep the original packages
+# matched by ./..., excluding generated test binaries and recompiled variants.
 GO_LIST_FORMAT = (
+    '{{if and .Match (not .ForTest)}}'
     '{{.ImportPath}}\t{{.Dir}}\t{{join .Imports " "}}\t{{join .TestImports " "}}\t{{join .XTestImports " "}}'
     '\t{{.Incomplete}}\t{{if or .EmbedPatterns .TestEmbedPatterns .XTestEmbedPatterns}}embed{{end}}'
-    '{{range .EmbedFiles}}\t{{.}}{{end}}{{range .TestEmbedFiles}}\t{{.}}{{end}}{{range .XTestEmbedFiles}}\t{{.}}{{end}}'
+    '{{range .EmbedFiles}}\tprod:{{.}}{{end}}'
+    '{{range .TestEmbedFiles}}\ttest:{{.}}{{end}}'
+    '{{range .XTestEmbedFiles}}\ttest:{{.}}{{end}}'
+    '{{end}}'
 )
 
 
@@ -253,7 +259,7 @@ def _go_packages(root: Path, files: tuple[str, ...]) -> tuple[str, ...]:
         return FULL_GO
     try:
         listed = subprocess.run(
-            ["go", "-C", "app", "list", "-f", GO_LIST_FORMAT, "./..."],
+            ["go", "-C", "app", "list", "-test", "-f", GO_LIST_FORMAT, "./..."],
             cwd=root, capture_output=True, text=True, timeout=60, check=False,
         )
         if listed.returncode:
@@ -268,7 +274,8 @@ def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple
     packages: dict[Path, str] = {}
     patterns: dict[str, str] = {}
     embedding: set[Path] = set()
-    embedded_by: dict[Path, set[Path]] = defaultdict(set)
+    embedded_by: dict[Path, set[str]] = defaultdict(set)
+    test_embedded_by: dict[Path, set[str]] = defaultdict(set)
     callers: dict[str, set[str]] = defaultdict(set)
     test_callers: dict[str, set[str]] = defaultdict(set)
     for row in listing.splitlines():
@@ -282,8 +289,12 @@ def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple
         patterns[name] = f"./{rel.as_posix()}" if rel.parts else "."
         if embed:
             embedding.add(rel)
-        for asset in assets:
-            embedded_by[rel / asset].add(rel)
+        for item in assets:
+            kind, asset = item.split(":", 1)
+            if kind not in {"prod", "test"} or not asset:
+                return FULL_GO
+            readers = embedded_by if kind == "prod" else test_embedded_by
+            readers[rel / asset].add(name)
         for dependency in imports.split():
             callers[dependency].add(name)
         for dependency in tests.split() + xtests.split():
@@ -298,18 +309,28 @@ def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple
         if owner is None or (file.suffix == ".go" and owner != file.parent):
             # A removed Go package must never be attributed to a surviving ancestor.
             return FULL_GO
-        # A parent may embed files inside another package. Deleted assets no
-        # longer appear in EmbedFiles, so consider all embedding ancestors then.
-        if embedded_by[file] - {owner}:
-            return FULL_GO
+        # Deleted assets no longer appear in the embedding ancestor's file list.
         if not (app / file).exists() and embedding.intersection(owner.parents):
             return FULL_GO
-        if not owner.parts and file.suffix != ".go" and owner not in embedded_by[file]:
+        package = packages[owner]
+        production.update(embedded_by[file])
+        selected.update(test_embedded_by[file])
+        if file.suffix == ".go":
+            if file.name.endswith("_test.go"):
+                selected.add(package)
+            else:
+                production.add(package)
+                # TestNoDirectPGXOpenOutsidePGPool reads every production Go
+                # source, including packages that pgpool never imports.
+                if pgpool := packages.get(Path("internal/pgpool")):
+                    selected.add(pgpool)
+        elif package in test_embedded_by[file]:
+            # Any production embed was already seeded above.
+            continue
+        elif not owner.parts and package not in embedded_by[file]:
             return FULL_GO
-        if file.name.endswith("_test.go"):
-            selected.add(packages[owner])
         else:
-            production.add(packages[owner])
+            production.add(package)
 
     # Only ordinary imports propagate. A package reached through a test edge
     # can still be reached separately through an ordinary edge or a direct edit.

@@ -140,6 +140,64 @@ def go_repo(tmp_path: Path) -> Path:
 LIB_AFFECTED = ("./client", "./external", "./lib", "./mid", "./top")
 
 
+@pytest.mark.parametrize("path,expected", [
+    ("app/internal/query/postgres.go", ("./cmd/client", "./internal/pgpool", "./internal/query")),
+    ("app/internal/query/deleted.go", ("./cmd/client", "./internal/pgpool", "./internal/query")),
+    ("app/internal/uploaders/screentimelapse/screentimelapse_test.go", ("./internal/uploaders/screentimelapse",)),
+    ("app/internal/query/testdata/fixture", ("./cmd/client", "./internal/query")),
+    ("README.md", ()),
+])
+def test_pgpool_scans_all_production_go_sources_but_its_callers_do_not(go_repo, path, expected):
+    _write(go_repo, "app/internal/pgpool/pool.go", "package pgpool\n")
+    _write(go_repo, "app/consumer/main.go", 'package consumer\nimport _ "example.test/app/internal/pgpool"\n')
+    _write(go_repo, "app/internal/query/postgres.go", "package query\n")
+    _write(go_repo, "app/cmd/client/main.go", 'package main\nimport _ "example.test/app/internal/query"\n')
+    _write(go_repo, "app/internal/uploaders/screentimelapse/screentimelapse_test.go", "package screentimelapse\n")
+    assert _load_module().select_plan(go_repo, [path]).go_packages == expected
+
+
+@pytest.mark.parametrize("package,field", [("lib", "TestEmbedFiles"), ("lib_test", "XTestEmbedFiles")])
+@pytest.mark.parametrize("asset", ["child/mock.mjs", "child/fixture_test.go", "main_test.go", "page.html"])
+def test_test_embeds_select_the_reader_without_its_importers(go_repo, package, field, asset):
+    mod = _load_module()
+    path = f"app/lib/{asset}"
+    if asset != "main_test.go":
+        _write(go_repo, path, "package child\n" if asset.endswith(".go") else "fixture")
+    _write(go_repo, "app/lib/embed_test.go",
+           f'package {package}\nimport _ "embed"\n//go:embed {asset}\nvar data string\n')
+    listed = subprocess.check_output(
+        ["go", "-C", "app", "list", "-test", "-f", "{{." + field + "}}", "./lib"],
+        cwd=go_repo, text=True, timeout=60,
+    )
+    assert listed.splitlines()[0] == f"[{asset}]"
+    expected = ("./lib", "./lib/child") if asset.startswith("child/") else ("./lib",)
+    assert mod.select_plan(go_repo, [path]).go_packages == expected
+    _write(go_repo, "app/lib/child/unrelated.txt", "fixture")
+    assert mod.select_plan(go_repo, ["app/lib/child/unrelated.txt"]).go_packages == ("./lib/child",)
+    assert mod.select_plan(go_repo, ["app/lib/embed_test.go"]).go_packages == ("./lib",)
+
+
+@pytest.mark.parametrize("asset", ["main_test.go", "child/fixture_test.go"])
+def test_production_embed_of_test_source_reaches_importers(go_repo, asset):
+    mod = _load_module()
+    path = f"app/lib/{asset}"
+    if asset.startswith("child/"):
+        _write(go_repo, path, "package child\n")
+    owner = "./lib/child" if asset.startswith("child/") else "./lib"
+    assert mod.select_plan(go_repo, [path]).go_packages == (owner,)
+    _write(go_repo, "app/lib/embed.go", f'package lib\nimport _ "embed"\n//go:embed {asset}\nvar data string\n')
+    assert mod.select_plan(go_repo, [path]).go_packages == tuple(sorted({*LIB_AFFECTED, owner}))
+
+
+def test_test_embed_does_not_hide_production_inputs(go_repo):
+    _write(go_repo, "app/lib/embed_test.go",
+           'package lib\nimport "embed"\n//go:embed main.go main_test.go\nvar data embed.FS\n')
+    _write(go_repo, "app/lib/embed.go", 'package lib\nimport _ "embed"\n//go:embed main_test.go\nvar data2 string\n')
+    mod = _load_module()
+    for path in ("app/lib/main.go", "app/lib/main_test.go"):
+        assert mod.select_plan(go_repo, [path]).go_packages == LIB_AFFECTED
+
+
 @pytest.mark.parametrize("name", ["main_test.go", "deleted_test.go"])
 def test_go_test_change_stops_at_its_package(go_repo, name):
     plan = _load_module().select_plan(go_repo, [f"app/lib/{name}"])
@@ -186,10 +244,11 @@ def test_embedded_asset_in_subdirectory_and_across_package_boundary(go_repo):
     mod = _load_module()
     path = "app/lib/static/index.html"
     _write(go_repo, path, "page")
-    _write(go_repo, "app/lib/embed.go", 'package lib\nimport _ "embed"\n//go:embed static\nvar page string\n')
+    _write(go_repo, "app/lib/embed.go", 'package lib\nimport "embed"\n//go:embed static\nvar pages embed.FS\n')
     assert mod.select_plan(go_repo, [path]).go_packages == LIB_AFFECTED
     _write(go_repo, "app/lib/static/main.go", "package static\n")
-    assert mod.select_plan(go_repo, [path]).full_go
+    assert mod.select_plan(go_repo, [path]).go_packages == tuple(sorted((*LIB_AFFECTED, "./lib/static")))
+    assert mod.select_plan(go_repo, ["app/lib/static/deleted.html"]).full_go
     assert mod.select_plan(go_repo, ["./app/lib/child/main.go"]).go_packages == ("./lib/child",)
 
 
