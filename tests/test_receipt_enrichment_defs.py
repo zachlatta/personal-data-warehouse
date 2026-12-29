@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 import logging
 
+from dagster import build_asset_context
 import pytest
 
-from personal_data_warehouse.agent_runner import AgentRunEvent
+from personal_data_warehouse.agent_resource import AgentResource
+from personal_data_warehouse.agent_runner import DEFAULT_AGENT_MODEL, AgentRunEvent
 from personal_data_warehouse.receipt_enrichment import (
     DEFAULT_MAX_TRANSACTION_AGE_DAYS,
     DEFAULT_TRANSACTION_LIMIT,
@@ -46,7 +49,7 @@ class FakeResult:
         # Fields agent_run_row() persists into ops.ai_processing_agent_runs.
         self.run_id = "agent-test"
         self.provider = "codex"
-        self.model = "gpt-5.6-terra"
+        self.model = "gpt-test"
         self.task_type = "receipt_transaction_match"
         self.subject_id = "ft_1"
         self.prompt_version = PROMPT_VERSION
@@ -168,8 +171,6 @@ def _runner(warehouse, agent, **kwargs):
         warehouse=warehouse,
         agent=agent,
         logger=logging.getLogger("test"),
-        provider="codex",
-        model="gpt-5.6-terra",
         now=NOW,
         **kwargs,
     )
@@ -453,7 +454,6 @@ def test_defaults_are_a_hard_30_day_window(monkeypatch):
     assert defs_module.receipt_transaction_limit() == DEFAULT_TRANSACTION_LIMIT
     assert defs_module.receipt_retry_after_days() == 7
     assert defs_module.receipt_max_attempts() == 2
-    assert defs_module.receipt_model() == "gpt-5.6-terra"
 
 
 def test_definitions_expose_asset_job_and_schedule():
@@ -471,3 +471,195 @@ def test_enabled_flag(monkeypatch, value, expected):
 
     monkeypatch.setenv(defs_module.RECEIPT_ENABLED_ENV, value)
     assert defs_module.receipt_enrichment_enabled() is expected
+
+
+# --- which model runs ---------------------------------------------------------
+
+FLEET_MODEL = "example-fleet-model"
+
+
+@pytest.fixture()
+def agent_env(monkeypatch, tmp_path):
+    """A deployment with an agent, and none of this machine's model settings."""
+    for name in ("RECEIPT_ENRICHMENT_MODEL", "AGENT_MODEL", "AGENT_PROVIDER", "AGENT_REASONING_EFFORT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AGENT_DOCKER_IMAGE", "example-agent:test")
+    monkeypatch.setenv("POSTGRES_DATABASE_URL", "postgresql://example.invalid/example")
+    monkeypatch.setenv("SYNC_LOCK_DIR", str(tmp_path))
+    return monkeypatch
+
+
+def _configured_model(agent=None) -> str:
+    from personal_data_warehouse.config import load_settings
+    from personal_data_warehouse.defs import receipt_enrichment as defs_module
+
+    runner = defs_module.receipt_enrichment_runner(
+        settings=load_settings(require_gmail=False, require_agent=True),
+        warehouse=FakeWarehouse({}),
+        logger=logging.getLogger("test"),
+        agent=agent,
+    )
+    return runner._agent.model
+
+
+def test_receipts_use_the_shared_agent_model(agent_env):
+    agent_env.setenv("AGENT_MODEL", FLEET_MODEL)
+    assert _configured_model() == FLEET_MODEL
+    # An unconfigured resource falls back to the deployment's settings.
+    assert _configured_model(AgentResource.disabled()) == FLEET_MODEL
+    # A configured one already carries the shared model.
+    assert _configured_model(AgentResource(docker_image="img", model="injected")) == "injected"
+
+
+def test_without_any_setting_receipts_use_the_shared_code_default(agent_env):
+    assert _configured_model() == DEFAULT_AGENT_MODEL
+
+
+def test_another_provider_keeps_its_own_default_model(agent_env):
+    """A Codex model name must never reach a Claude login."""
+    agent_env.setenv("AGENT_PROVIDER", "claude")
+    assert _configured_model() == ""
+
+
+@pytest.mark.parametrize("override,expected", [("example-override", "example-override"), ("", FLEET_MODEL), ("  ", FLEET_MODEL)])
+def test_the_receipt_override_wins_and_a_blank_one_is_no_override(agent_env, override, expected):
+    agent_env.setenv("AGENT_MODEL", FLEET_MODEL)
+    agent_env.setenv("RECEIPT_ENRICHMENT_MODEL", override)
+    assert _configured_model() == expected
+    injected = AgentResource(docker_image="img", model=FLEET_MODEL)
+    assert _configured_model(injected) == expected
+    assert injected.model == FLEET_MODEL
+
+
+# --- a batch whose model is refused -------------------------------------------
+
+MODEL_REFUSED = (
+    "agent container exited with code 1: The 'example-model' model is not supported"
+    " when using Codex with a ChatGPT account."
+)
+
+
+class ScriptedAgent(FakeAgent):
+    """Fails the subjects it has an error for, and answers the others."""
+
+    def __init__(self, errors, *, model="example-model", provider="codex"):
+        super().__init__()
+        self._errors = errors
+        self._model = model
+        self._provider = provider
+
+    def run_with_pdw(self, request, **kwargs):
+        self.requests.append(request)
+        error = self._errors.get(request.subject_id, "")
+        result = FakeResult(
+            {} if error else {"decision": DECISION_NOT_FOUND, "sources_searched": [], "receipt": {}, "reasoning": ""},
+            exit_code=1 if error else 0,
+            error=error,
+        )
+        result.subject_id = request.subject_id
+        result.model = self._model
+        result.provider = self._provider
+        return result
+
+    @property
+    def subjects(self):
+        return [request.subject_id for request in self.requests]
+
+
+def _batch(count=4):
+    return FakeWarehouse(
+        {"FROM @finance_transactions AS t": [_transaction(f"ft_{n}") for n in range(1, count + 1)]}
+    )
+
+
+def test_a_refused_model_stops_the_batch_after_one_run(caplog):
+    warehouse = _batch()
+    agent = ScriptedAgent({f"ft_{n}": MODEL_REFUSED for n in range(1, 5)})
+    summary = _runner(warehouse, agent).sync()
+
+    assert agent.subjects == ["ft_1"]
+    assert (summary.candidates, summary.failed, summary.researched, summary.not_attempted) == (4, 1, 0, 3)
+    assert summary.model_refused == MODEL_REFUSED
+    # The failed run is recorded, which is what the health row reads, and
+    # nothing is written that would use up a transaction's attempt.
+    assert [run["error"] for run in warehouse.agent_runs] == [MODEL_REFUSED]
+    assert warehouse.rows == []
+    assert "3 transactions left for the next run" in caplog.text
+
+
+def test_a_model_refused_partway_keeps_what_was_researched():
+    warehouse = _batch()
+    agent = ScriptedAgent({"ft_2": MODEL_REFUSED})
+    summary = _runner(warehouse, agent).sync()
+
+    assert agent.subjects == ["ft_1", "ft_2"]
+    assert [row["transaction_id"] for row in warehouse.rows] == ["ft_1"]
+    assert (summary.researched, summary.failed, summary.not_attempted) == (1, 1, 2)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "agent container timed out after 1800s",
+        "agent container exited with code 1: Selected model is at capacity. Please try a different model.",
+        "agent container exited with code 1: Incomplete response returned, reason: max_output_tokens",
+        "agent container exited with code 1: You've hit your usage limit. Try again later.",
+    ],
+)
+def test_one_transactions_failure_does_not_stop_the_batch(error):
+    warehouse = _batch()
+    agent = ScriptedAgent({"ft_1": error, "ft_3": error})
+    summary = _runner(warehouse, agent).sync()
+
+    assert agent.subjects == ["ft_1", "ft_2", "ft_3", "ft_4"]
+    assert [row["transaction_id"] for row in warehouse.rows] == ["ft_2", "ft_4"]
+    assert (summary.researched, summary.failed, summary.not_attempted) == (2, 2, 0)
+    assert summary.model_refused == ""
+
+
+def test_the_receipt_row_and_summary_record_the_model_that_ran():
+    warehouse = _batch(1)
+    summary = _runner(warehouse, ScriptedAgent({}, model="model-that-ran", provider="claude")).sync()
+
+    assert warehouse.rows[0]["ai_model"] == "model-that-ran"
+    assert warehouse.rows[0]["ai_provider"] == "claude"
+    assert summary.model == "model-that-ran"
+
+
+# --- the asset ----------------------------------------------------------------
+
+
+def _materialize(monkeypatch, warehouse, agent):
+    from personal_data_warehouse.defs import receipt_enrichment as defs_module
+
+    warehouse.close = lambda: None
+    monkeypatch.setattr(defs_module, "warehouse_from_settings", lambda settings: warehouse)
+    monkeypatch.setattr(defs_module, "exclusive_sync_lock", lambda **kwargs: contextlib.nullcontext(True))
+    monkeypatch.setattr(
+        AgentResource, "run_with_pdw", lambda self, request, **kwargs: agent.run_with_pdw(request, **kwargs)
+    )
+    result = defs_module.receipt_enrichment(
+        build_asset_context(), agent=AgentResource(docker_image="img", model=FLEET_MODEL)
+    )
+    return {key: value.value for key, value in result.metadata.items()}
+
+
+def test_the_asset_reports_the_model_that_ran_and_a_batch_stopped_early(agent_env):
+    metadata = _materialize(
+        agent_env,
+        _batch(),
+        ScriptedAgent({"ft_1": MODEL_REFUSED}, model="model-that-ran"),
+    )
+    # It returns instead of raising: the asset's retry would only be refused again.
+    assert metadata["model"] == "model-that-ran"
+    assert metadata["model_refused"] == MODEL_REFUSED
+    assert metadata["candidates"] == 4
+    assert metadata["failed"] == 1
+    assert metadata["not_attempted"] == 3
+
+
+def test_the_asset_names_no_model_when_nothing_was_due(agent_env):
+    metadata = _materialize(agent_env, FakeWarehouse({}), ScriptedAgent({}))
+    assert metadata["candidates"] == 0
+    assert "model" not in metadata
+    assert "model_refused" not in metadata

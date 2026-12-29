@@ -40,12 +40,14 @@ RECEIPT_ENABLED_ENV = "RECEIPT_ENRICHMENT_ENABLED"
 RECEIPT_RETRY_AFTER_DAYS_ENV = "RECEIPT_RETRY_AFTER_DAYS"
 RECEIPT_MAX_ATTEMPTS_ENV = "RECEIPT_MAX_ATTEMPTS"
 RECEIPT_TRANSACTION_LIMIT_ENV = "RECEIPT_TRANSACTION_LIMIT"
+# Receipts-only model override. Unset or blank = the shared agent model
+# (AGENT_MODEL, else its code default), like the other enrichments. This pass
+# once had a default model of its own, chosen because a small benchmark found it
+# as accurate as the shared model of the time and cheaper. That comparison says
+# nothing about later models, and when the provider retired the pinned one every
+# receipt run failed while the passes on the shared model kept working. So never
+# give this pass a default model again.
 RECEIPT_MODEL_ENV = "RECEIPT_ENRICHMENT_MODEL"
-
-# Benchmarked against gpt-5.6-sol on a 40-receipt sample: identical quality
-# (13/13 high-confidence links exact to the cent, zero errors) at a third of
-# the cost. Override per-deployment with RECEIPT_ENRICHMENT_MODEL.
-DEFAULT_RECEIPT_MODEL = "gpt-5.6-terra"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -78,23 +80,21 @@ def receipt_transaction_limit() -> int:
     return _int_env(RECEIPT_TRANSACTION_LIMIT_ENV, DEFAULT_TRANSACTION_LIMIT)
 
 
-def receipt_model() -> str:
-    return os.getenv(RECEIPT_MODEL_ENV, "").strip() or DEFAULT_RECEIPT_MODEL
+def receipt_model_override() -> str:
+    return os.getenv(RECEIPT_MODEL_ENV, "").strip()
 
 
 def receipt_enrichment_runner(*, settings, warehouse, logger, agent: AgentResource | None = None):
     if settings.agent is None:
         raise RuntimeError("Agent runner is not configured")
     resource = agent if agent is not None and agent.is_configured else AgentResource.from_config(settings.agent)
-    model = receipt_model()
+    model = receipt_model_override()
     if model and resource.model != model:
         resource = resource.model_copy(update={"model": model})
     return ReceiptEnrichmentRunner(
         warehouse=warehouse,
         agent=resource,
         logger=logger,
-        provider=settings.agent.provider,
-        model=model,
         lookback_days=receipt_lookback_days(),
         retry_after_days=receipt_retry_after_days(),
         max_attempts=receipt_max_attempts(),
@@ -132,7 +132,6 @@ def receipt_enrichment(context, agent: AgentResource) -> MaterializeResult:
         "enabled": MetadataValue.bool(True),
         "lookback_days": MetadataValue.int(receipt_lookback_days()),
         "transaction_limit": MetadataValue.int(receipt_transaction_limit()),
-        "model": MetadataValue.text(receipt_model()),
     }
     if summary is not None:
         metadata.update(

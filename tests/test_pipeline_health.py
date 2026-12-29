@@ -2922,6 +2922,79 @@ def test_receipt_health_reports_only_the_latest_outcome_for_the_same_work(wareho
     assert "receipt failed again" in regressed["last_error"]
 
 
+def _receipt_health(warehouse) -> dict:
+    PipelineHealthCollector(warehouse).run()
+    return warehouse._query_dicts(
+        "SELECT status, state_rows, state_error_rows, last_error"
+        " FROM @marts_pipeline_health WHERE pipeline = 'receipt_enrichment'"
+    )[0]
+
+
+def test_a_refused_receipt_model_shows_until_another_model_does_the_same_work(warehouse):
+    """The stored input hash covers the model, so the retry that fixes a
+    refused model never shares the failure's hash."""
+    from personal_data_warehouse.agent_resource import AgentResource
+    from personal_data_warehouse.agent_runner import AgentRunRequest, AgentRunResult, agent_run_row
+    from personal_data_warehouse.receipt_enrichment import RECEIPT_AGENT_TASK_TYPE
+
+    _provision_every_table(warehouse)
+    started_at = datetime.now(tz=UTC) - timedelta(hours=5)
+
+    def attempt(minute: int, subject_id: str, *, model: str, prompt: str = "p", error: str = "") -> dict:
+        request = AgentResource(docker_image="img", model=model)._effective_request(
+            AgentRunRequest(
+                prompt=prompt, schema={}, task_type=RECEIPT_AGENT_TASK_TYPE, subject_id=subject_id, prompt_version="v"
+            )
+        )
+        at = started_at + timedelta(minutes=minute)
+        result = AgentRunResult(
+            run_id=request.run_id, provider="codex", model=model, task_type=request.task_type,
+            subject_id=subject_id, prompt_version="v", input_sha256=request.input_sha256,
+            status="error" if error else "completed", final_output_json={}, error=error,
+            exit_code=1 if error else 0, started_at=at, completed_at=at, events=[],
+        )
+        return agent_run_row(result)
+
+    def run(*args, **kwargs) -> str:
+        row = attempt(*args, **kwargs)
+        warehouse.insert_agent_runs([row])
+        return row["input_sha256"]
+
+    refused = "agent container exited with code 1: The 'retired' model is not supported when using Codex"
+    # Enough healthy history that one failed transaction is attention, not failing.
+    warehouse.insert_agent_runs([attempt(0, f"ft-done-{number}", model="retired") for number in range(400)])
+
+    failed_hash = run(1, "ft-1", model="retired", error=refused)
+    run(2, "ft-2", model="retired", error=refused)
+    row = _receipt_health(warehouse)
+    assert (row["status"], row["state_error_rows"]) == ("attention", 2)
+    assert "is not supported" in row["last_error"]
+
+    # The same model answering another input is not this work done.
+    run(3, "ft-1", model="retired", prompt="changed")
+    # Neither is another model failing, or answering for another transaction.
+    run(4, "ft-1", model="current", error="agent container timed out after 1800s")
+    run(5, "ft-3", model="current")
+    row = _receipt_health(warehouse)
+    assert (row["status"], row["state_error_rows"]) == ("attention", 3)
+    assert "timed out" in row["last_error"]
+
+    assert run(6, "ft-1", model="current") != failed_hash
+    row = _receipt_health(warehouse)
+    assert (row["status"], row["state_error_rows"]) == ("attention", 1)
+    assert "is not supported" in row["last_error"]
+
+    run(7, "ft-2", model="current")
+    row = _receipt_health(warehouse)
+    assert row["state_error_rows"] == 0
+    assert row["status"] not in {"attention", "failing"}
+    assert not row["last_error"]
+
+    # A refusal after the success is a new incident.
+    run(8, "ft-1", model="retired", error=refused)
+    assert _receipt_health(warehouse)["state_error_rows"] == 1
+
+
 # --- search benchmark: host saturation beside the latency number (C6) ---------
 
 

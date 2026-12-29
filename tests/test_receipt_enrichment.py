@@ -97,7 +97,7 @@ def _row(result=None, *, attempt_count=0, known_evidence=None, transaction=None)
         if known_evidence is not None
         else {(SOURCE_PHOTO, "ph_1"), (SOURCE_GMAIL_MESSAGE, "gm_1")},
         provider="codex",
-        model="gpt-5.6-terra",
+        model="gpt-test",
         agent_run_id="run-1",
         elapsed_ms=1234,
         now=NOW,
@@ -372,8 +372,6 @@ def test_failed_receipt_run_persists_its_diagnostic_events_once() -> None:
         warehouse=warehouse,
         agent=Agent(),
         logger=Logger(),
-        provider="codex",
-        model="gpt-test",
         now=NOW,
     ).sync()
 
@@ -434,8 +432,6 @@ def test_receipt_event_persistence_cannot_silently_succeed(storage_mode: str) ->
         warehouse=warehouse,
         agent=None,
         logger=None,
-        provider="codex",
-        model="gpt-test",
         now=NOW,
     )
 

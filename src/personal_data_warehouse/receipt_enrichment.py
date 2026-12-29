@@ -33,6 +33,8 @@ import json
 import time
 from typing import Any
 
+from personal_data_warehouse.agent_model_refusal import agent_model_refused
+
 PROMPT_VERSION = "receipt-transaction-research-v5"
 
 DECISION_FOUND = "receipt_found"
@@ -632,6 +634,12 @@ class EnrichmentSummary:
     not_receiptable: int = 0
     insufficient: int = 0
     failed: int = 0
+    #: Due transactions left for the next run because the model was refused.
+    not_attempted: int = 0
+    #: The model the last agent run used; empty when none ran.
+    model: str = ""
+    #: The error that stopped the batch early; empty when nothing did.
+    model_refused: str = ""
     usage: dict[str, int] = field(default_factory=dict)
 
     def as_metadata(self) -> dict[str, Any]:
@@ -643,6 +651,9 @@ class EnrichmentSummary:
             "not_receiptable": self.not_receiptable,
             "insufficient": self.insufficient,
             "failed": self.failed,
+            "not_attempted": self.not_attempted,
+            **({"model": self.model} if self.model else {}),
+            **({"model_refused": self.model_refused} if self.model_refused else {}),
             **{f"tokens_{key}": value for key, value in sorted(self.usage.items())},
         }
 
@@ -656,8 +667,6 @@ class ReceiptEnrichmentRunner:
         warehouse,
         agent,
         logger,
-        provider: str,
-        model: str,
         lookback_days: int = DEFAULT_LOOKBACK_DAYS,
         retry_after_days: int = DEFAULT_RETRY_AFTER_DAYS,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
@@ -667,8 +676,6 @@ class ReceiptEnrichmentRunner:
         self._warehouse = warehouse
         self._agent = agent
         self._log = logger
-        self._provider = provider
-        self._model = model
         # The arrival window is intentionally hard-capped at 30 days, and the
         # posted-date floor at DEFAULT_MAX_TRANSACTION_AGE_DAYS is not a
         # parameter at all. A caller may choose a smaller diagnostic window,
@@ -769,8 +776,10 @@ class ReceiptEnrichmentRunner:
         )
 
         researched = receipts_found = not_found = not_receiptable = insufficient = failed = 0
+        not_attempted = 0
+        model = model_refused = ""
         usage: dict[str, int] = {}
-        for transaction in candidates:
+        for index, transaction in enumerate(candidates, start=1):
             transaction_id = str(transaction["transaction_id"])
             request = AgentRunRequest(
                 prompt=transaction_prompt(transaction),
@@ -782,12 +791,24 @@ class ReceiptEnrichmentRunner:
             started = time.monotonic()
             result = self._agent.run_with_pdw(request)
             self._record_agent_result(result)
+            model = result.model
             merge_usage(usage, usage_from_events(result.events))
             if result.exit_code != 0:
                 self._log.warning(
                     f"receipt transaction research failed for {transaction_id}: {result.error}"
                 )
                 failed += 1
+                if agent_model_refused(result):
+                    # Every other transaction would be refused too. The run
+                    # recorded above keeps the error on the health row, and
+                    # the next hourly run tries one again.
+                    model_refused = result.error
+                    not_attempted = len(candidates) - index
+                    self._log.warning(
+                        f"receipt transaction research stopped: the agent model {model!r} was refused; "
+                        f"{not_attempted} transactions left for the next run"
+                    )
+                    break
                 continue
 
             payload = result.final_output_json or {}
@@ -801,8 +822,9 @@ class ReceiptEnrichmentRunner:
                 ),
                 max_attempts=self._max_attempts,
                 known_evidence=self._known_evidence(payload),
-                provider=self._provider,
-                model=self._model,
+                # What ran, not what the settings say should have.
+                provider=result.provider,
+                model=result.model,
                 agent_run_id=request.run_id,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
                 now=self._clock(),
@@ -826,5 +848,8 @@ class ReceiptEnrichmentRunner:
             not_receiptable=not_receiptable,
             insufficient=insufficient,
             failed=failed,
+            not_attempted=not_attempted,
+            model=model,
+            model_refused=model_refused,
             usage=usage,
         )

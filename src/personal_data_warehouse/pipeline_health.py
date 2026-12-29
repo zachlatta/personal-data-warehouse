@@ -400,6 +400,15 @@ class StateSource:
     #: still reported through ``state_rows``; only alarm counts and banners use
     #: the latest outcome for each declared work key.
     history_key_columns: tuple[str, ...] = ()
+    #: Set both when a key column is a hash that covers the model that ran, as
+    #: ``agent_runs.input_sha256`` does. The same work retried on another model
+    #: then never shares the failure's key, so changing a refused model would
+    #: leave every failure standing for the whole error window. With these, a
+    #: failure is also over once a DIFFERENT model later did the work the other
+    #: key columns name. The same model succeeding under another hash is a
+    #: changed input and still hides nothing.
+    history_model_column: str = ""
+    history_model_hash_column: str = ""
 
 
 #: ``expected_event_interval`` sentinel meaning "judge event time on the data
@@ -1981,6 +1990,8 @@ PIPELINES: tuple[Pipeline, ...] = (
                 "prompt_version",
                 "input_sha256",
             ),
+            history_model_column="model",
+            history_model_hash_column="input_sha256",
         ),
         note="the heartbeat advances only when a transaction was due; idle hours are not runs",
     ),
@@ -3812,9 +3823,24 @@ class PipelineHealthCollector:
         if source is None:
             return {}
         relation = canonical_relation(source.table).with_namespace(self._warehouse.schema_namespace)
+        relation_sql = f"{_ident(relation.schema)}.{_ident(relation.name)}"
         updated = _ident(source.updated_column)
         selects = [f"max({updated})::timestamptz AS last_run_at", "count(*)::bigint AS rows"]
         current_outcome = " AND __history_rank = 1" if source.history_key_columns else ""
+        if source.history_model_column:
+            same_work = " AND ".join(
+                f"retry.{_ident(column)} = state_history.{_ident(column)}"
+                for column in source.history_key_columns
+                if column != source.history_model_hash_column
+            )
+            model = _ident(source.history_model_column)
+            # Tested only on the few rows the other conditions leave.
+            current_outcome += (
+                f" AND NOT EXISTS (SELECT 1 FROM {relation_sql} AS retry WHERE {same_work}"
+                f" AND retry.{model} <> state_history.{model}"
+                f" AND retry.{updated} > state_history.{updated}"
+                f" AND NOT retry.{_ident(source.status_column)} = ANY(%(alarm)s))"
+            )
         # A history table's old failures are not its current state -- see
         # StateSource.error_window. Unset (the ops.*_sync_state default) keeps
         # every row, because there one row IS the scope's state.
@@ -3858,7 +3884,6 @@ class PipelineHealthCollector:
         else:
             selects.append("'' AS last_error")
             selects.append("NULL::timestamptz AS last_error_at")
-        relation_sql = f"{_ident(relation.schema)}.{_ident(relation.name)}"
         scope_sql = ""
         if source.scope_column:
             scope_sql = f" WHERE {_ident(source.scope_column)} = %(scope)s"
