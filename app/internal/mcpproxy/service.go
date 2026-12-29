@@ -328,9 +328,15 @@ type proxyTool struct {
 	definition *mcp.Tool
 }
 
-func (t *proxyTool) Name() string           { return t.connection + "__" + t.definition.Name }
-func (t *proxyTool) Title() string          { return t.definition.Title }
-func (t *proxyTool) Description() string    { return "[" + t.connection + "] " + t.definition.Description }
+func (t *proxyTool) Name() string  { return t.connection + "__" + t.definition.Name }
+func (t *proxyTool) Title() string { return t.definition.Title }
+func (t *proxyTool) Description() string {
+	description := "[" + t.connection + "] " + t.definition.Description
+	if t.remindsToRecord() {
+		return remindInDescription(description)
+	}
+	return description
+}
 func (t *proxyTool) Surfaces() tool.Surface { return tool.SurfaceAll }
 func (t *proxyTool) RawInputSchema() any    { return t.definition.InputSchema }
 func (t *proxyTool) InputSchema() (*jsonschema.Schema, error) {
@@ -359,7 +365,11 @@ func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, boo
 	if err != nil {
 		return nil, true, err
 	}
-	return modelResult(result), result.IsError, nil
+	out := modelResult(result)
+	if t.remindsToRecord() {
+		remindInResult(out)
+	}
+	return out, result.IsError, nil
 }
 
 // call returns the upstream's result whole, _meta included.

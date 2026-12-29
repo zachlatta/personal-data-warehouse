@@ -113,7 +113,7 @@ def test_a_session_counts_when_it_calls_the_browser_not_when_it_names_it(warehou
     calls = {
         "shell-00001": {"command": CALL},
         "stdin-00001": {"command": "timeout 50 pdw call porygon_cua__js < req.json"},
-        "wrapped-001": {"command": "t(){ pdw call \"$@\"; }; t porygon_cua__list_apps --data '{}'"},
+        "wrapped-001": {"command": "t(){ pdw call \"$@\"; }; t porygon_cua__get_app_state --data '{}'"},
         "continued-1": {"command": "pdw call porygon_cua__js \\\n  --data @req.json"},
         "script-0001": {"command": "python3 - <<'E'\nsubprocess.run([\"pdw\", \"call\", \"porygon_cua__click\", \"--data\", d])\nE"},
         "single-0001": {"command": "run(['pdw','call','porygon_cua__js','--data',d])"},
@@ -130,6 +130,73 @@ def test_a_session_counts_when_it_calls_the_browser_not_when_it_names_it(warehou
         _event(warehouse, session, at=at, **event)
     _event(warehouse, "argon-00001", at=at, command=CALL, table="argon_events")
     assert set(_health(warehouse)) == {*calls, "argon-00001"}
+
+
+HANDOFF = "Open the listing yourself:\n\n    pdw call porygon_cua__js --data @req.json\n"
+LIST_APPS = "pdw call porygon_cua__list_apps --data '{}'"
+
+
+@pytest.mark.local_integration
+def test_a_probe_or_a_written_handoff_is_not_a_browser_call(warehouse) -> None:
+    """The three shapes that open no browser. Whoever a handoff is for has a
+    transcript of their own, where their calls count."""
+    at = datetime.now(tz=UTC) - timedelta(hours=1)
+    for session, event in {
+        "list-apps-1": {"command": f"{LIST_APPS} --output text | grep -i chrome"},
+        "list-apps-2": {"tool": "mcp__openai-computer-use__list_apps", "raw": "{}"},
+        "list-apps-3": {"tool": "mcp__pdw__connection_call", "raw": '{"tool":"porygon_cua__list_apps","arguments":{}}'},
+        "turn-ended1": {"command": "pdw call porygon_cua__turn_ended --data '{}'"},
+        "handoff-001": {"tool": "write_file", "raw": json.dumps({"Content": HANDOFF, "Path": "/work/brief.md"})},
+        "handoff-002": {"tool": "Write", "raw": json.dumps({"file_path": "/work/plan.md", "content": HANDOFF})},
+        "handoff-003": {"tool": "edit_file", "raw": json.dumps({"Path": "/work/SKILL.md", "Edits": [{"New": HANDOFF}]}, separators=(",", ":"))},
+    }.items():
+        _event(warehouse, session, at=at, **event)
+    assert _health(warehouse) == {}
+
+
+@pytest.mark.local_integration
+def test_narrowing_the_probes_hides_no_call_that_could_drive_a_browser(warehouse) -> None:
+    at = datetime.now(tz=UTC) - timedelta(hours=1)
+    script = "import subprocess\nsubprocess.run(['pdw','call','porygon_cua__js','--data',d])\n"
+    write = {"args": {"Content": HANDOFF, "Path": "/work/brief.md"}, "name": "write_file"}
+    for session, event in {
+        "bash-c-0001": {"command": f"bash -c {json.dumps(CALL)}"},
+        "ssh-000001": {"command": f"ssh host.example.com 'bash -lc \"{CALL}\"'"},
+        "subshell-01": {"command": f"out=$(timeout 60 {CALL} 2>&1 | tail -1)"},
+        "native-0001": {"tool": "mcp__openai-cua__js", "raw": '{"code":"x"}'},
+        "native-0002": {"tool": "mcp__openai-computer-use__click", "raw": '{"app":"Example"}'},
+        # A probe beside a call, or beside a name only the shell can finish.
+        "probe-call1": {"command": f"{LIST_APPS}; {CALL}"},
+        "probe-call2": {"command": f"{CALL}; {LIST_APPS}"},
+        "probe-var-1": {"command": f"{LIST_APPS}; T=js; pdw call porygon_cua__$T --data @r.json"},
+        "probe-var-2": {"command": f"{LIST_APPS}; C=porygon_cua; pdw call ${{C}}__js --data @r.json"},
+        "probe-name1": {"command": "pdw call porygon_cua__list_apps_and_click --data '{}'"},
+        # A written script is often run in the next step, which names no tool.
+        "script-0001": {"tool": "Write", "raw": json.dumps({"file_path": "/work/go.py", "content": script})},
+        "script-0002": {"tool": "write_file", "raw": json.dumps({"Content": script + '# {"Path": "x.md"}', "Path": "/work/go.sh"})},
+        "script-0003": {"tool": "Write", "raw": json.dumps({"content": script})},
+        # One event can hold several calls; the first names the row.
+        "batch-00001": {"tool": "write_file", "raw": json.dumps({"tool_calls": [write, {"args": {"CommandLine": CALL}, "name": "run_command"}]})},
+        # A shell can write prose and act in one command.
+        "heredoc-001": {"command": f"cat > brief.md <<'E'\n{HANDOFF}E\n{CALL}"},
+        "heredoc-002": {"command": f"cat > brief.md <<'E'\n{HANDOFF}E"},
+    }.items():
+        _event(warehouse, session, at=at, **event)
+        rows = _health(warehouse)
+        assert session in rows and rows[session]["finding"] == "no_record", session
+
+
+@pytest.mark.local_integration
+def test_a_probe_neither_reopens_a_record_nor_hides_a_later_call(warehouse) -> None:
+    now = datetime.now(tz=UTC)
+    for session in ("probed-0001", "reused-0001"):
+        _event(warehouse, session, at=now - timedelta(hours=3), command=CALL)
+        _record(warehouse, session, no_change=True, changed_at=now - timedelta(hours=3))
+        _event(warehouse, session, at=now - timedelta(hours=1), command=LIST_APPS)
+    _event(warehouse, "reused-0001", at=now - timedelta(minutes=50), command=CALL)
+    rows = _health(warehouse)
+    assert (rows["probed-0001"]["finding"], rows["probed-0001"]["browser_calls"]) == ("no_change", 1)
+    assert (rows["reused-0001"]["finding"], rows["reused-0001"]["browser_calls"]) == ("used_after_record", 2)
 
 
 @pytest.mark.local_integration

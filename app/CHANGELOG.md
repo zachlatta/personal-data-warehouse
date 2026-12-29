@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New: `porygon_cua` browser tools remind the agent to record account changes, or `no_change`, with `record_browser_change`: on the second line of the tool description, and in `_meta["pdw/reminder"]` of a `/api/tools` result. `pdw call` prints it to stderr after text or structured output, never into JSON or a merged pipe.
+- Changed: `record_browser_change` refuses a `permission_ref` with nothing after a colon, such as `bot_message:`, and names it. `permission_kind` `unclear` and `none` still work.
 - New: a `review` OAuth sign-in, off until `PDW_REVIEW_PAGE_ORIGIN` and `PDW_REVIEW_PAGE_REDIRECT_URI` are set. The one configured web page may then show PDW's review app for any mutation request after a person signs in to PDW in that browser, and reach nothing else. `scope=review` from any other client is `invalid_scope`; it was answered with `query` before. See docs/agents/access-tokens.md.
 - Changed: the server reads its own public address from `PDW_API_URL` first. `MCP_BASE_URL` still works when that is unset or blank.
 - Security: a tool call's log line says which tool ran, who called, `duration`, `size_bytes`, `is_error` and an `error_class`. A tool's output and the text of its errors are logged only when the tool sets `LogOutputField`; none does. SQL lines carry the statement's length and a short fingerprint, search lines the query's length.

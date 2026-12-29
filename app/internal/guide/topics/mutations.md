@@ -241,8 +241,10 @@ queue, so record it, one call per change, right after making it:
   undoes a record, and browser calls never wait for one.
 - `session_id` is `$CLAUDE_CODE_SESSION_ID`, `$ANTIGRAVITY_CONVERSATION_ID` or `$CODEX_THREAD_ID`.
 - `permission_kind`: `message`, `email`, `schedule`, `workflow_run`, `mutation_request`, `grant`,
-  or, honestly, `unclear` or `none`. `permission_ref` holds the ids that find Zach's words again.
+  or, honestly, `unclear` or `none`. `permission_ref` holds the ids that find Zach's words again; look
+  the id up first, because `bot_message:` with nothing after it is refused.
 - **No change made?** Send `{"session_id": "...", "no_change": true}` once, at the end.
+  Browser use after a record needs a new one.
 - **Never write page content, personal details, credentials, codes or links.** Markup, links, long
   numbers and known credential shapes are refused; a short code or copied sentence is not caught, so leave it out.
 - A record cannot be edited. Record again with a `note` to correct one.

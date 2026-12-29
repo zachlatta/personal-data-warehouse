@@ -74,6 +74,12 @@ func TestRecordBrowserChangeRefusesContentSecretsAndMissingPermission(t *testing
 		"unknown kind":            func(in *RecordBrowserChangeInput) { in.PermissionKind = "approved" },
 		"no permission ref":       func(in *RecordBrowserChangeInput) { in.PermissionRef = "" },
 		"quoted ref":              func(in *RecordBrowserChangeInput) { in.PermissionRef = `"yes, do it"` },
+		"ref with no id":          func(in *RecordBrowserChangeInput) { in.PermissionRef = "bot_message:" },
+		"one ref of two empty":    func(in *RecordBrowserChangeInput) { in.PermissionRef = "bot_message: gmail:00000000000000aa" },
+		"last ref empty":          func(in *RecordBrowserChangeInput) { in.PermissionRef = "bot_message:12 approval:" },
+		"ref of punctuation":      func(in *RecordBrowserChangeInput) { in.PermissionRef = "slack:-" },
+		"nested ref with no id":   func(in *RecordBrowserChangeInput) { in.PermissionRef = "slack:C0EXAMPLE:" },
+		"unclear with empty ref":  func(in *RecordBrowserChangeInput) { in.PermissionKind, in.PermissionRef = "unclear", "email:" },
 		"none with a ref":         func(in *RecordBrowserChangeInput) { in.PermissionKind = "none" },
 		"unclear without a ref":   func(in *RecordBrowserChangeInput) { in.PermissionKind, in.PermissionRef = "unclear", "" },
 		"future":                  func(in *RecordBrowserChangeInput) { in.ChangedAt = "2030-01-02T13:00:00Z" },
@@ -102,13 +108,31 @@ func TestRecordBrowserChangeAllowsAnHonestGapAndANoChangeRecord(t *testing.T) {
 	gap.PermissionKind, gap.PermissionRef, gap.Note = "none", "", "Clicked the wrong button"
 	dated := validBrowserChange()
 	dated.Note = "Undone at 2030-01-01T10:20:30Z"
-	for _, in := range []RecordBrowserChangeInput{gap, dated, {SessionID: browserTestSession, NoChange: true}} {
+	unclear := validBrowserChange()
+	unclear.PermissionKind, unclear.PermissionRef = "unclear", "bot_message:12345"
+	bare := validBrowserChange()
+	bare.PermissionKind, bare.PermissionRef = "schedule", "00000000-0000-4000-8000-000000000002 slack:C0EXAMPLE:1700000000.000100"
+	for _, in := range []RecordBrowserChangeInput{gap, dated, {SessionID: browserTestSession, NoChange: true}, unclear, bare} {
 		if _, err := service.RecordBrowserChange(context.Background(), in); err != nil {
 			t.Fatalf("record %#v: %v", in, err)
 		}
 	}
-	if len(store.saved) != 3 || !store.saved[2].NoChange {
+	if len(store.saved) != 5 || !store.saved[2].NoChange {
 		t.Fatalf("saved %#v", store.saved)
+	}
+}
+
+// An agent whose id lookup came back empty needs to hear which ref is empty, and
+// that a change with no permission is still recorded.
+func TestRecordBrowserChangeNamesTheEmptyRefAndTheHonestWayOut(t *testing.T) {
+	t.Parallel()
+	in := validBrowserChange()
+	in.PermissionRef = "gmail:00000000000000aa bot_message:"
+	_, err := browserService(&memoryBrowserStore{}).RecordBrowserChange(context.Background(), in)
+	for _, want := range []string{`"bot_message:"`, "permission_kind none"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v; want it to name %s", err, want)
+		}
 	}
 }
 

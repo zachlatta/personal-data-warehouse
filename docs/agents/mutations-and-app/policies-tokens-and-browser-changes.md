@@ -14,11 +14,12 @@ which the mutation worker (it claims only from `ops.upstream_mutation_operations
 `recorded_by` comes from the authenticated call, not from the input.
 
 - **Enforced** by the tool: a bare hostname, one short line of text, no markup, links or runs of
-  six digits, a permission reference unless the kind is `none`, no future times, no known
-  credential shape or card number.
+  six digits, a permission reference unless the kind is `none`, an id after its colon
+  (`bot_message:` alone is an id lookup that failed), no future times, no known credential shape
+  or card number.
 - **Enforced again by the table's CHECK**, for any writer: the lengths, one line, no `<`, `>` or
-  `://`, a known permission kind and its reference. Digits, credentials and times are the tool's
-  alone.
+  `://`, a known permission kind and its reference. Digits, credentials, times and an id
+  after the colon are the tool's alone.
 - **Not enforced, the agent's to follow**: recording at all, a true action and permission claim,
   the right session id, and leaving out short codes, personal details and copied sentences.
 
@@ -27,6 +28,26 @@ browser session of the last seven days: `no_record`, `used_after_record` (browse
 30 minutes after the last record) and `permission_gap` read `attention`. It cannot tell a change
 from a look, so a session that changed nothing says so with `no_change`. It sees only transcripts
 that have landed, and a session that drove some other browser appears only if it left a record.
+
+**The reminder** (`app/internal/mcpproxy/browser_reminder.go`): every `porygon_cua` tool but
+`list_apps` says to record, on the second line of its description and in the `pdw/reminder` key of
+a `/api/tools` result's `_meta`, never in what the page returned. `pdw call` leaves it in a JSON
+envelope and otherwise prints it to stderr after the output, except where stderr would join what a
+script parses: both streams on one pipe, or on one file after JSON.
+
+**What the view leaves out** (`browser_change_health.py`): `list_apps`, `turn_ended`, and a lone
+Markdown file written with a call in its text, such as a handoff to another agent. Everything
+ambiguous stays in.
+
+What neither can do:
+
+- The reminder reaches nobody through an MCP host beyond the description (a raw MCP result is not
+  touched, and hosts hide `_meta`), on a merged pipe, or from an older CLI in text mode. A browser
+  server an agent runs without PDW (`openai-cua`, `openai-computer-use`) gives none.
+- A call whose tool name is built wholly from variables, or made through a function or
+  script that an earlier call defined, is not matched; the call that defined it is. A Markdown file later run as a script is not counted when written.
+- Code quoted in a shell command or a script file still counts as a call, so an extra row is
+  possible. So is one for a session that only read a page.
 
 ## Delegated review: temporary approval tokens
 

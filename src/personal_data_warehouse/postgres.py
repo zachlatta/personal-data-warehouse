@@ -19,6 +19,7 @@ from psycopg2 import Binary
 from psycopg2.extras import Json, execute_values
 
 from personal_data_warehouse.agent_delivery import delivery_call_predicate
+from personal_data_warehouse.browser_change_health import browser_calls_sql
 from personal_data_warehouse.email_delivery import email_delivery_index_sql, email_starter_index_sql
 
 from personal_data_warehouse.source_sla import (
@@ -7864,26 +7865,13 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         """One row per recent agent browser session: did it record what it changed?
 
         Read live from the transcripts, so nothing sits in the path of a browser
-        call. It counts calls, not mentions: porygon_cua__<tool> followed by its
-        arguments in a shell command, the same call as an argument list in a script,
-        or the MCP tool itself. Code that only quotes such a call counts too: a
-        script is often written in one step and run in the next. It reads the base
+        call. What counts as one is in browser_change_health.py. It reads the base
         tables, not marts_ai_conversations.events, so that view can still be rebuilt.
         """
         if not all(self._relation_exists(table) for table in _AI_CONVERSATION_EVENT_TABLES):
             return
         self.ensure_upstream_mutation_browser_change_table()
-        calls = " UNION ALL ".join(
-            f"""
-                SELECT source, session_id, occurred_at FROM @{table}
-                WHERE occurred_at >= now() - interval '7 days' AND tool_name <> ''
-                  AND (tool_name ~ '(porygon_cua|openai-cua|openai-computer-use)__'
-                       OR (strpos(tool_input_json, 'porygon_cua__') > 0
-                           AND (tool_name ~ 'connection_call$'
-                                OR tool_input_json ~ 'porygon_cua__[a-z_]+([[:space:]]|\\\\+n?)+(--?[a-z]|<)'
-                                OR tool_input_json ~ 'call[\\\\"'', ]+porygon_cua__[a-z_]+[\\\\"'' ]+,')))"""
-            for table in _AI_CONVERSATION_EVENT_TABLES
-        )
+        calls = " UNION ALL ".join(browser_calls_sql(table) for table in _AI_CONVERSATION_EVENT_TABLES)
         self._ensure_view(
             "marts_ops_browser_change_health",
             f"""

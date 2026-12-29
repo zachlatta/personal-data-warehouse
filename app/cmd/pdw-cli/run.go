@@ -1393,6 +1393,9 @@ func runCall(client *cliclient.Client, args []string, stdin io.Reader, stdout, s
 		printCallJSON(stderr, out)
 		return 1
 	}
+	if *output != "json" {
+		printCallReminder(out, *output, stdout, stderr)
+	}
 	return 0
 }
 

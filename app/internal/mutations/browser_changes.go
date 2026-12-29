@@ -86,6 +86,7 @@ var (
 	browserSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,99}$`)
 	browserSitePattern      = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$`)
 	browserRefPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*( [A-Za-z0-9][A-Za-z0-9_.:-]*)*$`)
+	browserEmptyRefPattern  = regexp.MustCompile(`(?:^| )([^ ]*:[_.:-]*)(?: |$)`)
 	browserLinkPattern      = regexp.MustCompile(`(?i)://|\bwww\.|[a-z0-9-]\.[a-z]{2,}/`)
 	browserDigitsPattern    = regexp.MustCompile(`\d(?:[ .-]?\d){5,}`)
 	browserDatePattern      = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}|\b)`)
@@ -165,6 +166,9 @@ func (s *Service) validateBrowserChange(in RecordBrowserChangeInput) (browserCha
 	}
 	if in.PermissionRef != "" && !browserRefPattern.MatchString(in.PermissionRef) {
 		return change, errors.New("permission_ref must be ids separated by single spaces, e.g. bot_message:123 gmail:18c2f0a1b2c3d4e5; no quotes, text or links")
+	}
+	if empty := browserEmptyRefPattern.FindStringSubmatch(in.PermissionRef); empty != nil {
+		return change, fmt.Errorf("permission_ref %q has no id after the colon, so nothing was recorded: look the id up and send it whole, e.g. bot_message:123. If there is no permission to name, send permission_kind none without a permission_ref", empty[1])
 	}
 	if err := s.checkBrowserText("action", in.Action, browserChangeActionMax, true); err != nil {
 		return change, err
