@@ -50,7 +50,8 @@ The upstream input schema, result content, structured result and error flag are 
 What a server marks for its card only is left out of {{if .CLI}}`pdw call` and the HTTP tools API{{else}}`connection_call`{{end}}: every
 `_meta` key but `ui`, on the result, its content blocks and embedded resources, and any
 tool whose visibility leaves out the model, which is not listed and is refused by name.
-That keeps card data out of your context. The one key PDW adds is `pdw/reminder`, on a browser result. It is not a security boundary: a client holding
+That keeps card data out of your context. The one key PDW adds is `pdw/reminder`, on a browser
+result. It is not a security boundary: a client holding
 a PDW token can speak MCP itself, where a tool's own `<connection>__<tool>` entry keeps both.
 A tool error is not an empty successful result.
 

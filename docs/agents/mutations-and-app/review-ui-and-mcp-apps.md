@@ -120,7 +120,8 @@ capability.
     they do not list such a tool, refuse it by name before anything reaches the upstream, and
     return none of the upstream's `_meta` but `ui`, on the result, its content blocks and embedded
     resources (`mcpproxy/model_result.go`). PDW adds one key of its own, `pdw/reminder`, to a
-    browser result ([why](policies-tokens-and-browser-changes.md#account-changes-made-in-a-browser)). A tool that gives no visibility is the model's.
+    browser result ([why](policies-tokens-and-browser-changes.md#account-changes-made-in-a-browser)).
+    A tool that gives no visibility is the model's.
     `proxyTool.Invoke` applies this, so a new caller of it is safe by default; only
     `RegisterMCP` uses the whole result. It is not a security boundary: a client holding a PDW
     token can speak MCP itself.
