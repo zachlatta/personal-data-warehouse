@@ -41,12 +41,9 @@ RECEIPT_RETRY_AFTER_DAYS_ENV = "RECEIPT_RETRY_AFTER_DAYS"
 RECEIPT_MAX_ATTEMPTS_ENV = "RECEIPT_MAX_ATTEMPTS"
 RECEIPT_TRANSACTION_LIMIT_ENV = "RECEIPT_TRANSACTION_LIMIT"
 # Receipts-only model override. Unset or blank = the shared agent model
-# (AGENT_MODEL, else its code default), like the other enrichments. This pass
-# once had a default model of its own, chosen because a small benchmark found it
-# as accurate as the shared model of the time and cheaper. That comparison says
-# nothing about later models, and when the provider retired the pinned one every
-# receipt run failed while the passes on the shared model kept working. So never
-# give this pass a default model again.
+# (AGENT_MODEL, else its code default). Do not give this pass a default model of
+# its own: a small benchmark once justified one, and every receipt run failed
+# when the provider retired it.
 RECEIPT_MODEL_ENV = "RECEIPT_ENRICHMENT_MODEL"
 
 

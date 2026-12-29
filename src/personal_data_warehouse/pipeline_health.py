@@ -3834,7 +3834,8 @@ class PipelineHealthCollector:
                 if column != source.history_model_hash_column
             )
             model = _ident(source.history_model_column)
-            # Tested only on the few rows the other conditions leave.
+            # Kept last in every filter below, so the lookup is only needed for
+            # the recent failures the cheaper conditions leave.
             current_outcome += (
                 f" AND NOT EXISTS (SELECT 1 FROM {relation_sql} AS retry WHERE {same_work}"
                 f" AND retry.{model} <> state_history.{model}"
@@ -3850,10 +3851,10 @@ class PipelineHealthCollector:
         if source.status_column:
             status = _ident(source.status_column)
             selects.append(
-                f"count(*) FILTER (WHERE {status} = ANY(%(errors)s){current_outcome}{recent})::bigint AS error_rows"
+                f"count(*) FILTER (WHERE {status} = ANY(%(errors)s){recent}{current_outcome})::bigint AS error_rows"
             )
             selects.append(
-                f"count(*) FILTER (WHERE {status} = ANY(%(attention)s){current_outcome}{recent})::bigint"
+                f"count(*) FILTER (WHERE {status} = ANY(%(attention)s){recent}{current_outcome})::bigint"
                 " AS attention_rows"
             )
         else:
@@ -3869,10 +3870,10 @@ class PipelineHealthCollector:
             error_filter = f"COALESCE({error}, '') != ''"
             if source.status_column:
                 error_filter += f" AND {_ident(source.status_column)} = ANY(%(alarm)s)"
-            error_filter += current_outcome
             # Same window as the count, or the banner quotes a failure that no
             # longer colours the row.
             error_filter += recent
+            error_filter += current_outcome
             selects.append(
                 f"(array_agg({error} ORDER BY {updated} DESC) "
                 f"FILTER (WHERE {error_filter}))[1] AS last_error"
