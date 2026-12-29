@@ -42,8 +42,9 @@ ambiguous stays in.
 What neither can do:
 
 - The reminder reaches nobody through an MCP host beyond the description (a raw MCP result is not
-  touched, and hosts hide `_meta`), on a merged pipe, or from an older CLI in text mode. A browser
-  server an agent runs without PDW (`openai-cua`, `openai-computer-use`) gives none.
+  touched, and hosts hide `_meta`), on a merged pipe, from an older CLI in text mode, or
+  through a script that drops stderr or keeps only part of the JSON. A browser server an agent runs
+  without PDW (`openai-cua`, `openai-computer-use`) gives none.
 - A call whose tool name is built wholly from variables, or made through a function or
   script that an earlier call defined, is not matched; the call that defined it is. A Markdown file later run as a script is not counted when written.
 - Code quoted in a shell command or a script file still counts as a call, so an extra row is
