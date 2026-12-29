@@ -25,7 +25,7 @@ If not, wait for the next collection.
 | `attention` | `last_error` starts "the feed stops at ..." | **WHOOP refused it.** The feed runs until that time. WHOOP's answer follows |
 | `ok` | `note` says the early try "got no usable answer" | not proven: a timeout, a 5xx or a rate limit. The normal renewal decides |
 | `ok` or `attention` | `note` says "has not been renewed yet" | the first sync has not run; read again after it |
-| `failing` | `last_error` starts "the feed has stopped" | WHOOP refused the login. A new sign-in is needed |
+| `attention` | `last_error` starts "the feed has stopped" | WHOOP refused the login. A new sign-in is needed |
 
 3. **A worked early renewal is only the first half.** After the first access token's 24
    hours are over, run this with that end time (it is `access_expires_at` in the publish
@@ -48,8 +48,10 @@ leaves the database.
 
 - A refused early renewal reads `attention` from the refusal until a renewal works or
   another login is published. Publishing the refused login again keeps it.
-- It turns `failing` when the sync records the login as rejected, or 90 minutes after the
-  access ended with no renewal.
+- `last_error` changes from "the feed stops at" to "the feed has stopped" when the sync
+  records the login as rejected, or 90 minutes after the access ended with no renewal. The
+  status stays `attention`: a person has to sign in, and the marts that also read the
+  official feed are not broken.
 - A later renewal that keeps the same refresh token overturns the stored refusal.
 - After a login died, a new one reads `attention` until its first sync, 15 minutes at most.
 

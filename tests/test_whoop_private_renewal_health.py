@@ -13,7 +13,11 @@ import pytest
 
 from personal_data_warehouse import whoop_private_renewal
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector, pipeline
-from personal_data_warehouse.whoop_private_sync import WhoopPrivateActionRequiredError, WhoopPrivateSyncRunner
+from personal_data_warehouse.whoop_private_sync import (
+    WHOOP_PRIVATE_COLLECTIONS,
+    WhoopPrivateActionRequiredError,
+    WhoopPrivateSyncRunner,
+)
 from tests.test_marts_layering import warehouse  # noqa: F401
 from tests.test_schema_reorg_contract import _provision_everything
 from tests.test_whoop_private_sync import ACCOUNT, FakeAnswer, NullLogger, _settings
@@ -131,7 +135,7 @@ def test_a_login_whose_early_renewal_was_refused_reads_attention_with_its_stop_t
     assert row["last_error_at"] == feed.now - HOUR
 
 
-def test_the_feed_that_died_of_a_refused_renewal_reads_failing(feed):
+def test_the_feed_that_died_of_a_refused_renewal_stays_attention_and_says_it_stopped(feed):
     ends = feed.now - 20 * MINUTE
     feed.whoop.renewal = "refuse"
     feed.publish(ago=5 * HOUR, access_ends=ends)
@@ -140,8 +144,9 @@ def test_the_feed_that_died_of_a_refused_renewal_reads_failing(feed):
 
     row = feed.row()
 
-    assert row["status"] == "failing"
-    assert row["state_attention_rows"] == 0
+    # One per collection, which is what the sync itself recorded.
+    counts = (row["status"], row["state_error_rows"], row["state_attention_rows"])
+    assert counts == ("attention", 0, len(WHOOP_PRIVATE_COLLECTIONS))
     assert row["last_error"].startswith(
         f"the feed has stopped: WHOOP refused this login at {_stamp(feed.now - 10 * MINUTE)}; "
         f"its access ended at {_stamp(ends)}"
@@ -151,13 +156,15 @@ def test_the_feed_that_died_of_a_refused_renewal_reads_failing(feed):
     assert row["last_error_at"] == feed.now - 10 * MINUTE
 
 
-def test_a_login_refused_only_at_its_normal_renewal_reads_failing_too(feed):
+def test_a_login_refused_only_at_its_normal_renewal_says_the_feed_stopped_too(feed):
     feed.publish(ago=30 * HOUR, access_ends=feed.now + 5 * HOUR)
     feed.sync(ago=29 * HOUR)
     feed.whoop.renewal, feed.whoop.live = "refuse", False
     feed.sync(dies=True)
 
-    assert feed.row()["status"] == "failing"
+    dead = feed.row()
+    assert dead["status"] == "attention"
+    assert dead["last_error"].startswith("the feed has stopped: ")
 
 
 def test_whoop_dropping_the_access_token_early_says_so(feed):
@@ -170,7 +177,8 @@ def test_whoop_dropping_the_access_token_early_says_so(feed):
 
     row = feed.row()
 
-    assert row["status"] == "failing"
+    assert (row["status"], row["state_error_rows"]) == ("attention", 0)
+    assert row["last_error"].startswith("the feed has stopped: ")
     assert f"before its access was due to end at {_stamp(ends)}" in row["last_error"]
 
 
@@ -232,7 +240,9 @@ def test_a_new_login_after_the_feed_died_waits_for_its_first_sync_and_then_reads
     feed.whoop.renewal = "refuse"
     feed.publish(ago=5 * HOUR, access_ends=feed.now - HOUR)
     feed.sync(ago=30 * MINUTE, dies=True)
-    assert feed.row()["status"] == "failing"
+    dead = feed.row()
+    assert dead["status"] == "attention"
+    assert dead["last_error"].startswith("the feed has stopped: ")
 
     feed.publish(ago=5 * MINUTE, access_ends=feed.now + 24 * HOUR, refresh_token="refresh-b")
     waiting = feed.row()
@@ -249,7 +259,9 @@ def test_publishing_the_dead_login_again_does_not_hide_that_it_is_dead(feed):
     feed.sync(ago=30 * MINUTE, dies=True)
     feed.publish(ago=5 * MINUTE, access_ends=feed.now - HOUR)
 
-    assert feed.row()["status"] == "failing"
+    dead = feed.row()
+    assert dead["status"] == "attention"
+    assert dead["last_error"].startswith("the feed has stopped: ")
 
 
 def test_publishing_the_refused_login_again_keeps_the_warning(feed):
@@ -303,7 +315,8 @@ def test_a_refused_login_is_dead_once_its_access_ended_and_no_sync_revived_it(fe
 
     row = feed.row()
 
-    assert row["status"] == "failing"
+    assert (row["status"], row["state_error_rows"]) == ("attention", 0)
+    assert row["last_error"].startswith("the feed has stopped: ")
     assert f"its access ended at {_stamp(ends)}" in row["last_error"]
 
 
@@ -341,6 +354,29 @@ def test_a_feed_with_no_login_at_all_stays_a_setup_gap(feed):
 
     assert row["status"] == "attention"
     assert row["last_error"].startswith("no WHOOP private session has been published")
+
+
+def test_the_marts_of_a_dead_feed_keep_the_status_the_sync_state_alone_gives_them(feed, monkeypatch):
+    feed.whoop.renewal = "refuse"
+    feed.publish(ago=5 * HOUR, access_ends=feed.now - 20 * MINUTE)
+    feed.sync(ago=4 * HOUR)
+    feed.sync(ago=10 * MINUTE, dies=True)
+
+    def marts() -> dict[str, tuple]:
+        PipelineHealthCollector(feed.wh, now=lambda: feed.now).run_all()
+        return {
+            row["view_id"]: (row["status"], row["input_status"], row["cause_pipelines"])
+            for row in feed.wh._query_dicts(
+                "SELECT view_id, status, input_status, cause_pipelines FROM @marts_mart_view_health"
+                " WHERE 'whoop_private' = ANY(input_pipelines)"
+            )
+        }
+
+    judged = marts()
+    monkeypatch.setattr(PipelineHealthCollector, "_apply_whoop_private_login", lambda *_args, **_kwargs: None)
+
+    assert judged == marts()
+    assert judged and "failing" not in {status for status, _, _ in judged.values()}
 
 
 def test_the_official_feed_is_untouched(feed):

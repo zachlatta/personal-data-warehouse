@@ -346,7 +346,7 @@ rotation does not extend the original window, so the login can end before that d
 
 **Whether a new login can be renewed shows on `/pipelines` within 30 minutes.** The first
 sync tries one early refresh. If WHOOP refuses it, `whoop_private` reads `attention` with the
-time the feed will stop, and `failing` once it has. The exact check, how the row is judged
+time the feed will stop, and once it has stopped the row says so. The exact check, how the row is judged
 and what WHOOP's own web login does: [renewing the private WHOOP login](../whoop-login-renewal.md).
 
 The try's row in `ops.whoop_private_sync_state` has an empty `account` and the collection

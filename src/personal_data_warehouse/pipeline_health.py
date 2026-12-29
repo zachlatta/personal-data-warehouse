@@ -1608,7 +1608,7 @@ PIPELINES: tuple[Pipeline, ...] = (
         note=(
             "an access token lives 24 h and WHOOP must renew it after that; the sync tries one"
             " renewal on a new login's first run, and attention names when the feed stops if WHOOP"
-            " refused it. failing means it has stopped: sign in at app.whoop.com and"
+            " refused it, or says that it has stopped: then sign in at app.whoop.com and"
             " publish the login with `pdw whoop publish-session`"
         ),
         basis=(
@@ -3815,7 +3815,7 @@ class PipelineHealthCollector:
         snapshot.last_error = f"{problem}; {snapshot.last_error}"[:500]
 
     def _apply_whoop_private_login(self, snapshot: PipelineSnapshot, *, expiry_grace: timedelta) -> None:
-        """Say when a login WHOOP will not renew ends the feed, and fail the row once it has.
+        """Say when a login WHOOP will not renew ends the feed, or that it has.
 
         The sync's own rows read ``ok`` until the access token ends, about a day
         after WHOOP first refused to renew it.
@@ -3833,13 +3833,9 @@ class PipelineHealthCollector:
         if login.status == "ok":
             snapshot.note = f"{snapshot.note}. {login.detail}"
             return
-        if login.status == "failing":
-            # The feed is not waiting for a repair, it is down.
-            snapshot.state_error_rows += max(snapshot.state_attention_rows, 1)
-            snapshot.state_attention_rows = 0
-        else:
-            snapshot.state_attention_rows += 1
-        snapshot.state_rows = max(snapshot.state_rows, snapshot.state_error_rows + snapshot.state_attention_rows)
+        # A stopped feed already counts each rejected collection.
+        snapshot.state_attention_rows = max(snapshot.state_attention_rows, 1)
+        snapshot.state_rows = max(snapshot.state_rows, snapshot.state_attention_rows)
         snapshot.last_error = "; ".join(filter(None, [login.detail, snapshot.last_error]))[:500]
         snapshot.last_error_at = login.at or snapshot.last_error_at
 

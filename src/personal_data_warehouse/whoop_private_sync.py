@@ -300,8 +300,8 @@ def whoop_private_reauthorization_skip_reason(
     return (
         "WHOOP private session was rejected; skipping repeated API calls for the "
         f"same dead credential. To repair it, {PUBLISH_SESSION_HINT}. Sync resumes "
-        "automatically once a different session is published; /pipelines reads "
-        "failing until then."
+        "automatically once a different session is published; /pipelines stays in "
+        "attention until a successful sync clears this state."
     )
 
 

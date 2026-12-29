@@ -71,7 +71,7 @@ NEW_LOGIN_HINT = "sign in at app.whoop.com, then run `pdw whoop publish-session`
 
 @dataclass(frozen=True)
 class LoginHealth:
-    """``status`` is ``ok``, ``attention`` (it will stop) or ``failing`` (it has stopped)."""
+    """``status`` is ``ok`` or ``attention``; ``detail`` says whether the feed will stop or has."""
 
     status: str
     detail: str
@@ -105,7 +105,7 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
     if rejected_at is not None:
         access = "before its access was due to end" if ends and ends > rejected_at else "its access ended"
         return LoginHealth(
-            "failing",
+            "attention",
             f"the feed has stopped: WHOOP refused this login at {text(rejected_at)}; {access} at {text(ends)}. "
             + (f"It had refused the early renewal at {text(early_at)}. " if refused else "")
             + f"To repair it, {NEW_LOGIN_HINT}",
@@ -113,7 +113,7 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
         )
     if refused and ended and now - ends > expiry_grace:
         return LoginHealth(
-            "failing",
+            "attention",
             f"the feed has stopped: its access ended at {text(ends)} and no sync has renewed it. {early_refusal} "
             f"To repair it, {NEW_LOGIN_HINT}",
             early_at,
