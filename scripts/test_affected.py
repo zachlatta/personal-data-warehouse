@@ -50,6 +50,17 @@ FULL_SUITE_PATHS = frozenset(
 )
 FULL_SUITE_BASENAMES = frozenset({"conftest.py"})
 
+FULL_GO = ("./...",)
+FULL_GO_PATHS = frozenset({
+    "app/go.mod",
+    "app/go.sum",
+    "app/.golangci.yml",
+    "scripts/go_lint.sh",
+    "scripts/test_affected.py",
+    ".intelligence/gates.yaml",
+    ".intelligence/environment.yaml",
+})
+
 # Always-fast baseline tests for non-code/docs/config changes.
 BASELINE_TESTS = (
     "tests/test_no_agent_output_tracked.py",
@@ -65,42 +76,56 @@ class SelectionPlan:
     full_python: bool
     reason: str
     python_tests: tuple[str, ...]
-    run_go_tests: bool
-    run_go_lint: bool
+    go_packages: tuple[str, ...]
     changed_files: tuple[str, ...]
 
+    @property
+    def full_go(self) -> bool:
+        return self.go_packages == FULL_GO
 
-def _git_lines(root: Path, *args: str) -> list[str] | None:
+    @property
+    def run_go_tests(self) -> bool:
+        return bool(self.go_packages)
+
+    @property
+    def run_go_lint(self) -> bool:
+        return bool(self.go_packages)
+
+
+def _git_paths(root: Path, *args: str) -> list[str] | None:
     proc = subprocess.run(
-        ["git", *args],
+        ["git", *args, "-z"],
         cwd=root,
         capture_output=True,
-        text=True,
         check=False,
     )
     if proc.returncode != 0:
         return None
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return [os.fsdecode(path) for path in proc.stdout.split(b"\0") if path]
 
 
 def detect_changed_files(root: Path, rev_range: str | None = None) -> list[str] | None:
     """Return repo-relative POSIX paths changed in rev_range (or origin/main..HEAD + worktree)."""
+    # A move can affect both packages, including when its destination is outside app/.
+    diff = ("diff", "--name-only", "--no-renames")
     spec = (rev_range or "").strip() or os.environ.get("INTELLIGENCE_LAND_RANGE", "").strip()
     if spec:
-        return _git_lines(root, "diff", "--name-only", spec)
+        return _git_paths(root, *diff, spec)
 
     base_ref = None
     for candidate in ("origin/main", "main"):
-        if _git_lines(root, "rev-parse", "--verify", "-q", f"{candidate}^{{commit}}") is not None:
+        if subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", f"{candidate}^{{commit}}"], cwd=root, capture_output=True
+        ).returncode == 0:
             base_ref = candidate
             break
     if base_ref is None:
         return None
 
-    committed = _git_lines(root, "diff", "--name-only", f"{base_ref}...HEAD")
-    unstaged = _git_lines(root, "diff", "--name-only")
-    staged = _git_lines(root, "diff", "--cached", "--name-only")
-    untracked = _git_lines(root, "ls-files", "--others", "--exclude-standard")
+    committed = _git_paths(root, *diff, f"{base_ref}...HEAD")
+    unstaged = _git_paths(root, *diff)
+    staged = _git_paths(root, *diff, "--cached")
+    untracked = _git_paths(root, "ls-files", "--others", "--exclude-standard")
     if committed is None or unstaged is None or staged is None or untracked is None:
         return None
     return sorted(set(committed) | set(unstaged) | set(staged) | set(untracked))
@@ -208,6 +233,97 @@ def build_reverse_import_graph(root: Path) -> tuple[dict[str, str], dict[str, st
     return file_to_mod, mod_to_file, rev_deps
 
 
+GO_LIST_FORMAT = (
+    '{{.ImportPath}}\t{{.Dir}}\t{{join .Imports " "}}\t{{join .TestImports " "}}\t{{join .XTestImports " "}}'
+    '\t{{.Incomplete}}\t{{if or .EmbedPatterns .TestEmbedPatterns .XTestEmbedPatterns}}embed{{end}}'
+    '{{range .EmbedFiles}}\t{{.}}{{end}}{{range .TestEmbedFiles}}\t{{.}}{{end}}{{range .XTestEmbedFiles}}\t{{.}}{{end}}'
+)
+
+
+def _go_packages(root: Path, files: tuple[str, ...]) -> tuple[str, ...]:
+    if FULL_GO_PATHS.intersection(files):
+        return FULL_GO
+    changed = [Path(f).relative_to("app") for f in files if f.startswith("app/")]
+    if not changed:
+        return ()
+    if any(file.name in {"go.mod", "go.sum", "go.work", "go.work.sum"} for file in changed):
+        return FULL_GO
+    app = root.resolve() / "app"
+    if not app.is_dir() or app.is_symlink():
+        return FULL_GO
+    try:
+        listed = subprocess.run(
+            ["go", "-C", "app", "list", "-f", GO_LIST_FORMAT, "./..."],
+            cwd=root, capture_output=True, text=True, timeout=60, check=False,
+        )
+        if listed.returncode:
+            return FULL_GO
+        return _affected_go_packages(app, changed, listed.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError):
+        # Missing tool, invalid listing or unresolved path: let the full checks diagnose it.
+        return FULL_GO
+
+
+def _affected_go_packages(app: Path, changed: list[Path], listing: str) -> tuple[str, ...]:
+    packages: dict[Path, str] = {}
+    patterns: dict[str, str] = {}
+    embedding: set[Path] = set()
+    embedded_by: dict[Path, set[Path]] = defaultdict(set)
+    callers: dict[str, set[str]] = defaultdict(set)
+    test_callers: dict[str, set[str]] = defaultdict(set)
+    for row in listing.splitlines():
+        name, directory, imports, tests, xtests, incomplete, embed, *assets = row.split("\t")
+        path = Path(directory)
+        rel = path.relative_to(app)
+        if (not name or name in patterns or rel in packages or incomplete != "false"
+                or embed not in ("", "embed") or not path.is_dir() or path.resolve() != path):
+            return FULL_GO
+        packages[rel] = name
+        patterns[name] = f"./{rel.as_posix()}" if rel.parts else "."
+        if embed:
+            embedding.add(rel)
+        for asset in assets:
+            embedded_by[rel / asset].add(rel)
+        for dependency in imports.split():
+            callers[dependency].add(name)
+        for dependency in tests.split() + xtests.split():
+            test_callers[dependency].add(name)
+
+    production: set[str] = set()
+    selected: set[str] = set()
+    for file in changed:
+        if (app / file).resolve() != app / file:
+            return FULL_GO
+        owner = next((parent for parent in file.parents if parent in packages), None)
+        if owner is None or (file.suffix == ".go" and owner != file.parent):
+            # A removed Go package must never be attributed to a surviving ancestor.
+            return FULL_GO
+        # A parent may embed files inside another package. Deleted assets no
+        # longer appear in EmbedFiles, so consider all embedding ancestors then.
+        if embedded_by[file] - {owner}:
+            return FULL_GO
+        if not (app / file).exists() and embedding.intersection(owner.parents):
+            return FULL_GO
+        if not owner.parts and file.suffix != ".go" and owner not in embedded_by[file]:
+            return FULL_GO
+        if file.name.endswith("_test.go"):
+            selected.add(packages[owner])
+        else:
+            production.add(packages[owner])
+
+    # Only ordinary imports propagate. A package reached through a test edge
+    # can still be reached separately through an ordinary edge or a direct edit.
+    queue = deque(production)
+    while queue:
+        name = queue.popleft()
+        selected.add(name)
+        selected.update(test_callers[name])
+        for caller in callers[name] - production:
+            production.add(caller)
+            queue.append(caller)
+    return tuple(sorted(patterns[name] for name in selected))
+
+
 def select_plan(root: Path, changed_files: list[str] | None) -> SelectionPlan:
     """Decide which Python and Go tests/lints to run for changed_files."""
     if changed_files is None:
@@ -215,24 +331,22 @@ def select_plan(root: Path, changed_files: list[str] | None) -> SelectionPlan:
             full_python=True,
             reason="could not determine changed files from git",
             python_tests=(),
-            run_go_tests=True,
-            run_go_lint=True,
+            go_packages=FULL_GO,
             changed_files=(),
         )
 
-    files = tuple(sorted(set(changed_files)))
+    files = tuple(sorted({Path(f).as_posix() for f in changed_files}))
     if not files:
         existing_base = tuple(p for p in BASELINE_TESTS if (root / p).is_file())
         return SelectionPlan(
             full_python=False,
             reason="no files changed",
             python_tests=existing_base,
-            run_go_tests=False,
-            run_go_lint=False,
+            go_packages=(),
             changed_files=(),
         )
 
-    run_go = any(f.startswith("app/") or f == "scripts/go_lint.sh" for f in files)
+    go_packages = _go_packages(root, files)
 
     for f in files:
         if f in FULL_SUITE_PATHS or Path(f).name in FULL_SUITE_BASENAMES:
@@ -240,10 +354,12 @@ def select_plan(root: Path, changed_files: list[str] | None) -> SelectionPlan:
                 full_python=True,
                 reason=f"full-suite trigger modified: {f}",
                 python_tests=(),
-                run_go_tests=run_go,
-                run_go_lint=run_go,
+                go_packages=go_packages,
                 changed_files=files,
             )
+
+    if all(f.startswith("app/") or f == "scripts/go_lint.sh" for f in files):
+        return SelectionPlan(False, "Go changes only", (), go_packages, files)
 
     file_to_mod, mod_to_file, rev_deps = build_reverse_import_graph(root)
 
@@ -322,23 +438,20 @@ def select_plan(root: Path, changed_files: list[str] | None) -> SelectionPlan:
             full_python=True,
             reason="changed src/ or scripts/ files matched no tests statically; running full suite",
             python_tests=(),
-            run_go_tests=run_go,
-            run_go_lint=run_go,
+            go_packages=go_packages,
             changed_files=files,
         )
 
-    # If only Go app/ files changed, no need to run unrelated Python tests (just keep baseline fast tests).
-    if not selected_tests and not run_go:
+    if not selected_tests and not go_packages:
         for base in BASELINE_TESTS:
             if (root / base).is_file():
                 selected_tests.add(base)
 
     return SelectionPlan(
         full_python=False,
-        reason=f"selected {len(selected_tests)} affected Python test file(s)" + (" + Go app/ tests" if run_go else ""),
+        reason=f"selected {len(selected_tests)} affected Python test file(s)" + (" + Go tests" if go_packages else ""),
         python_tests=tuple(sorted(selected_tests)),
-        run_go_tests=run_go,
-        run_go_lint=run_go,
+        go_packages=go_packages,
         changed_files=files,
     )
 
@@ -347,22 +460,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run affected PDW tests for the current diff.")
     parser.add_argument("--range", dest="rev_range", default=None, help="Git revision range (default: $INTELLIGENCE_LAND_RANGE or origin/main..HEAD)")
     parser.add_argument("--dry-run", action="store_true", help="Print the selected plan without running tests")
-    parser.add_argument("--go-lint-if-needed", action="store_true", help="Run scripts/go_lint.sh only if app/ or scripts/go_lint.sh changed")
+    parser.add_argument("--go-lint-if-needed", action="store_true", help="Run scripts/go_lint.sh for affected Go packages")
     args = parser.parse_args(argv)
 
     changed = detect_changed_files(REPO_ROOT, args.rev_range)
     plan = select_plan(REPO_ROOT, changed)
 
-    if args.go_lint_if_needed:
-        if not plan.run_go_lint:
-            print("test_affected: no app/ files changed; skipping scripts/go_lint.sh")
-            return 0
-        print("test_affected: app/ changed; running scripts/go_lint.sh")
-        if args.dry_run:
-            return 0
-        return subprocess.run(["bash", "scripts/go_lint.sh"], cwd=REPO_ROOT, check=False).returncode
-
     print(f"test_affected: {plan.reason} (from {len(plan.changed_files)} changed file(s))")
+    go_display = "./... (full Go)" if plan.full_go else " ".join(plan.go_packages) or "skipped"
+    print(f"  go: {go_display}")
+    if args.go_lint_if_needed:
+        if args.dry_run or not plan.run_go_lint:
+            return 0
+        return subprocess.run(["bash", "scripts/go_lint.sh", *plan.go_packages], cwd=REPO_ROOT, check=False).returncode
+
     if args.dry_run:
         if plan.full_python:
             print("  python: FULL SUITE (uv run --frozen pytest -q -rs)")
@@ -370,7 +481,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  python ({len(plan.python_tests)}): " + " ".join(plan.python_tests))
         else:
             print("  python: none")
-        print(f"  go: {'go -C app test ./...' if plan.run_go_tests else 'skipped'}")
         return 0
 
     status = 0
@@ -384,7 +494,7 @@ def main(argv: list[str] | None = None) -> int:
             status = res.returncode
 
     if status == 0 and plan.run_go_tests:
-        res = subprocess.run(["go", "-C", "app", "test", "./..."], cwd=REPO_ROOT, check=False)
+        res = subprocess.run(["go", "-C", "app", "test", *plan.go_packages], cwd=REPO_ROOT, check=False)
         if res.returncode != 0:
             status = res.returncode
 

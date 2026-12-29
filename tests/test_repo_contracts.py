@@ -187,7 +187,7 @@ def test_ci_runs_the_go_strictness_wall(monkeypatch, tmp_path, changed) -> None:
     assert lint["run"] == "uv run --frozen python scripts/test_affected.py --go-lint-if-needed"
 
     def lint_failure(command, *, cwd, check):
-        assert command == ["bash", "scripts/go_lint.sh"]
+        assert command == ["bash", "scripts/go_lint.sh", "./..."]
         return subprocess.CompletedProcess(command, 1)
 
     monkeypatch.setattr(test_affected, "REPO_ROOT", tmp_path)
