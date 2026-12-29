@@ -34,8 +34,11 @@ _OPENS_NO_BROWSER_SQL = """
 
 
 def browser_calls_sql(table: str) -> str:
-    """One AI-conversation event table's browser calls of the last seven days."""
+    """One AI-conversation event table's browser calls of the last seven days.
+
+    CASE, not AND: Postgres would otherwise test every event for the exemptions first.
+    """
     return f"""
         SELECT source, session_id, occurred_at FROM @{table}
         WHERE occurred_at >= now() - interval '7 days' AND tool_name <> ''
-          AND ({_LOOKS_LIKE_A_CALL_SQL}) AND NOT ({_OPENS_NO_BROWSER_SQL})"""
+          AND CASE WHEN {_LOOKS_LIKE_A_CALL_SQL} THEN NOT ({_OPENS_NO_BROWSER_SQL}) END"""
