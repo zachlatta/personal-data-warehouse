@@ -47,6 +47,7 @@ solo app/internal/uploaders/plaid/ # links/unlinks banks and stores access token
 solo .intelligence/queue.txt # merge queue mode and solo rules
 solo .intelligence/landing.txt # rebase risk and built-file rules
 solo .intelligence/gates.yaml # required checks and deploy verification
+solo .intelligence/release.json # merge queue release checks and deploy verification
 solo .intelligence/environment.yaml # V2 container environment; a broken edit stops every new V2 run
 solo .github/workflows/ # CI checks and release workflows
 solo Dockerfile # Dagster/jobs production image

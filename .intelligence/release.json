@@ -1,0 +1,15 @@
+{
+  "Branch": "main",
+  "Lane": "production",
+  "Watch": "1m",
+  "Schema": [
+    "src/personal_data_warehouse/schema_upgrade.py",
+    "src/personal_data_warehouse/schema_migrations.py"
+  ],
+  "Ancestors": [],
+  "Preflight": "uv run --frozen pytest -q --unit-only tests/test_no_agent_output_tracked.py && uv run --frozen python -c \"import sys; sys.path.insert(0, 'scripts'); import contract_audit; found = contract_audit.repo_credentials(); sys.exit(None if found and not found.leaks else str(found))\"",
+  "CI": [],
+  "Conditional": {},
+  "Health": "https://personal-data-warehouse.zachlatta.com/version",
+  "Post": []
+}

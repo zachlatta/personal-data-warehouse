@@ -144,6 +144,7 @@ def test_auth_secret_breaking_migration_and_deploy_files_go_alone():
         # Deploy / release / queue config
         ".intelligence/queue.txt",
         ".intelligence/gates.yaml",
+        ".intelligence/release.json",
         ".intelligence/environment.yaml",
         ".github/workflows/python-tests.yml",
         "Dockerfile",
