@@ -337,8 +337,11 @@ func (t *proxyTool) Description() string {
 	}
 	return description
 }
-func (t *proxyTool) Surfaces() tool.Surface { return tool.SurfaceAll }
-func (t *proxyTool) RawInputSchema() any    { return t.definition.InputSchema }
+
+// UpstreamDescription is the description without the connection's name or a reminder.
+func (t *proxyTool) UpstreamDescription() string { return t.definition.Description }
+func (t *proxyTool) Surfaces() tool.Surface      { return tool.SurfaceAll }
+func (t *proxyTool) RawInputSchema() any         { return t.definition.InputSchema }
 func (t *proxyTool) InputSchema() (*jsonschema.Schema, error) {
 	raw, err := json.Marshal(t.definition.InputSchema)
 	if err != nil {
@@ -355,8 +358,9 @@ func (t *proxyTool) InputSchema() (*jsonschema.Schema, error) {
 var upstreamCallBudget = 60 * time.Second
 
 // Invoke answers the model: it refuses a tool that is for the card only, and
-// the result carries no _meta but ui (modelResult). RegisterMCP, whose caller
-// is the host that keeps both from the model, uses call instead.
+// the result carries no upstream _meta but ui (modelResult), and a browser's
+// carries PDW's reminder there. RegisterMCP, whose caller is the host that keeps
+// _meta and such a tool from the model, uses call instead.
 func (t *proxyTool) Invoke(ctx context.Context, input json.RawMessage) (any, bool, error) {
 	if mcpapps.CardOnly(t) {
 		return nil, true, &mcpapps.CardOnlyError{Tool: t.Name()}

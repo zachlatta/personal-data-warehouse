@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from personal_data_warehouse.agent_sessions_drive_ingest import raw_json
 from personal_data_warehouse.postgres import PostgresWarehouse
 from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.warehouse_source import warehouse_method_source
@@ -184,6 +185,44 @@ def test_narrowing_the_probes_hides_no_call_that_could_drive_a_browser(warehouse
         _event(warehouse, session, at=at, **event)
         rows = _health(warehouse)
         assert session in rows and rows[session]["finding"] == "no_record", session
+
+
+@pytest.mark.local_integration
+def test_a_probe_hides_no_other_call_in_its_event(warehouse) -> None:
+    """A batch is one event named after its first call, as Argon and Muse send it, and
+    a native tool goes by its own server's name in the input, not porygon_cua."""
+    at = datetime.now(tz=UTC) - timedelta(hours=1)
+
+    def batch(*calls: tuple[str, dict]) -> dict[str, str]:
+        return {"tool": calls[0][0], "raw": raw_json({"tool_calls": [{"args": args, "name": name} for name, args in calls]})}
+
+    cua, computer = "mcp__openai-cua__", "mcp__openai-computer-use__"
+    shell_probe, shell_call = ("run_command", {"CommandLine": LIST_APPS}), ("run_command", {"CommandLine": CALL})
+    counted = {
+        "native-native": batch((f"{cua}list_apps", {}), (f"{cua}click", {"x": 1})),
+        "native-shell1": batch((f"{cua}list_apps", {}), shell_call),
+        "shell-native1": batch(shell_probe, (f"{cua}click", {"x": 1})),
+        "turn-native-1": batch((f"{computer}turn_ended", {}), (f"{computer}js", {})),
+        "call-first-01": batch((f"{cua}click", {"x": 1}), (f"{cua}list_apps", {})),
+        "shell-shell-1": batch(shell_probe, shell_call),
+        "shell-native2": batch(shell_probe, ("mcp__openai_computer_use__screenshot", {})),
+        "shell-native3": batch(shell_probe, (f"{computer}click", {})),
+        "code-mode-001": {"tool": "exec", "raw": json.dumps({"input": f'await sh("{LIST_APPS}"); await tools.mcp__openai_cua__js({{}})'})},
+        # Nothing tells this batch of probes from the ones above by its name, so it stays.
+        "native-probes": batch((f"{cua}list_apps", {}), (f"{cua}list_apps", {})),
+    }
+    left_out = {
+        "alone-list-01": {"tool": f"{cua}list_apps", "raw": "{}"},
+        "alone-list-02": {"tool": "mcp__openai_computer_use__list_apps", "raw": "{}"},
+        "alone-turn-01": {"tool": f"{computer}turn_ended", "raw": "{}"},
+        "shell-turn-01": {"command": "pdw call porygon_cua__turn_ended --data '{}'"},
+        # The skill shares the native server's name; reading it calls nothing.
+        "skill-list-01": {"command": f"pdw call skills__skill_read --data '{{\"name\":\"openai-computer-use\"}}'; {LIST_APPS}"},
+        "shell-probes1": batch(shell_probe, shell_probe),
+    }
+    for session, event in {**counted, **left_out}.items():
+        _event(warehouse, session, at=at, **event)
+    assert set(_health(warehouse)) == set(counted)
 
 
 @pytest.mark.local_integration

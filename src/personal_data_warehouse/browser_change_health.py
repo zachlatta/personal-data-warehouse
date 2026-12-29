@@ -9,8 +9,10 @@ notice (PDW refuses it from an agent) and a Markdown file written with a call in
 agent the file is for has a transcript of its own, where its calls count.
 
 Anything that could be more than that stays in, because a hidden call is worse than an extra
-row: a command naming any other porygon_cua tool or only the connection, a batch of calls in
-one event, a shell command that writes the file, and a file that is not Markdown.
+row: a command naming any other porygon_cua tool or only the connection, or any tool of a
+native browser server, a shell command that writes the file, and a file that is not Markdown.
+A batch is one event, {"tool_calls": [...]}, named after its first call only, so neither that
+name nor a Markdown path in it says what the rest did.
 """
 
 from __future__ import annotations
@@ -24,9 +26,11 @@ _LOOKS_LIKE_A_CALL_SQL = """
 """
 
 _OPENS_NO_BROWSER_SQL = """
-    tool_name ~ '(porygon_cua|openai-cua|openai-computer-use)__(list_apps|turn_ended)$'
+    (tool_name ~ '(porygon_cua|openai-cua|openai-computer-use)__(list_apps|turn_ended)$'
+     AND strpos(tool_input_json, '"tool_calls"') = 0)
     OR (tool_name !~ '(porygon_cua|openai-cua|openai-computer-use)__'
-        AND tool_input_json !~ 'porygon_cua(?!__(list_apps|turn_ended)\\M)')
+        AND tool_input_json !~ 'porygon_cua(?!__(list_apps|turn_ended)\\M)'
+        AND tool_input_json !~ 'openai[-_](cua|computer[-_]use)__')
     OR (tool_name IN ('Write', 'Edit', 'write_file', 'edit_file')
         AND strpos(tool_input_json, '"tool_calls"') = 0
         AND tool_input_json ~ '"(file_path|Path)": ?"[^"\\\\]*[.]md"')

@@ -39,7 +39,8 @@ import (
 // the host hides it from the model, and is neither listed by `connections` nor
 // reached by connection_call; GET /api/tools and POST /api/tools/<name>, which
 // `pdw list` and `pdw call` use, treat it the same. Results there and from
-// connection_call carry no _meta but its ui part (mcpproxy/model_result.go).
+// connection_call carry no upstream _meta but its ui part
+// (mcpproxy/model_result.go), and PDW's own tool.ReminderMetaKey on a browser's.
 // This keeps card data out of a model's context; it is not a security
 // boundary: a client holding a PDW token can speak MCP itself.
 
@@ -99,7 +100,8 @@ type connectionCallInput struct {
 }
 
 // connectionCallOutput passes on what Invoke returns: the content blocks,
-// structured content and error flag are the upstream's, _meta only its ui part.
+// structured content and error flag are the upstream's, _meta its ui part and any
+// reminder PDW adds (tool.ReminderMetaKey).
 type connectionCallOutput struct {
 	Result *mcp.CallToolResult `json:"result"`
 }
@@ -115,7 +117,7 @@ func (o connectionCallOutput) MCPCallToolResult(isError bool) *mcp.CallToolResul
 
 const connectionsDescription = "List the connected upstream MCP servers (skills, tasks, other warehouses, deployment platforms) and their tools. These are live upstream calls with the owner's account, not warehouse queries, and they may write. With no arguments: every connection with its tool count, and a note saying why when it has none. With connection: that connection's tools with one-line summaries. With tool (<connection>__<tool>): the tool's description and input schema -- read it before the first connection_call."
 
-const connectionCallDescription = "Invoke one connected upstream MCP tool by its full name (<connection>__<tool>) with arguments shaped by the input_schema that connections returns. The upstream's own content, structured content and error flag are returned; of _meta only its ui part is, and a tool for the server's card only is refused. Writes execute upstream with the owner's account and are not retried; check the schema first rather than guessing argument names."
+const connectionCallDescription = "Invoke one connected upstream MCP tool by its full name (<connection>__<tool>) with arguments shaped by the input_schema that connections returns. The upstream's own content, structured content and error flag are returned; of _meta only its ui part is, beside a pdw/reminder that PDW adds to a browser result, and a tool for the server's card only is refused. Writes execute upstream with the owner's account and are not retried; check the schema first rather than guessing argument names."
 
 func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []tool.Tool {
 	byName := map[string]tool.Tool{}
@@ -177,7 +179,7 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 					return connectionsOutput{Connections: []connectionSummary{summary}}, nil
 				}
 				for _, t := range tools {
-					summary.Tools = append(summary.Tools, connectionToolSummary{Name: t.Name(), Summary: firstSentence(strings.TrimPrefix(t.Description(), "["+conn+"] "))})
+					summary.Tools = append(summary.Tools, connectionToolSummary{Name: t.Name(), Summary: connectionToolSummaryText(conn, t)})
 				}
 				return connectionsOutput{Connections: []connectionSummary{summary}, Next: "connections with tool: <name> for its input schema, then connection_call"}, nil
 			}
@@ -230,6 +232,15 @@ func connectionTools(proxied []tool.Tool, toolless []tool.ToollessConnection) []
 		},
 	}
 	return []tool.Tool{list, call}
+}
+
+// connectionToolSummaryText is the upstream's own first sentence: what PDW adds
+// to a browser tool's description would repeat on every line of a listing.
+func connectionToolSummaryText(conn string, t tool.Tool) string {
+	if upstream, ok := t.(interface{ UpstreamDescription() string }); ok {
+		return firstSentence(upstream.UpstreamDescription())
+	}
+	return firstSentence(strings.TrimPrefix(t.Description(), "["+conn+"] "))
 }
 
 func firstSentence(s string) string {

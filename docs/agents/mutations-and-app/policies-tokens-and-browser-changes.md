@@ -31,9 +31,10 @@ that have landed, and a session that drove some other browser appears only if it
 
 **The reminder** (`app/internal/mcpproxy/browser_reminder.go`): every `porygon_cua` tool but
 `list_apps` says to record, on the second line of its description and in the `pdw/reminder` key of
-a `/api/tools` result's `_meta`, never in what the page returned. `pdw call` leaves it in a JSON
-envelope and otherwise prints it to stderr after the output, except where stderr would join what a
-script parses: both streams on one pipe, or on one file after JSON.
+the `_meta` of a result from `/api/tools` or MCP `connection_call`, never in what the page
+returned. `pdw call` leaves it in a JSON envelope and otherwise prints it to stderr after the
+output, except where stderr would join what a script parses: both streams on one pipe, or on one
+file after JSON.
 
 **What the view leaves out** (`browser_change_health.py`): `list_apps`, `turn_ended`, and a lone
 Markdown file written with a call in its text, such as a handoff to another agent. Everything
@@ -41,12 +42,15 @@ ambiguous stays in.
 
 What neither can do:
 
-- The reminder reaches nobody through an MCP host beyond the description (a raw MCP result is not
-  touched, and hosts hide `_meta`), on a merged pipe, from an older CLI in text mode, or
-  through a script that drops stderr or keeps only part of the JSON. A browser server an agent runs
-  without PDW (`openai-cua`, `openai-computer-use`) gives none.
-- A call whose tool name is built wholly from variables, or made through a function or
-  script that an earlier call defined, is not matched; the call that defined it is. A Markdown file later run as a script is not counted when written.
+- An MCP host may hide `_meta` from the model, which then has only the description, and a
+  `<connection>__<tool>` called directly over MCP returns the upstream's result untouched.
+- The reminder is not shown on a merged pipe, by an older CLI in text mode, or through a script that
+  drops stderr or keeps only part of the JSON. A script that reads plain text from one file with
+  `2>&1` finds it as the last line.
+- A browser server an agent runs without PDW (`openai-cua`, `openai-computer-use`) gives none.
+- A call whose tool name is built wholly from variables, or made through a function or script that
+  an earlier call defined, is not matched; the call that defined it is. A Markdown file later run as
+  a script is not counted when written.
 - Code quoted in a shell command or a script file still counts as a call, so an extra row is
   possible. So is one for a session that only read a page.
 
