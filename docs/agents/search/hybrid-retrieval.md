@@ -52,6 +52,21 @@ uv run pytest tests/test_search_functions.py tests/test_search_text_dated.py \
   tests/test_postgres_warehouse.py tests/test_search_index.py tests/test_timeline.py
 ```
 
+### A BM25 scan is a statement of its own
+
+`to_bm25query(query, index)` names an index, but pg_textsearch holds the planner to that
+name only for a scan in the statement's own `ORDER BY`. For a scan inside a subquery or a
+`UNION` arm it checks the finished plan and raises *"query specifies index X but planner
+chose index Y"* if another index covering the rows looked cheaper. Which one looks cheaper
+moves with page counts, `ANALYZE`, and which indexes have written their newest rows to a
+segment. A session that ends by being terminated writes such segments, so a test database
+could differ from run to run with the same code and the same rows.
+
+So `search_text_pool_partition()` and the per-source branches run each scan with its own
+`EXECUTE` and count or collect its rows in a loop. Do not wrap one to number or join its
+rows (`test_every_bm25_scan_in_search_text_is_a_statement_of_its_own`,
+`test_every_scope_scans_the_index_it_names_whatever_the_planner_thinks_it_costs`).
+
 ### Conversation context: what `timeline.context()` returns
 
 A hit is one line. What makes it readable is the conversation it was said in — and for the

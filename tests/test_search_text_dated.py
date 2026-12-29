@@ -176,9 +176,6 @@ def _provision_history(warehouse: PostgresWarehouse) -> None:
     ]
     _insert(warehouse, old)
     _insert(warehouse, list(_recent_docs().values()))
-    # Deliberately not analyzed. On a corpus this small the partial BM25 indexes
-    # cost the planner as much as the whole one, it picks by creation order, and
-    # to_bm25query() raises when the index it names was not the one scanned.
 
 
 def _set_cap(
@@ -525,6 +522,50 @@ def test_a_short_date_filter_returns_the_hits_order_and_scores_of_the_scoring_ru
         assert tied and reordered
 
 
+def _write_segment(warehouse: PostgresWarehouse, *indexes: str) -> None:
+    """Move these indexes' newest rows to a segment, as a full memtable or a killed session does."""
+    for index in indexes:
+        ((moved,),) = warehouse._query(
+            "SELECT bm25_spill_index(c.oid::regclass::text) FROM pg_class AS c WHERE c.relname = %s", (index,)
+        )
+        assert moved, index
+
+
+PLANNER_STATES = {
+    # The planner reads an index's row count from its segments, and guesses while there are none.
+    "whole-index-in-a-segment": lambda wh: _write_segment(wh, "timeline_events_search_text_bm25_idx"),
+    "shards-in-segments": lambda wh: _write_segment(
+        wh, *search_functions.SEARCH_TEXT_GLOBAL_SHARD_INDEXES, "timeline_events_search_text_bm25_lowvol_idx"
+    ),
+    "analyzed": lambda wh: wh._command("ANALYZE @timeline_events"),
+}
+
+
+@pytest.mark.parametrize("state", PLANNER_STATES)
+def test_every_scope_scans_the_index_it_names_whatever_the_planner_thinks_it_costs(
+    seeded: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Which index looks cheapest changes with the statistics; which one is scanned must not.
+
+    pg_textsearch raises when a scan ran on another index than the one named.
+    """
+    _set_cap(seeded, monkeypatch, 0)
+
+    def run() -> dict[tuple, list[tuple]]:
+        # Every match is inside the limit, so rows of equal score cannot trade places over its edge.
+        return {
+            (scope, source): sorted(_search(seeded, SHORT, priorities=priorities, sources=sources))
+            for scope, priorities in SCOPES.items()
+            for source, sources in SOURCES.items()
+        }
+
+    before = run()
+    PLANNER_STATES[state](seeded)
+    assert run() == before
+    for sources in SOURCES.values():
+        assert _search(seeded, None, sources=sources, limit=10)
+
+
 @pytest.mark.parametrize("sources", [None, ["slack", "note"]], ids=["broad", "two-sources"])
 def test_a_huge_document_in_a_short_slice_is_a_hit_only_when_it_matches(
     seeded: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch, sources: list[str] | None
@@ -723,4 +764,13 @@ def test_the_dated_ceilings_are_in_the_search_signature(monkeypatch: pytest.Monk
     monkeypatch.setattr(warehouse, "pgvector_available", lambda: False, raising=False)
     before = warehouse._search_schema_signature()
     monkeypatch.setattr(search_functions, ceiling, 7)
+    assert warehouse._search_schema_signature() != before
+
+
+def test_the_scan_separator_is_in_the_search_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployed function splits its branches on it."""
+    warehouse = object.__new__(PostgresWarehouse)
+    monkeypatch.setattr(warehouse, "pgvector_available", lambda: False, raising=False)
+    before = warehouse._search_schema_signature()
+    monkeypatch.setattr(search_functions, "SEARCH_TEXT_SCAN_SEPARATOR", "/* other */")
     assert warehouse._search_schema_signature() != before

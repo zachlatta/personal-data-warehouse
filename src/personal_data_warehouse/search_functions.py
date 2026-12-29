@@ -158,6 +158,15 @@ SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME = 5
 SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS: tuple[int, ...] = tuple(
     30 + shard for shard in range(SEARCH_TEXT_POOL_SHARDS)
 )
+# Between the scans of one source branch, which run as separate statements.
+# to_bm25query() names an index, but pg_textsearch makes the planner use it only
+# for a scan in the statement's own ORDER BY. For a scan inside a subquery it
+# only checks the finished plan, and raises "query specifies index X but planner
+# chose index Y" when another index covering the rows looked cheaper. That
+# depends on page counts, on statistics and on which indexes have written their
+# newest rows to a segment, so the same search passes one minute and fails the
+# next. No BM25 scan here may be a subquery or an arm of a UNION.
+SEARCH_TEXT_SCAN_SEPARATOR = "\n/* next scan */\n"
 SEARCH_TEXT_GLOBAL_SHARD_INDEXES: tuple[str, ...] = tuple(
     f"timeline_events_search_text_bm25_shard{shard}_idx"
     for shard in range(SEARCH_TEXT_POOL_SHARDS)
@@ -819,6 +828,7 @@ class SearchFunctions:
                 str(SEARCH_TEXT_BROAD_PER_BRANCH_CAP),
                 str(SEARCH_TEXT_BROAD_POOL),
                 str(SEARCH_TEXT_BROAD_SMALL_POOL),
+                SEARCH_TEXT_SCAN_SEPARATOR,
                 str(SEARCH_TEXT_DATED_SLICE_CAP),
                 str(SEARCH_TEXT_DATED_SLICE_BYTES),
                 repr(SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS),
@@ -932,15 +942,15 @@ class SearchFunctions:
                 if source == "google_drive":
                     where_sql += f" AND {SEARCH_DRIVE_EXCLUSION_SQL}"
                 return (
-                    f"( SELECT '{source}'::text AS source, {subsource} AS subsource, "
+                    f"SELECT '{source}'::text AS source, {subsource} AS subsource, "
                     "t.context AS context, t.actor AS who, t.occurred_at AS occurred_at, "
                     "COALESCE(t.source_pk->>'account', t.metadata->>'account', '') AS account, "
-                    "t.adapter || ':' || t.event_id AS ref, t.search_text AS text, "
+                    "t.adapter || ':' || t.event_id AS ref, @search_text_preview(t.search_text, %1$L) AS text, "
                     f"{score_expr} AS score, t.title AS title, "
                     "t.source_table AS source_table, t.source_pk AS source_pk, "
                     "t.priority::text AS priority "
                     "FROM @timeline_events t "
-                    f"WHERE {where_sql} ORDER BY {rank} LIMIT %2$s )"
+                    f"WHERE {where_sql} ORDER BY {rank} LIMIT %2$s"
                 )
 
             if source in SEARCH_TEXT_HIGH_VOLUME_SOURCES:
@@ -953,7 +963,7 @@ class SearchFunctions:
                     )
                     for shard, index_name in enumerate(high_volume_indexes)
                 ]
-                return (source, " UNION ALL ".join(shard_scans))
+                return (source, SEARCH_TEXT_SCAN_SEPARATOR.join(shard_scans))
             return (source, _single_scan(low_volume_index))
 
         branches = [branch(*definition) for definition in SEARCH_SOURCE_DEFS]
@@ -1031,9 +1041,9 @@ class SearchFunctions:
         # planner picked, including the seq-scan-and-sort plan a small or new
         # table gets. The helper returns a garbage constant on exactly that
         # plan, which is why tests/test_postgres_warehouse.py bans it.
-        # `row_number() OVER ()` numbers rows in the order its input produces
-        # them; the input is an ORDER BY ... LIMIT subquery, which cannot be
-        # pulled up and which no window without PARTITION BY/ORDER BY re-sorts.
+        # search_text_pool_partition() counts the rows as the scan returns them.
+        # A row_number() around the scan would make the scan a subquery, whose
+        # index the planner is free to change (SEARCH_TEXT_SCAN_SEPARATOR).
         def pool_partition(
             adapter_sql: str,
             index_name: str,
@@ -1043,13 +1053,11 @@ class SearchFunctions:
         ) -> str:
             rank = f"t.search_text <@> to_bm25query(query, '{index_name}')"
             return (
-                "( SELECT p.adapter, p.event_id, p.source, "
-                f"{part} AS part, row_number() OVER () AS pool_rank "
-                "FROM ( SELECT t.adapter, t.event_id, "
-                f"{pool_source_case} AS source "
+                "SELECT t.adapter, t.event_id, "
+                f"{pool_source_case} AS source, {part} AS part "
                 "FROM @timeline_events t "
                 f"WHERE {pool_where} AND {adapter_sql}{extra_where} "
-                f"ORDER BY {rank} LIMIT {limit} ) p )"
+                f"ORDER BY {rank} LIMIT {limit}"
             )
 
         def two_partition_pool(
@@ -1291,7 +1299,13 @@ class SearchFunctions:
                     RAISE EXCEPTION 'search_text_pool_partition: no partition %', partition_number;
                 END IF;
                 -- One-shot: the query reaches the planner as a literal.
-                RETURN QUERY EXECUTE format(partition_sql, query) USING priorities, since;
+                pool_rank := 0;
+                FOR adapter, event_id, source, part IN
+                    EXECUTE format(partition_sql, query) USING priorities, since
+                LOOP
+                    pool_rank := pool_rank + 1;
+                    RETURN NEXT;
+                END LOOP;
             END;
             $partition$;
             CREATE OR REPLACE FUNCTION @search_text_pool(
@@ -2000,6 +2014,8 @@ class SearchFunctions:
                 branch_source text;
                 requested_priority text;
                 branch text;
+                scan_sql text;
+                scan_hit @search_text_hit;
                 branch_idx integer;
                 hits @search_text_hit[] := '{}';
                 -- Broad-path pool, carried as parallel arrays: the scans need
@@ -2223,19 +2239,17 @@ class SearchFunctions:
                     branch := active_branch_sqls[branch_idx];
                     executed_branches := executed_branches + 1;
                     BEGIN
-                        EXECUTE format(
-                            'SELECT array_agg(ROW(x.source, x.subsource, x.context, '
-                            'x.who, x.occurred_at, x.account, x.ref, """
-            + preview_fn_sql
-            + r"""(x.text, %1$L), x.score, x.title, '
-                            'x.source_table, x.source_pk, x.priority)::"""
-            + hit_type_sql
-            + r""") FROM (' || branch || ') x',
-                            query, per_branch_limit, since, priorities
-                        ) INTO branch_hits;
-                        IF branch_hits IS NOT NULL THEN
-                            hits := hits || branch_hits;
-                        END IF;
+                        branch_hits := '{}';
+                        FOREACH scan_sql IN ARRAY string_to_array(branch, $sep$"""
+            + SEARCH_TEXT_SCAN_SEPARATOR
+            + r"""$sep$) LOOP
+                            FOR scan_hit IN
+                                EXECUTE format(scan_sql, query, per_branch_limit, since, priorities)
+                            LOOP
+                                branch_hits := branch_hits || scan_hit;
+                            END LOOP;
+                        END LOOP;
+                        hits := hits || branch_hits;
                     EXCEPTION WHEN OTHERS THEN
                         -- A branch failure must never be silent: an empty
                         -- result that is really a broken branch reads as "no

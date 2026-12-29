@@ -3039,22 +3039,19 @@ def test_search_text_sources_filter_skips_unrequested_branches() -> None:
     assert "CONTINUE;" in sql
 
 
-def test_search_text_casts_branch_rows_to_the_physical_hit_type() -> None:
-    # The per-branch row cast is built inside a SQL string literal, which the
-    # relation qualifier deliberately does not rewrite, so it must already be
-    # schema-qualified. An unqualified `::search_text_hit` there resolved —
-    # through the function's own pinned search_path, whose last entry is public
-    # — to the pre-reorganization public.search_text_hit type. Every branch then
-    # silently depended on a legacy leftover, and sweeping that leftover emptied
-    # all of them at once, because the per-branch guard swallows the type lookup
-    # error exactly like it swallowed the missing BM25 index before it.
+def test_search_text_reads_branch_rows_into_the_physical_hit_type() -> None:
+    # An unqualified `search_text_hit` resolved — through the function's own
+    # pinned search_path, whose last entry is public — to the pre-reorganization
+    # public.search_text_hit type. Every branch then silently depended on a
+    # legacy leftover, and sweeping that leftover emptied all of them at once,
+    # because the per-branch guard swallows the type lookup error exactly like
+    # it swallowed the missing BM25 index before it.
     sql = _search_text_function_sql()
 
-    assert '::"timeline"."text_hit"' in sql, (
-        "search_text()'s EXECUTE'd branch cast must name the physical hit type"
-    )
-    assert "::search_text_hit" not in sql, (
-        "an unqualified hit-type cast resolves to the legacy public copy, not the search schema"
+    assert "scan_hit @search_text_hit;" in sql, "a branch's rows must be read into the qualified hit type"
+    assert re.search(r"FOR scan_hit IN\s+EXECUTE format\(scan_sql, query, per_branch_limit, since, priorities\)", sql)
+    assert not re.search(r"(?<![@\w])search_text_hit\b", re.sub(r"--[^\n]*", "", sql)), (
+        "an unqualified hit type resolves to the legacy public copy, not the search schema"
     )
 
 
@@ -8712,20 +8709,35 @@ def test_search_text_broad_pool_forces_the_index_ordered_plan() -> None:
     # The scans themselves run in search_text_pool_partition on parallel
     # workers, which inherit the hint from the session that launched them.
     scoped = _search_text_pool_partitions_sql()
-    # The one window allowed under the hint is the bare `row_number() OVER ()`
-    # that captures each partition's scan ordinal. It carries no PARTITION BY
-    # and no ORDER BY, so it needs no sort and cannot be the plan the disabled
-    # sort would have broken -- it reads its input in the order the
-    # index-ordered scan produced it.
-    for window in re.findall(r"OVER \([^)]*\)", scoped):
-        assert window == "OVER ()", (
-            "only an unordered, unpartitioned window may run while enable_sort "
-            f"is off; found {window}"
-        )
-    assert "row_number() OVER ()" in scoped, (
+    # No window at all may run there: one around the scan would make the scan a
+    # subquery, and then the planner may use another index than the one named.
+    assert "OVER (" not in scoped
+    sql = sql[sql.index("CREATE OR REPLACE FUNCTION @search_text_pool_partition(") :]
+    loop = sql[: sql.index("$partition$;")].split("EXECUTE format(partition_sql, query)")[1]
+    assert "pool_rank := pool_rank + 1;" in loop and "RETURN NEXT;" in loop, (
         "the pooled scan must capture its ordinal, which is what lets the "
         "ranking stage rank without recomputing the bm25 operator per row"
     )
+
+
+def test_every_bm25_scan_in_search_text_is_a_statement_of_its_own() -> None:
+    """pg_textsearch holds the planner to the named index only at a statement's top level.
+
+    Inside a subquery or a UNION arm it checks the finished plan instead and
+    raises when another index looked cheaper.
+    """
+    sql = _search_text_function_sql()
+    partitions = re.findall(r"\$part\$(.*?)\$part\$", sql, re.DOTALL)
+    branches = re.findall(r"\$b\$(.*?)\$b\$", sql, re.DOTALL)
+    assert partitions and branches
+    scans = [*partitions, *(s for b in branches for s in b.split(search_functions.SEARCH_TEXT_SCAN_SEPARATOR))]
+    for scan in scans:
+        assert scan.startswith("SELECT ") and scan.count("ORDER BY t.search_text <@> to_bm25query(") == 1, scan
+        order_by = scan.index("ORDER BY t.search_text <@>")
+        outside = re.sub(r"'[^']*'", "", scan[:order_by])
+        assert outside.count("(") == outside.count(")") and "UNION" not in scan, scan
+    # The two loops above are every BM25 scan there is.
+    assert sql.count("ORDER BY t.search_text <@>") == len(scans)
 
 
 def test_search_text_broad_pool_keeps_the_per_source_floor() -> None:
@@ -9420,7 +9432,7 @@ def test_search_text_pool_is_one_shot_dynamic_sql_with_the_query_inlined() -> No
     # Broad fallback (2) + global shards (3) + attention (shards+1) + agent work (shards+1).
     partitions = 2 + search_functions.SEARCH_TEXT_POOL_SHARDS + 2 * (search_functions.SEARCH_TEXT_POOL_SHARDS + 1)
     assert pool.count("to_bm25query(%1$L,") == partitions, "every partition inlines the query"
-    assert "RETURN QUERY EXECUTE format(partition_sql, query) USING priorities, since;" in sql
+    assert "EXECUTE format(partition_sql, query) USING priorities, since" in sql
     assert "($1 IS NULL OR t.priority::text = ANY ($1))" in pool
     assert "($2 IS NULL OR t.occurred_at >= $2)" in pool
     assert "(priorities IS NULL OR" not in pool and "(since IS NULL OR" not in pool

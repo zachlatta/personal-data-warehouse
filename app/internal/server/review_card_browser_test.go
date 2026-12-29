@@ -166,37 +166,56 @@ func (c *framedCard) signedOut(message string) {
 		!says("draft") && !says("Friend") && !says("another-agent") && !editor() && !button("Approve") && !button("Reject") && !button("Edit")`)
 }
 
+// cardMessage is one message the chat's page has had.
+type cardMessage struct {
+	Origin string
+	// Ours is whether the browser named the card's frame as the sender.
+	Ours bool
+	Data struct {
+		JSONRPC string `json:"jsonrpc"`
+		Method  string
+		Params  map[string]any
+		ID      any
+	}
+}
+
+const sizeChanged = "ui/notifications/size-changed"
+
+// problem says what is wrong with a message, "" when a card may send it. The
+// card tells its height whenever that changes, so such a notice can come at any
+// moment, even when the browser no longer ties it to the frame it came from.
+// It still has to come from PDW, exact in shape and in bounds.
+func (m cardMessage) problem() string {
+	keys := []string{}
+	for key := range m.Data.Params {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	want := map[string][]string{sizeChanged: {"height"}, "ui/open-link": {"url"}, "pdw/request-changed": {"id", "status"}}[m.Data.Method]
+	if m.Origin != cardPDWOrigin || (!m.Ours && m.Data.Method != sizeChanged) || m.Data.JSONRPC != "2.0" || m.Data.ID != nil || want == nil || !slices.Equal(keys, want) {
+		return fmt.Sprintf("unexpected message %+v", m)
+	}
+	if m.Data.Method == sizeChanged {
+		if height, ok := m.Data.Params["height"].(float64); !ok || height < 40 || height > 1400 {
+			return fmt.Sprintf("height %v", m.Data.Params["height"])
+		}
+	}
+	return ""
+}
+
 // told returns the params of each message of one kind the chat has had, after
 // checking everything it has had: from the card, exact in shape, in bounds.
 func (c *framedCard) told(method string) []map[string]any {
 	c.t.Helper()
 	raw, _ := json.Marshal(c.page.Eval("got"))
-	var messages []struct {
-		Origin string
-		Ours   bool
-		Data   struct {
-			JSONRPC string `json:"jsonrpc"`
-			Method  string
-			Params  map[string]any
-			ID      any
-		}
-	}
+	var messages []cardMessage
 	if err := json.Unmarshal(raw, &messages); err != nil {
 		c.t.Fatal(err)
 	}
 	var found []map[string]any
 	for _, m := range messages {
-		keys := []string{}
-		for key := range m.Data.Params {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		want := map[string][]string{"ui/notifications/size-changed": {"height"}, "ui/open-link": {"url"}, "pdw/request-changed": {"id", "status"}}[m.Data.Method]
-		if m.Origin != cardPDWOrigin || !m.Ours || m.Data.JSONRPC != "2.0" || m.Data.ID != nil || want == nil || !slices.Equal(keys, want) {
-			c.t.Errorf("unexpected message %+v", m)
-		}
-		if height, ok := m.Data.Params["height"].(float64); ok && (height < 40 || height > 1400) {
-			c.t.Errorf("height %v", height)
+		if problem := m.problem(); problem != "" {
+			c.t.Error(problem)
 		}
 		if m.Data.Method == method {
 			found = append(found, m.Data.Params)
@@ -312,6 +331,54 @@ func TestTheFramedCardDecidesInABrowser(t *testing.T) {
 			c.inFrame("no such request", "says('PDW has no such request.')")
 			c.page.NoProblems(screen)
 		})
+	}
+}
+
+// A height notice the browser does not tie to the card's frame is no surprise.
+// Here it comes from a second card beside the first.
+func TestAHeightNoticeIsExpectedAtAnyMomentInABrowser(t *testing.T) {
+	t.Parallel()
+	c := openFramedCard(t, browsertest.Open, messageRequest("req-1", "slack"))
+	c.show("req-1")
+	c.hasHeight()
+	c.page.Eval("(() => { frame.after(frame.cloneNode()); })()")
+	c.page.WaitFor("a height from elsewhere", "got.some((m) => !m.ours && m.data?.method === '"+sizeChanged+"')")
+	c.told("")
+}
+
+// Only that notice is let through, and only when it is what a card sends.
+func TestAnyOtherUnexpectedMessageIsAProblem(t *testing.T) {
+	t.Parallel()
+	const height, changed = `{"jsonrpc":"2.0","method":"ui/notifications/size-changed","params":{"height":683}}`, `{"jsonrpc":"2.0","method":"pdw/request-changed","params":{"id":"a","status":"approved"}}`
+	const link = `{"jsonrpc":"2.0","method":"ui/open-link","params":{"url":"https://site.example.net/"}}`
+	for _, tc := range []struct {
+		name, origin string
+		ours         bool
+		data         string
+		fine         bool
+	}{
+		{"a height", cardPDWOrigin, true, height, true},
+		{"a height with no known frame", cardPDWOrigin, false, height, true},
+		{"a change", cardPDWOrigin, true, changed, true},
+		{"a link", cardPDWOrigin, true, link, true},
+		{"a change with no known frame", cardPDWOrigin, false, changed, false},
+		{"a link with no known frame", cardPDWOrigin, false, link, false},
+		{"a height from another site", "https://other.example.net", false, height, false},
+		{"a height from no site", "null", false, height, false},
+		{"a height with an id", cardPDWOrigin, false, strings.Replace(height, `"method"`, `"id":1,"method"`, 1), false},
+		{"a height and more", cardPDWOrigin, false, strings.Replace(height, `683`, `683,"width":1`, 1), false},
+		{"a height out of bounds", cardPDWOrigin, false, strings.Replace(height, "683", "1401", 1), false},
+		{"a height that is no number", cardPDWOrigin, true, strings.Replace(height, "683", `"683"`, 1), false},
+		{"another protocol", cardPDWOrigin, true, strings.Replace(height, "2.0", "1.0", 1), false},
+		{"another method", cardPDWOrigin, true, strings.Replace(height, "size-changed", "initialized", 1), false},
+	} {
+		m := cardMessage{Origin: tc.origin, Ours: tc.ours}
+		if err := json.Unmarshal([]byte(tc.data), &m.Data); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.problem(); (got == "") != tc.fine {
+			t.Errorf("%s: problem %q", tc.name, got)
+		}
 	}
 }
 
