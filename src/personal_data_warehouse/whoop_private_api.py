@@ -7,9 +7,10 @@ including the dead ends that published write-ups will send you down.
 
 Three things in here are load-bearing and look wrong until you know why:
 
-* **Refresh is Cognito's ``InitiateAuth``, sent to WHOOP's own v3 proxy.** It is
-  the request WHOOP's web login library makes. Cognito itself refuses it: the
-  app client has a secret that only the proxy holds.
+* **Refresh is Cognito's ``InitiateAuth``, sent to WHOOP's own v3 proxy.** The
+  body is the one WHOOP's web login library sends; the headers are ours (see
+  ``_default_http``) and differ from the web page's. Cognito itself refuses the
+  call: the app client has a secret that only the proxy holds.
 * **``bearer`` is lowercase** and every request carries ``apiVersion=7``, which
   is what the app sends.
 * **``metrics-service`` accepts only ``step`` 6, 60 or 600.** Anything else is
