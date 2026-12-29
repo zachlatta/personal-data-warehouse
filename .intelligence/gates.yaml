@@ -9,9 +9,9 @@ deploy_version_url: https://personal-data-warehouse.zachlatta.com/version
 deploy_timeout: 20m
 deploy_on_failure: report
 checks:
-  # This repository is public: no credential in its files or the week's commits, and no agent output.
+  # This repository is public: no credential in its files or outgoing commits, and no agent output.
   - name: public
-    run: uv run --frozen pytest -q --unit-only tests/test_no_agent_output_tracked.py && uv run --frozen python -c "import sys; sys.path.insert(0, 'scripts'); import contract_audit; found = contract_audit.repo_credentials(); sys.exit(None if found and not found.leaks else str(found))"
+    run: uv run --frozen pytest -q --unit-only tests/test_no_agent_output_tracked.py && uv run --frozen python -c "import sys; sys.path.insert(0, 'scripts'); import contract_audit; found = contract_audit.repo_credentials(outgoing_only=True); sys.exit(None if found and not found.leaks else str(found))"
     timeout: 10m
     public: true
   - name: go-lint

@@ -1197,27 +1197,61 @@ class RepoScan:
     fakes: tuple[str, ...]
 
 
-_REPO_SCANS: dict[Path, RepoScan | None] = {}
+_REPO_SCANS: dict[tuple[Path, bool], RepoScan | None] = {}
 _REPO_SCAN_LOCK = threading.Lock()
 
 
-def repo_credentials(root: Path = REPO_ROOT) -> RepoScan | None:
-    """Credentials in the current files and the week's commits, scanned once per
-    run. Names files and kinds of credential, never a value."""
+def repo_credentials(root: Path = REPO_ROOT, *, outgoing_only: bool = False) -> RepoScan | None:
+    """Credentials in the current files and recent/outgoing commits, scanned once
+    per run. Names files and kinds of credential, never a value."""
+    key = (root, outgoing_only)
     with _REPO_SCAN_LOCK:
-        if root not in _REPO_SCANS:
-            _REPO_SCANS[root] = _scan_repo(root)
-        return _REPO_SCANS[root]
+        if key not in _REPO_SCANS:
+            _REPO_SCANS[key] = _scan_repo(root, outgoing_only=outgoing_only)
+        return _REPO_SCANS[key]
 
 
-def _scan_repo(root: Path) -> RepoScan | None:
+def _has_origin_main(root: Path) -> bool:
+    r = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    return r.returncode == 0
+
+
+def _git_log_patches(root: Path, *, outgoing_only: bool) -> str:
+    base_args = [
+        "git", "-C", str(root), "log",
+        "-p", "--unified=0", "--no-color", "--no-ext-diff", "--format=%x00%B%x00",
+    ]
+    if outgoing_only and _has_origin_main(root):
+        return subprocess.run(
+            [*base_args, "origin/main..HEAD"],
+            capture_output=True, text=True, errors="replace", check=True, timeout=60,
+        ).stdout
+    try:
+        return subprocess.run(
+            [*base_args, "--since=7.days"],
+            capture_output=True, text=True, errors="replace", check=True, timeout=60,
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        # V2 gate/train containers run offline in --filter=blob:none partial clones where
+        # historical blobs before origin/main are absent from the local object store.
+        if "promisor" in (exc.stderr or "").lower() and _has_origin_main(root):
+            return subprocess.run(
+                [*base_args, "origin/main..HEAD"],
+                capture_output=True, text=True, errors="replace", check=True, timeout=60,
+            ).stdout
+        raise
+
+
+def _scan_repo(root: Path, *, outgoing_only: bool = False) -> RepoScan | None:
     try:
         tracked = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
                                  capture_output=True, text=True, check=True, timeout=30).stdout.split("\0")
-        log = subprocess.run(
-            ["git", "-C", str(root), "log", "--since=7.days", "-p", "--unified=0", "--no-color", "--no-ext-diff",
-             "--format=%x00%B%x00"],
-            capture_output=True, text=True, errors="replace", check=True, timeout=60).stdout
+        log = _git_log_patches(root, outgoing_only=outgoing_only)
     except (OSError, subprocess.SubprocessError):
         return None
     found: dict[str, set[str]] = defaultdict(set)

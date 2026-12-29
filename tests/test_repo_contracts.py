@@ -1482,3 +1482,77 @@ def test_postgres_py_does_not_grow_back() -> None:
         "inherits, as finance_views.py does, and list it in tests/warehouse_source.py. If the code must be in "
         "postgres.py (a table spec, an ensure method), move at least as many lines out in the same change."
     )
+
+
+def test_repo_credentials_works_offline_in_partial_clone_and_catches_outgoing_leaks(tmp_path: Path) -> None:
+    """V2 gate/train containers run offline in --filter=blob:none partial clones.
+
+    git log --since=7.days -p fails with a promisor-remote error on historical
+    blobs not checked out locally. Scanning outgoing commits (origin/main..HEAD)
+    plus tracked files must work offline and still catch leaks in outgoing history.
+    """
+    import subprocess
+    from scripts import contract_audit
+
+    origin = tmp_path / "origin.git"
+    seed = tmp_path / "seed"
+    clone = tmp_path / "clone"
+    git_env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+    }
+
+    def run_git(cwd: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(cwd), *args], check=True, env=git_env, capture_output=True)
+
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, env=git_env, capture_output=True)
+    subprocess.run(["git", "-C", str(origin), "config", "uploadpack.allowFilter", "true"], check=True, env=git_env)
+    subprocess.run(["git", "clone", str(origin), str(seed)], check=True, env=git_env, capture_output=True)
+    (seed / "old.txt").write_text("v1\n", encoding="utf-8")
+    run_git(seed, "add", "old.txt")
+    run_git(seed, "commit", "-m", "initial commit")
+    # Overwrite old.txt so the v1 blob is historical and absent from a blob:none clone.
+    (seed / "old.txt").write_text("v2\n", encoding="utf-8")
+    run_git(seed, "add", "old.txt")
+    run_git(seed, "commit", "-m", "second commit")
+    run_git(seed, "push", "-u", "origin", "main")
+
+    subprocess.run(
+        ["git", "clone", "--filter=blob:none", f"file://{origin}", str(clone)],
+        check=True,
+        env=git_env,
+        capture_output=True,
+    )
+    # Break the promisor remote to simulate an offline V2 container.
+    run_git(clone, "remote", "set-url", "origin", f"file://{tmp_path / 'missing-remote.git'}")
+
+    # Clean outgoing commit succeeds offline for both outgoing_only=True and default fallback.
+    (clone / "clean.txt").write_text("hello\n", encoding="utf-8")
+    run_git(clone, "add", "clean.txt")
+    run_git(clone, "commit", "-m", "clean change")
+
+    scan_out = contract_audit.repo_credentials(clone, outgoing_only=True)
+    assert scan_out is not None
+    assert scan_out.leaks == ()
+    assert scan_out.commits == 1
+
+    scan_fallback = contract_audit.repo_credentials(clone)
+    assert scan_fallback is not None
+    assert scan_fallback.leaks == ()
+
+    # A secret added in an outgoing commit and removed in a later outgoing commit is still caught.
+    (clone / "app.py").write_text("token = 'ghp_" + "Ab12Cd34Ef56" * 3 + "'\n", encoding="utf-8")
+    run_git(clone, "add", "app.py")
+    run_git(clone, "commit", "-m", "accidentally add token")
+    (clone / "app.py").write_text("token = ''\n", encoding="utf-8")
+    run_git(clone, "add", "app.py")
+    run_git(clone, "commit", "-m", "remove token")
+
+    contract_audit._REPO_SCANS.clear()
+    scan_leak = contract_audit.repo_credentials(clone, outgoing_only=True)
+    assert scan_leak is not None
+    assert any("app.py" in leak for leak in scan_leak.leaks), scan_leak
+
