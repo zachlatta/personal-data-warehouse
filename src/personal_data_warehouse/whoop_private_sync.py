@@ -77,6 +77,14 @@ from personal_data_warehouse.whoop_private_api import (
     WhoopPrivateTokenExpiringError,
     redact_private,
 )
+from personal_data_warehouse.whoop_private_renewal import (
+    WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT,
+    WHOOP_PRIVATE_EARLY_REFRESH_PREFIX,
+    WHOOP_PRIVATE_EARLY_REFRESH_REFUSED,
+    WHOOP_PRIVATE_EARLY_REFRESH_STARTED,
+    WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED,
+    WHOOP_PRIVATE_STATUS_ACTION_REQUIRED,
+)
 from personal_data_warehouse.whoop_private_stress import parse_whoop_stress_samples
 from personal_data_warehouse.whoop_sync import (
     EPOCH_UTC,
@@ -139,24 +147,9 @@ WHOOP_PRIVATE_OUTAGE_AFTER = timedelta(hours=1)
 
 WHOOP_PRIVATE_STATUS_OK = "ok"
 WHOOP_PRIVATE_STATUS_FAILED = "failed"
-WHOOP_PRIVATE_STATUS_ACTION_REQUIRED = "action_required"
 #: Deliberately NOT one of pipeline_health's error statuses: being rate limited
 #: is a clean early end to a run, not a failure to page on.
 WHOOP_PRIVATE_STATUS_RATE_LIMITED = "rate_limited"
-
-#: A newly published login is refreshed once on its first sync, so a refusal is
-#: known in minutes instead of when the access token expires a day later. The
-#: try has its own row in ops.whoop_private_sync_state, named by the refresh
-#: token's hash. Its account is empty because the token, not the label it was
-#: published under, is what may be tried only once.
-WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT = ""
-WHOOP_PRIVATE_EARLY_REFRESH_PREFIX = "early_refresh:"
-#: Written before the request, so a run that dies in it has still used the try.
-WHOOP_PRIVATE_EARLY_REFRESH_STARTED = "started"
-#: Neither is one of pipeline_health's error statuses: the access token still
-#: works, and no sign-in is needed until the normal refresh is refused too.
-WHOOP_PRIVATE_EARLY_REFRESH_REFUSED = "refused_while_fresh"
-WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED = "unanswered"
 
 #: metrics-service accepts only 6/60/600, and serves 6 for any window. This is
 #: the ONE grain the heart-rate series is stored at; changing it changes
@@ -307,8 +300,8 @@ def whoop_private_reauthorization_skip_reason(
     return (
         "WHOOP private session was rejected; skipping repeated API calls for the "
         f"same dead credential. To repair it, {PUBLISH_SESSION_HINT}. Sync resumes "
-        "automatically once a different session is published; /pipelines stays in "
-        "attention until a successful sync clears this state."
+        "automatically once a different session is published; /pipelines reads "
+        "failing until then."
     )
 
 
@@ -954,6 +947,8 @@ class WhoopPrivateSyncRunner:
         #: Each collection's stored covered_until. A collection sets its own
         #: once its windows are read, so every other way out keeps the old mark.
         self._covered_until: dict[str, datetime] = {}
+        #: The login in use has an early refresh recorded as refused.
+        self._early_refusal_stands = False
 
     # -- entry point ---------------------------------------------------
 
@@ -1017,6 +1012,7 @@ class WhoopPrivateSyncRunner:
         early_refresh = state_by_key.get(early_refresh_key(session.refresh_token))
         if early_refresh and early_refresh.get("status") == WHOOP_PRIVATE_EARLY_REFRESH_REFUSED:
             session = replace(session, refresh_refused=True)
+            self._early_refusal_stands = True
         client = self._build_client(config, session)
         if (
             early_refresh is None
@@ -2206,6 +2202,12 @@ class WhoopPrivateSyncRunner:
                 refresh_token_sha256=whoop_private_credential_sha256(rotated.refresh_token),
                 updated_at=self._now(),
             )
+            if self._early_refusal_stands and rotated.refresh_token == held["refresh_token"]:
+                # The refusal is filed under this same token, and is no longer true.
+                self._record_early_refresh(
+                    rotated.refresh_token, WHOOP_PRIVATE_STATUS_OK, outcome="same_refresh_token"
+                )
+            self._early_refusal_stands = False
             held["refresh_token"] = rotated.refresh_token
             self._credential_sha256 = whoop_private_rejection_fingerprint(rotated.refresh_token)
 
@@ -2226,20 +2228,9 @@ class WhoopPrivateSyncRunner:
 
         Whatever WHOOP answers, the run goes on: the access token is still good.
         """
-        _, collection = early_refresh_key(session.refresh_token)
 
         def record(status: str, *, outcome: str = "early_refresh", error: str = "") -> None:
-            self._insert_state(
-                account=WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT,
-                collection=collection,
-                watermark_updated_at=EPOCH_UTC,
-                last_sync_type=outcome,
-                status=status,
-                error=truncate_error(error),
-                updated_at=self._now(),
-                credential_sha256=whoop_private_credential_sha256(session.refresh_token),
-                collection_signature="",
-            )
+            self._record_early_refresh(session.refresh_token, status, outcome=outcome, error=error)
 
         record(WHOOP_PRIVATE_EARLY_REFRESH_STARTED)
         try:
@@ -2247,6 +2238,7 @@ class WhoopPrivateSyncRunner:
         except WhoopPrivateRefreshRefusedError as error:
             reason = f"refused while fresh: {error.refusal}"
             record(WHOOP_PRIVATE_EARLY_REFRESH_REFUSED, error=reason)
+            self._early_refusal_stands = True
             self._logger.warning(
                 "WHOOP private early refresh %s; syncing on with the access token, which is good until %s",
                 reason,
@@ -2268,6 +2260,20 @@ class WhoopPrivateSyncRunner:
             "yes" if changed else "no",
         )
         return rotated
+
+    def _record_early_refresh(self, refresh_token: str, status: str, *, outcome: str, error: str = "") -> None:
+        account, collection = early_refresh_key(refresh_token)
+        self._insert_state(
+            account=account,
+            collection=collection,
+            watermark_updated_at=EPOCH_UTC,
+            last_sync_type=outcome,
+            status=status,
+            error=truncate_error(error),
+            updated_at=self._now(),
+            credential_sha256=whoop_private_credential_sha256(refresh_token),
+            collection_signature="",
+        )
 
     def _insert_state(self, **row) -> None:
         row.setdefault("credential_sha256", self._credential_sha256)

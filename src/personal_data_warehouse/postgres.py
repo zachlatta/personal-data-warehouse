@@ -14816,11 +14816,11 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         credential instead of overwriting it with a superseded one.
 
         Unlike the public credential, the provider call happens before this
-        method rather than inside the lock. That is deliberate and safe here:
-        the private API's old refresh token keeps working immediately after a
-        refresh (verified 2026-08-23), so the danger is a lost update, not a
-        consumed token -- and a lost update is exactly what the compare
-        prevents. Returns the row that is live after the call.
+        method rather than inside the lock. The compare prevents a lost update.
+        It cannot bring back a consumed token: WHOOP's old v2 endpoint left one
+        working after a refresh, but its v3 endpoint is reported not to, so a
+        crash between WHOOP's answer and this call can lose the login. Returns
+        the row that is live after the call.
         """
 
         if not expected_refresh_token:

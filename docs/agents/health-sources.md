@@ -344,18 +344,22 @@ came from treating a rotating credential casually.
 PDW moves `refresh_expires_at` to 30 days ahead on each new refresh token, but Cognito's
 rotation does not extend the original window, so the login can end before that date.
 
-A newly published login gets **one early refresh**, on its first sync. Its row in
-`ops.whoop_private_sync_state` has an empty `account` and the collection
+**Whether a new login can be renewed shows on `/pipelines` within 30 minutes.** The first
+sync tries one early refresh. If WHOOP refuses it, `whoop_private` reads `attention` with the
+time the feed will stop, and `failing` once it has. The exact check, how the row is judged
+and what WHOOP's own web login does: [renewing the private WHOOP login](../whoop-login-renewal.md).
+
+The try's row in `ops.whoop_private_sync_state` has an empty `account` and the collection
 `early_refresh:<sha256 of the refresh token>`, and is written before the request. So a
 crash, a retry or a publish of the same login under another account label never causes a
 second one. `status` says how it went: `ok` (`last_sync_type` says whether a new refresh
 token came back), `refused_while_fresh` (`error` holds WHOOP's answer), `unanswered`, or
 `started` when the run died in it. After a refusal the sync goes on with the access token
-until its normal refresh time, and only a refusal then means a new sign-in. The one
+until its normal refresh time, and only a refusal then ends the feed. The one
 exception is WHOOP answering 401 to that access token before it expires.
 
-When the refresh window does lapse, `ops.whoop_private_sync_state` goes `action_required`
-and `/pipelines` shows it. Repair it from the Mac whose Chrome holds the whoop.com login:
+A rejected login leaves `ops.whoop_private_sync_state` in `action_required`. Repair it from
+the Mac whose Chrome holds the whoop.com login:
 
 ```bash
 pdw whoop publish-session          # add --dry-run to verify cookie decryption first

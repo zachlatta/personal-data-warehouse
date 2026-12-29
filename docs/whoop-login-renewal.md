@@ -1,0 +1,85 @@
+# Renewing the private WHOOP login
+
+Part of [Health: WHOOP and OpenWhoop](agents/health-sources.md). An access token lives 24
+hours. If WHOOP does not renew it, the `whoop_private` feed stops about a day after each
+sign-in. The official `whoop` feed has its own OAuth login and is not affected.
+
+## Does renewal work? Check a new login within 30 minutes
+
+1. Close any WHOOP tab, then publish with `pdw whoop publish-session`. Note the time.
+2. The next `whoop_private_sync` run (every 15 minutes) tries one renewal. The health
+   collector (every 10 minutes) then writes the result. Read it no later than 30 minutes
+   after the publish:
+
+```sql
+SELECT status, note, last_error, last_error_at, last_run_at, last_write_at, collected_at
+FROM marts_ops.pipeline_health WHERE pipeline = 'whoop_private';
+```
+
+`collected_at` must be later than `last_run_at`, and `last_run_at` later than the publish.
+If not, wait for the next collection.
+
+| `status` | what the row says | meaning |
+| --- | --- | --- |
+| `ok` | `note` ends "This login was last renewed at ...; its access lasts until ...", with a renewal time after the publish | **the early renewal worked** |
+| `attention` | `last_error` starts "the feed stops at ..." | **WHOOP refused it.** The feed runs until that time. WHOOP's answer follows |
+| `ok` | `note` says the early try "got no usable answer" | not proven: a timeout, a 5xx or a rate limit. The normal renewal decides |
+| `ok` or `attention` | `note` says "has not been renewed yet" | the first sync has not run; read again after it |
+| `failing` | `last_error` starts "the feed has stopped" | WHOOP refused the login. A new sign-in is needed |
+
+3. **A worked early renewal is only the first half.** After the first access token's 24
+   hours are over, run this with that end time (it is `access_expires_at` in the publish
+   output). It must return rows, and the row above must still read `ok` with a newer renewal time:
+
+```sql
+SELECT count(*) AS samples, max(synced_at) AS newest_write
+FROM base_whoop_private.heart_rate_samples
+WHERE synced_at > '<end of the first access token>';
+```
+
+Until both are seen, call renewal unproven. The try is made once per login: publishing the
+same login again does not repeat it. `ops.whoop_private_sync_state` (superuser only) holds the full
+redacted answer in the row whose `collection` starts with `early_refresh:`.
+
+## How the row is judged
+
+`whoop_private_renewal.py` reads the login the sync uses, matched by hash. The token never
+leaves the database.
+
+- A refused early renewal reads `attention` from the refusal until a renewal works or
+  another login is published. Publishing the refused login again keeps it.
+- It turns `failing` when the sync records the login as rejected, or 90 minutes after the
+  access ended with no renewal.
+- A later renewal that keeps the same refresh token overturns the stored refusal.
+- After a login died, a new one reads `attention` until its first sync, 15 minutes at most.
+
+## What WHOOP's own web login does
+
+Read from WHOOP's public JavaScript, signed out: the `id.whoop.com` chunks and the
+`developer-dashboard.whoop.com` bundle, which carry the same login library. The pages of
+`app.whoop.com` and `id.whoop.com` answer a plain client with a bot challenge, which PDW
+does not get around.
+
+| | WHOOP's library | PDW |
+| --- | --- | --- |
+| endpoint | `https://api.prod.whoop.com/auth-service/v3/whoop`, `/` added by the AWS SDK | same |
+| operation, flow | Cognito `InitiateAuth`, `REFRESH_TOKEN_AUTH` | same |
+| client id | the web client | same |
+| parameters | `REFRESH_TOKEN` only: no device key, secret hash or metadata | same |
+| cookies, authorization | none sent | same |
+| where the token is | the `whoop-auth-refresh-token` cookie on `.whoop.com`, written by script | same cookie |
+| when | on page load, if the access cookie is gone or ends within the hour | once early, then five minutes before the end |
+| refused | clears the login cookies | keeps syncing until the access ends |
+| extra headers | the AWS SDK's `x-amz-user-agent`, `amz-sdk-invocation-id` and `amz-sdk-request`; the browser's `Origin` | **not sent** |
+
+- **Nothing in the request explains a refusal of a fresh login.** Only the headers in the
+  last row differ, and nothing shows that they matter.
+- **`app.whoop.com` never renews.** Its own script reads and clears the login cookies. Only
+  the login library renews, and only on pages that load it.
+- **Password sign-in carries a device fingerprint**, renewal does not. Do not build a
+  password login or imitate the fingerprint.
+- Two open-source clients ([totem](https://github.com/thebriangao/totem),
+  [rp-whoop](https://github.com/r3cursive/rp-whoop)) send the same body with the token from
+  the same cookie and report that it works. They also report that **WHOOP replaces the
+  refresh token on every use and the old one is dead**. So never let two processes, or a
+  browser tab and PDW, use one login. A renewal whose answer is lost can lose the login.

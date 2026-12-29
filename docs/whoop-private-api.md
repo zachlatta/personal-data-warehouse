@@ -41,9 +41,10 @@ body: {"AuthFlow": "REFRESH_TOKEN_AUTH",
 ```
 
 This is AWS Cognito's `InitiateAuth`, sent to WHOOP's own proxy: the request WHOOP's
-web login library makes. It was read from that library's JavaScript, not yet confirmed
-by a request. There is no `Authorization` header. The client id is in the same
-JavaScript; it is not a secret.
+web login library makes, read from that library's JavaScript. PDW has not yet had a renewal
+accepted on v3. There is no `Authorization` header. The client id is in the same
+JavaScript; it is not a secret. The comparison field by field, and how to test a new login:
+[renewing the private WHOOP login](whoop-login-renewal.md).
 When the answer has no `RefreshToken`, the old one stays in use and keeps its expiry;
 when it has one, **the sync persists it** and uses it from then on. The sync sets
 `refresh_expires_at` to 30 days from any refresh that returns a new token, but Cognito's
@@ -64,8 +65,8 @@ The sync first used `POST /auth-service/v2/whoop/refresh`, with the refresh toke
 `Authorization` bearer and `{}` as the body, until WHOOP answered it with 401. A session
 that only v2 rejected gets one try on v3.
 
-On v2 the old refresh token still worked immediately after a refresh (so it is not
-strictly single-use), but persist rotations under the same advisory lock the public
+On v2 the old refresh token still worked immediately after a refresh. Others report that on
+v3 it is dead after one use, so persist rotations under the same advisory lock the public
 WHOOP credential uses anyway — three production incidents came from treating a
 rotating credential casually.
 

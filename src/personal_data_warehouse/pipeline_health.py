@@ -75,6 +75,7 @@ from personal_data_warehouse.source_sla import (
     SOURCE_UPSTREAM_HEALTH_VIEW,
 )
 from personal_data_warehouse.screen_self_audit import run_screen_self_audit
+from personal_data_warehouse import whoop_private_renewal
 
 logger = logging.getLogger(__name__)
 
@@ -1605,10 +1606,10 @@ PIPELINES: tuple[Pipeline, ...] = (
             error_column="error",
         ),
         note=(
-            "the access token lives 24h and the refresh token 30 days, rotating on"
-            " every refresh, so the source is hands-off until the refresh window"
-            " lapses; action_required means the captured browser session is dead —"
-            " re-publish it with `pdw whoop publish-session`"
+            "an access token lives 24 h and WHOOP must renew it after that; the sync tries one"
+            " renewal on a new login's first run, and attention names when the feed stops if WHOOP"
+            " refused it. failing means it has stopped: sign in at app.whoop.com and"
+            " publish the login with `pdw whoop publish-session`"
         ),
         basis=(
             "WHOOP closes about one cycle a day while a strap is worn, so 2d covers "
@@ -3540,6 +3541,8 @@ class PipelineHealthCollector:
             self._apply_android_system_log_silence(snapshot)
         if entry.id == "muse":
             self._apply_muse_partial_source(snapshot)
+        if entry.id == "whoop_private":
+            self._apply_whoop_private_login(snapshot, expiry_grace=entry.expected_run_interval)
         return snapshot
 
     def _advance_source_upstream_pending(self) -> None:
@@ -3810,6 +3813,35 @@ class PipelineHealthCollector:
             snapshot.state_attention_rows += snapshot.state_error_rows
             snapshot.state_error_rows = 0
         snapshot.last_error = f"{problem}; {snapshot.last_error}"[:500]
+
+    def _apply_whoop_private_login(self, snapshot: PipelineSnapshot, *, expiry_grace: timedelta) -> None:
+        """Say when a login WHOOP will not renew ends the feed, and fail the row once it has.
+
+        The sync's own rows read ``ok`` until the access token ends, about a day
+        after WHOOP first refused to renew it.
+        """
+        try:
+            rows = self._warehouse._query_dicts(
+                whoop_private_renewal.LOGIN_SQL, whoop_private_renewal.LOGIN_SQL_PARAMS
+            )
+        except psycopg2.Error as error:
+            logger.warning("whoop_private login check failed: %s", _one_line(str(error)))
+            return
+        if not rows:
+            return
+        login = whoop_private_renewal.login_health(rows[0], now=self._now(), expiry_grace=expiry_grace)
+        if login.status == "ok":
+            snapshot.note = f"{snapshot.note}. {login.detail}"
+            return
+        if login.status == "failing":
+            # The feed is not waiting for a repair, it is down.
+            snapshot.state_error_rows += max(snapshot.state_attention_rows, 1)
+            snapshot.state_attention_rows = 0
+        else:
+            snapshot.state_attention_rows += 1
+        snapshot.state_rows = max(snapshot.state_rows, snapshot.state_error_rows + snapshot.state_attention_rows)
+        snapshot.last_error = "; ".join(filter(None, [login.detail, snapshot.last_error]))[:500]
+        snapshot.last_error_at = login.at or snapshot.last_error_at
 
     def _state_aggregate(self, entry: Pipeline) -> dict[str, Any]:
         """Read one pipeline's heartbeat and failure counts from its state table.
