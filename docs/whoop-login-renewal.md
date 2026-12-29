@@ -29,14 +29,16 @@ If not, wait for the next collection.
 
 3. **Then two later checks. Only the second proves that renewal repeats.** The early
    renewal gives a new access token, so the next renewal comes only near the end of *that*
-   one, about 24 hours after the early renewal.
+   one, about 24 hours after the early renewal. Write down the end shown in the row's `note`
+   now: the next renewal replaces it.
 
-   **(a) After the first access token ends** (`access_expires_at` in the publish output).
+   **(a) About 30 minutes after the first access token ends** (`access_expires_at` in the
+   publish output).
    Run the query below with that time. Expected: `samples` above 0, and the row still `ok`
    with the renewal time **unchanged**. This proves that the renewed token works.
 
-   **(b) About 30 minutes after the end shown in the row's `note`.** Run both queries again,
-   this one with the time from the `note`. Expected: `samples` above 0, and a **newer**
+   **(b) About 30 minutes after the end you wrote down.** Run both queries again, this one
+   with that time. Expected: `samples` above 0, and a **newer**
    renewal time in the `note`. This proves that renewal repeats.
 
 ```sql
