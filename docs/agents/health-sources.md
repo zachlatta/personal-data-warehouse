@@ -337,7 +337,7 @@ warehouse, exactly like the ChatGPT session:
   when it does not, the old one keeps its expiry.
 
 The refresh goes to `POST /auth-service/v3/whoop/` as an AWS Cognito `InitiateAuth` call,
-the one WHOOP's web login library makes ([request shape](../whoop-private-api.md)). Rotations are persisted
+with the body WHOOP's web login library sends ([request shape](../whoop-private-api.md)). Rotations are persisted
 under the same advisory lock the public WHOOP credential uses; three production incidents
 came from treating a rotating credential casually.
 

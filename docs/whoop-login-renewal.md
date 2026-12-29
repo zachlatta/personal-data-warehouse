@@ -27,17 +27,26 @@ If not, wait for the next collection.
 | `ok` or `attention` | `note` says "has not been renewed yet" | the first sync has not run; read again after it |
 | `attention` | `last_error` starts "the feed has stopped" | WHOOP refused the login. A new sign-in is needed |
 
-3. **A worked early renewal is only the first half.** After the first access token's 24
-   hours are over, run this with that end time (it is `access_expires_at` in the publish
-   output). It must return rows, and the row above must still read `ok` with a newer renewal time:
+3. **Then two later checks. Only the second proves that renewal repeats.** The early
+   renewal gives a new access token, so the next renewal comes only near the end of *that*
+   one, about 24 hours after the early renewal.
+
+   **(a) After the first access token ends** (`access_expires_at` in the publish output).
+   Run the query below with that time. Expected: `samples` above 0, and the row still `ok`
+   with the renewal time **unchanged**. This proves that the renewed token works.
+
+   **(b) About 30 minutes after the end shown in the row's `note`.** Run both queries again,
+   this one with the time from the `note`. Expected: `samples` above 0, and a **newer**
+   renewal time in the `note`. This proves that renewal repeats.
 
 ```sql
 SELECT count(*) AS samples, max(synced_at) AS newest_write
 FROM base_whoop_private.heart_rate_samples
-WHERE synced_at > '<end of the first access token>';
+WHERE synced_at > '<the end of access being checked>';
 ```
 
-Until both are seen, call renewal unproven. The try is made once per login: publishing the
+If the two ends are less than an hour apart, skip (a). Until (b) passes, call renewal
+unproven. The early try is made once per login: publishing the
 same login again does not repeat it. `ops.whoop_private_sync_state` (superuser only) holds the full
 redacted answer in the row whose `collection` starts with `early_refresh:`.
 
@@ -53,7 +62,7 @@ code stores the two together, so this is evidence about it, not proof.
 | `client id match` | `yes` | the login was issued to the client PDW names | the client id is not the cause |
 | | `no` | it was issued to another client | **the likely cause.** Find which WHOOP page issued it before changing the request |
 | `renewed before capture` | `no` | the access token dates from the sign-in itself | no renewal by the browser is seen in the captured pair |
-| | `yes` | it was issued more than a minute after the sign-in | WHOOP does renew web logins, so compare PDW's request again. Also check for a second user of the login |
+| | `yes` | it was issued more than a minute after the sign-in | WHOOP does renew web logins, so compare PDW's headers with the web page's first. Also check for a second user of the login |
 | either | `unknown` | the token could not be read or lacks the claim | WHOOP changed its tokens or the capture is damaged; look at the capture first |
 
 `yes` and `no` together, the normal case, leave two explanations: the token was replaced or
@@ -70,7 +79,7 @@ choice, in the Chrome that holds the login:
 
 | second dry run | meaning | next step |
 | --- | --- | --- |
-| a later `access_expires_at` | WHOOP renewed the same login for its own page: **the login was good and PDW's request is at fault** | close the tab and publish at once, no sign-in needed; then compare the requests |
+| a later `access_expires_at` | WHOOP renewed the same login for its own page: **the login was good and PDW's request is at fault** | close the tab and publish at once, no sign-in needed; then test the headers |
 | no login found, or only one cookie of two | WHOOP's page cleared the login: **it was refused there too**, or the page signed out | the token or the account is the problem, not PDW's request |
 | nothing changed | the page did not try, or got no answer | proves nothing |
 
@@ -105,16 +114,25 @@ does not get around.
 | where the token is | the `whoop-auth-refresh-token` cookie on `.whoop.com`, written by script | same cookie |
 | when | on page load, if the access cookie is gone or ends within the hour | once early, then five minutes before the end |
 | refused | clears the login cookies | keeps syncing until the access ends |
-| extra headers | the AWS SDK's `x-amz-user-agent`, `amz-sdk-invocation-id` and `amz-sdk-request`; the browser's `Origin` | **not sent** |
+| headers only WHOOP's page sends | the AWS SDK's `x-amz-user-agent`, `amz-sdk-invocation-id` and `amz-sdk-request`; the browser's `Origin` | **not sent** |
+| what the request says it is | a script's `fetch`: another origin on the same site, so by the browser rules `Sec-Fetch-Mode: cors`, `Sec-Fetch-Site: same-site`, `Sec-Fetch-Dest: empty`; the browser's own user agent | **a person opening a page in Chrome 131 on a Mac:** `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Site: none`, `Sec-Fetch-Dest: document`, `Sec-Fetch-User: ?1`, `Upgrade-Insecure-Requests: 1`, `sec-ch-ua` and user agent of Chrome 131, `accept: application/json` |
 
-- **Nothing in the request explains a refusal of a fresh login.** Only the headers in the
-  last row differ, and nothing shows that they matter.
+- **The body and the endpoint match; the headers do not.** PDW's come from `_default_http` in
+  `whoop_private_api.py`, which imitates Chrome 131 for every request. A browser script can
+  never send the page-visit values, so a server can tell PDW's renewal from the web page's.
+  PDW's were captured with a local echo server and made-up tokens. WHOOP's are read from
+  its code and the browser rules, not captured.
+- **The cause of a refusal is still unknown.** WHOOP answers with a 401 and a Cognito-style
+  body, so the request seems to reach its login service, and nothing shows that the headers matter. They are
+  the most visible difference not yet tested, and the natural next experiment.
 - **`app.whoop.com` never renews.** Its own script reads and clears the login cookies. Only
   the login library renews, and only on pages that load it.
 - **Password sign-in carries a device fingerprint**, renewal does not. Do not build a
   password login or imitate the fingerprint.
 - Two open-source clients ([totem](https://github.com/thebriangao/totem),
   [rp-whoop](https://github.com/r3cursive/rp-whoop)) send the same body with the token from
-  the same cookie and report that it works. They also report that **WHOOP replaces the
+  the same cookie and report that it works. Their headers differ from PDW's too: both send
+  `amz-sdk-request`, `amz-sdk-invocation-id`, `accept: */*` and the user agent of the AWS
+  SDK for Swift on iOS, and neither sets any page-visit header. They also report that **WHOOP replaces the
   refresh token on every use and the old one is dead**. So never let two processes, or a
   browser tab and PDW, use one login. A renewal whose answer is lost can lose the login.
