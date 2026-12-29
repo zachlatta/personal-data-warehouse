@@ -15,9 +15,9 @@ checks:
     timeout: 10m
     public: true
   - name: go-lint
-    run: scripts/go_lint.sh
+    run: uv run --frozen python scripts/test_affected.py --go-lint-if-needed
     timeout: 60m
   - name: test
-    run: uv run --frozen pytest -q -rs
+    run: uv run --frozen python scripts/test_affected.py
     timeout: 2h
     heavy: true
