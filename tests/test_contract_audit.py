@@ -1209,6 +1209,19 @@ def test_c31_times_the_test_step_of_the_newest_run(monkeypatch) -> None:
     assert contract_audit.latest_github_suite_run() is None
 
 
+def test_c31_ignores_a_green_run_that_reused_the_suite(monkeypatch) -> None:
+    pages = {
+        "runs?": {"workflow_runs": [{"id": 42, "head_sha": "c" * 40}, {"id": 41, "head_sha": "d" * 40}]},
+        "runs/42/jobs": {"jobs": [{"name": "Tests", "conclusion": "skipped"}]},
+        "runs/41/jobs": {"jobs": [{"name": "Tests (image)", "steps": [
+            {"name": "Test suite", "started_at": "2001-01-01T00:00:00Z", "completed_at": "2001-01-01T00:00:09Z"},
+        ]}]},
+    }
+    monkeypatch.setattr(contract_audit, "_github_json",
+                        lambda path: next(page for part, page in pages.items() if part in path))
+    assert contract_audit.latest_github_suite_run() == (9.0, "d" * 8, "2001-01-01T00:00:09Z")
+
+
 def test_c31_times_a_split_suite_from_its_first_part_to_its_last(monkeypatch) -> None:
     def part(name: str, started: str, completed: str | None) -> dict:
         return {"name": name, "steps": [{"name": "Test suite", "started_at": started, "completed_at": completed}]}

@@ -26,6 +26,7 @@ from __future__ import annotations
 import inspect
 import os
 import re
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
@@ -49,6 +50,7 @@ from personal_data_warehouse.timeline import (
     TIMELINE_TABLE_COVERAGE,
 )
 
+from scripts import test_affected
 from tests import ci_parts
 from tests.warehouse_source import warehouse_method_source
 
@@ -160,7 +162,8 @@ def test_mobile_changes_are_checked_before_landing_and_only_main_can_publish() -
         )
 
 
-def test_ci_runs_the_go_strictness_wall() -> None:
+@pytest.mark.parametrize("changed", ["app/example.go", "app/go.mod", "scripts/go_lint.sh"])
+def test_ci_runs_the_go_strictness_wall(monkeypatch, tmp_path, changed) -> None:
     """`go build` and `go vet` accept a missed enum case, a dropped error and a nil
     dereference; the lint wall is what refuses them, so CI must run it."""
     config = yaml.safe_load((REPO_ROOT / "app/.golangci.yml").read_text())
@@ -170,16 +173,90 @@ def test_ci_runs_the_go_strictness_wall() -> None:
     assert config["linters"]["settings"]["exhaustive"]["default-signifies-exhaustive"] is False
 
     script = (REPO_ROOT / "scripts/go_lint.sh").read_text()
+    assert re.search(r'^golangci_lint_version="v\d+\.\d+\.\d+"$', script, re.M)
+    assert re.search(r'^nilaway_version="v\d+\.\d+\.\d+(-\d{14}-[0-9a-f]{12})?"$', script, re.M)
+    assert 'golangci-lint@$golangci_lint_version"' in script
+    assert 'nilaway@$nilaway_version"' in script
     assert "golangci-lint\" run" in script
     assert 'go vet -vettool="$tools/nilaway"' in script
 
-    steps = [step for job in _workflow(PYTHON_TESTS_WORKFLOW)["jobs"].values() for step in job["steps"]]
-    assert any(step.get("run") == "scripts/go_lint.sh" for step in steps), "CI does not run scripts/go_lint.sh"
-    assert any(
-        str(step.get("uses", "")).startswith("actions/setup-go")
-        and step.get("with", {}).get("go-version-file") == "app/go.mod"
-        for step in steps
+    jobs = _workflow(PYTHON_TESTS_WORKFLOW)["jobs"]
+    assert "go-lint" not in jobs and all(job.get("name") != "Go lint" for job in jobs.values())
+    checks = yaml.safe_load((REPO_ROOT / ".intelligence/gates.yaml").read_text())["checks"]
+    [lint] = [check for check in checks if check["name"] == "go-lint"]
+    assert lint["run"] == "uv run --frozen python scripts/test_affected.py --go-lint-if-needed"
+
+    def lint_failure(command, *, cwd, check):
+        assert command == ["bash", "scripts/go_lint.sh"]
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(test_affected, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(test_affected, "detect_changed_files", lambda *args: [changed])
+    monkeypatch.setattr(test_affected.subprocess, "run", lint_failure)
+    assert test_affected.main(["--go-lint-if-needed"]) == 1
+
+
+def _condition(job: dict) -> str:
+    return " ".join(job["if"].split())
+
+
+VERIFIED_SKIP = "needs.check.result == 'success' && needs.check.outputs.skip == 'true'"
+ACCEPT_SKIP = f"needs.test.result == 'skipped' && {VERIFIED_SKIP}"
+
+
+def _assert_lookup(workflow: dict, test_job: str) -> None:
+    check = workflow["jobs"]["check"]
+    assert check["permissions"] == {"contents": "read", "actions": "read"}
+    assert check["timeout-minutes"] <= 2
+    checkout, lookup = check["steps"]
+    assert checkout["uses"].startswith("actions/checkout@") and checkout["continue-on-error"] is True
+    assert lookup["id"] == "lookup" and lookup["continue-on-error"] is True
+    assert lookup["if"] == "steps.checkout.outcome == 'success'"
+    assert lookup["run"] == 'python3 -m scripts.ci_commit_tests_passed --exclude-run-id "${{ github.run_id }}"'
+    assert lookup["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+    assert check["outputs"]["skip"] == "${{ steps.lookup.outcome == 'success' && steps.lookup.outputs.skip == 'true' }}"
+    tests = workflow["jobs"][test_job]
+    assert tests["needs"] == "check"
+    assert _condition(tests) == f"always() && !cancelled() && !({VERIFIED_SKIP})"
+
+
+def test_release_requires_go_tests_or_a_verified_skip() -> None:
+    workflow = _workflow(REPO_ROOT / ".github/workflows/pdw-cli-release.yml")
+    _assert_lookup(workflow, "test")
+    jobs = workflow["jobs"]
+    go = jobs["test"]
+    [suite] = [step for step in go["steps"] if step.get("name") == "Run tests"]
+    assert suite["run"].rstrip().endswith("go test ./...") and "if" not in suite
+    assert "continue-on-error" not in go and "continue-on-error" not in suite
+    assert jobs["version"]["needs"] == ["check", "test"]
+    assert _condition(jobs["version"]) == (
+        f"always() && !cancelled() && (needs.test.result == 'success' || ({ACCEPT_SKIP}))"
     )
+    assert jobs["build"]["needs"] == "version"
+    assert _condition(jobs["build"]) == "always() && !cancelled() && needs.version.result == 'success'"
+    assert jobs["release"]["needs"] == ["version", "build"]
+    assert _condition(jobs["release"]) == (
+        "always() && !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' && "
+        "github.event_name == 'push' && "
+        "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/pdw-cli/v'))"
+    )
+
+
+def test_only_main_pushes_can_reuse_the_suite_and_still_save_caches() -> None:
+    workflow = _workflow(PYTHON_TESTS_WORKFLOW)
+    _assert_lookup(workflow, "tests")
+    jobs = workflow["jobs"]
+    assert "workflow_dispatch" in workflow["on"]
+    assert _condition(jobs["check"]) == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert jobs["caches"]["needs"] == "contracts"
+    assert _condition(jobs["caches"]) == (
+        "always() && !cancelled() && needs.contracts.result == 'success' && "
+        "(github.ref == 'refs/heads/main' || inputs.save_caches)"
+    )
+    assert set(jobs["caches"]["strategy"]["matrix"]["cache"]) == {"python", "go", "image"}
+    saves = [step for step in jobs["caches"]["steps"] if step["name"].startswith("Save ")]
+    assert len(saves) == 3
+    assert all("needs." not in step["if"] for step in saves)
 
 
 def test_ci_runs_the_database_backed_contract_suites() -> None:
@@ -199,7 +276,6 @@ def test_ci_runs_the_database_backed_contract_suites() -> None:
     for job in (tests, gate):
         for scope in (job, *job["steps"]):
             assert "continue-on-error" not in scope, "a failure must stay a failure"
-    assert "if" not in tests
 
     [suite] = [step for step in tests["steps"] if step.get("name") == "Test suite"]
     assert "if" not in suite
@@ -207,15 +283,17 @@ def test_ci_runs_the_database_backed_contract_suites() -> None:
         "uv run pytest -q -rs --durations=20 --part=${{ matrix.part }} --part-report=part-reports"
     ), "the parts run the plain suite command: no selection, and --durations=20 so slowdowns show early"
 
-    # It starts with the parts, so its machine is ready when the last one ends.
-    assert "needs" not in gate and gate["if"] == "always()"
+    assert gate["needs"] == ["check", "tests"] and gate["if"] == "always()"
     assert gate["permissions"] == {"contents": "read", "actions": "read"}
-    commands = {step["run"]: step.get("if") for step in gate["steps"] if "run" in step}
-    # `wait` fails unless every part's job succeeded: not failure, cancelled or skipped.
-    assert commands == {
-        "python3 tests/ci_parts.py wait": None,
-        "python3 tests/ci_parts.py gate part-reports": "always()",
-    }
+    validate, checkout, verify, download, coverage = gate["steps"]
+    assert _condition(validate) == "needs.tests.result != 'success'"
+    assert validate["run"] == (
+        'test "${{ ' + "needs.tests.result == 'skipped' && " + VERIFIED_SKIP + ' }}" = true'
+    )
+    for step in (checkout, verify, download, coverage):
+        assert _condition(step) == "needs.tests.result == 'success'"
+    assert verify["run"] == "python3 tests/ci_parts.py wait"
+    assert coverage["run"] == "python3 tests/ci_parts.py gate part-reports"
     names = [step["name"] for step in gate["steps"]]
     assert names.index("Every part succeeded") < names.index("Download the parts' reports")
     assert gate["timeout-minutes"] * 60 > ci_parts.PARTS_LIMIT_SECONDS > tests["timeout-minutes"] * 60
@@ -225,11 +303,11 @@ def test_ci_runs_the_database_backed_contract_suites() -> None:
 def test_ci_starts_no_more_machines_at_once_than_the_account_runs() -> None:
     """A job past the twentieth waits for a machine, and it may be the slowest part."""
     jobs = _workflow(PYTHON_TESTS_WORKFLOW)["jobs"]
-    first_wave = [job for job in jobs.values() if "needs" not in job]
+    first_wave = [job for job in jobs.values() if job.get("needs") in (None, "check")]
 
     machines = sum(len(job.get("strategy", {}).get("matrix", {}).get("part", [None])) for job in first_wave)
     assert machines <= 20
-    assert jobs["contracts"] in first_wave and jobs["tests"] in first_wave
+    assert jobs["tests"] in first_wave and jobs["contracts"]["needs"] == ["check", "tests"]
     assert jobs["caches"]["needs"] == "contracts"
 
 

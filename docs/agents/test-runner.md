@@ -1,16 +1,21 @@
 # The test runner
 
-`uv run pytest` is the gate: CI runs it, and every change runs it before landing.
-`bin/pytest-fast` is the inner loop. Both use the machinery in
-`tests/local_test_runtime.py` and `tests/conftest.py`; this page is how it works and which
-knobs it has.
+Before pushing, run `uv run python scripts/test_affected.py`. It selects tests for the
+branch diff and working tree. It falls back to the full local suite (`uv run pytest`)
+for `postgres.py`, schema upgrades and migrations, `conftest.py`, the warehouse catalog,
+other shared infrastructure, or source and script changes with no mapped tests.
+Use `--dry-run` to see the selection. `bin/pytest-fast` is for the inner loop.
+
+For Go changes, also run `uv run python scripts/test_affected.py --go-lint-if-needed`.
+The `go-lint` check in `.intelligence/gates.yaml` uses that command to run the pinned
+golangci-lint and nilaway tools when `app/` or `scripts/go_lint.sh` changes.
 
 ## Before landing a client change
 
 Before landing changes to `app/` or its release workflow, check out the topic branch
 and make sure its remote tip matches HEAD. Run
 `gh workflow run pdw-cli-release.yml --ref "$(git branch --show-current)"`
-and wait for the Go tests and every client build to pass on that commit.
+and check that every build passes and Go tests pass or reuse a verified full suite.
 This dry run saves build artifacts without tagging or publishing a release.
 
 ## Running one area
@@ -237,28 +242,33 @@ GitHub runs the suite as 17 parts on 17 free machines (`.github/workflows/python
 job `tests`), and one job, `Contract suites`, is the overall result. `tests/ci_parts.py` holds
 the split, `tests/test_ci_parts.py` its rules.
 
+On a push to `main`, the matrix can reuse a completed, successful `Python tests` push
+or manual run on the exact commit. The client release uses the same rule for Go tests.
+`scripts/ci_commit_tests_passed.py` checks `Contract suites` and every part's job and
+`Test suite` step. A skipped matrix cannot supply that proof. Missing evidence or an API
+error runs the tests immediately. Pull requests and manual runs of `Python tests` always
+run the full matrix. A verified skip on `main` still saves caches.
+
 - **A part** is `uv run pytest --part=python-3 --part-report=DIR`, and runs the same way here.
   Kinds: `python` (12), `go` (2: tests that start Go programs), `gosuite` (2: one share each of
   `go test ./...`), `image` (1: the agent image and the PDF tools). The `go`
   machines fill up with ordinary tests. The plan is computed from the checkout, so a new test
   file needs no registration; it lands in exactly one part. A file over 20 s is divided test by
   test. Plain `uv run pytest` still runs everything.
-- **The gate** starts with the parts, so its machine is ready when the last one ends. `python3
+- **The gate** checks the matrix result and accepts a skip only with that proof. For a fresh run, `python3
   tests/ci_parts.py wait` asks GitHub how each part's job ended, and `python3 tests/ci_parts.py
   gate DIR` reads one report per part. It fails unless every part's job succeeded, every part
   reported once, every test file was collected, and every collected test finished in exactly one
   part. A part that fails, is cancelled or never starts leaves the gate red.
 - **Running a failed part again:** use "Re-run failed jobs" (`gh run rerun RUN --failed`), which
   runs the part and the gate. The gate reads the new attempt's job list, where GitHub repeats the
-  parts that passed before, and their reports are kept. Re-running the one part alone leaves the
-  gate red, because the gate does not `need` the parts.
+  parts that passed before, and their reports are kept.
 - **Balance.** `tests/ci_part_weights.json` holds seconds per test. It decides only where a test
   runs, never whether. When one part is the slowest run after run, download the `part-*`
   artifacts of a few runs with warm caches into one directory and run
   `python3 tests/ci_parts.py weights DIR`. One slow run proves little: the free machines differ
   by half in speed (each part's setup step names its CPU). The free plan runs about 20 machines
-  at once, and the gate and the two lint jobs use three (the formal models run in the first): do
-  not add parts.
+  at once. Leave room for lint and formal models when adjusting the matrix.
 - **Setup** is `scripts/ci_test_setup.sh`: the Python environment, the Postgres image and server,
   for `image` the PDF tools and the agent image, and for `gosuite` the `tesseract` and
   `heif-convert` the screen guard's Go tests run, side by side. A development machine needs both too.
@@ -397,4 +407,4 @@ the selector) found every failing test selected, after the multiprocessing rule 
 for the one test it first missed.
 
 It is conservative, not proof: a test that asserts a source line number, a network service
-and the clock are outside what it records. `uv run pytest` stays the gate.
+and the clock are outside what it records. Use `uv run pytest` for the full suite.

@@ -16,11 +16,10 @@ So never add a setting here before the reader that is live knows it.
 
 ## The checks
 
-`public` (credentials in the files and in the week's commits, and agent output), `go-lint` and
-`test` (`uv run pytest`). These still run outside `gates.yaml`, and nobody may skip them because
-the file does not name them: GitHub's "Python tests" on the exact commit, the client release dry
-run and the subscription tests ([test-runner.md](test-runner.md)), the review, and the watch after
-the deploy.
+The gates run `public` (credential and agent output checks), conditional `go-lint` and
+`test` (affected tests with full-suite fallback). Outside `gates.yaml`, still required are
+GitHub's "Python tests" on the exact commit, the client release dry run and the subscription
+tests ([test-runner.md](test-runner.md)), the review, and the watch after the deploy.
 
 ## Which commit is live: `/version`
 

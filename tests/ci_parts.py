@@ -6,7 +6,7 @@ file too heavy for one machine, which of its tests. A file nobody has weighed
 yet still lands in exactly one part, so a new test file needs no registration;
 `tests/ci_part_weights.json` only balances the parts.
 
-The overall result is two commands in a job that starts with the parts.
+After the matrix passes, the gate checks the result with two commands.
 `python3 tests/ci_parts.py wait` waits for every part's job in this attempt of
 the run and fails unless each succeeded. `python3 tests/ci_parts.py gate DIR`
 then reads what each part reports: every test it collected, chose and finished.
@@ -260,7 +260,7 @@ PARTS_LIMIT_SECONDS = 60 * 60
 SILENCE_LIMIT_SECONDS = 5 * 60
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
     """urllib would send the token on to wherever a redirect points."""
 
     def redirect_request(self, *args: object, **kwargs: object) -> None:
@@ -278,7 +278,7 @@ def attempt_jobs(env: Mapping[str, str] = os.environ) -> list[dict]:
         f"/attempts/{env['GITHUB_RUN_ATTEMPT']}/jobs?per_page=100"
     )
     headers = {"Authorization": f"Bearer {env['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json"}
-    with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(url, headers=headers), timeout=20) as answer:
+    with urllib.request.build_opener(NoRedirect).open(urllib.request.Request(url, headers=headers), timeout=20) as answer:
         return json.load(answer)["jobs"]
 
 

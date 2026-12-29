@@ -1421,18 +1421,23 @@ def _github_json(path: str) -> dict | None:
 
 
 def latest_github_suite_run() -> tuple[float, str, str] | None:
-    """(seconds, commit, finished) of the tests in main's newest green run.
+    """(seconds, commit, finished) of the newest green suite measured on main.
 
     The suite runs in parts on separate machines, so its time is from the first
     part's start to the last part's end; one part's own time says nothing.
     """
-    runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=success&per_page=1")
-    if not runs or not runs.get("workflow_runs"):
+    runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=success&per_page=10")
+    for run in (runs or {}).get("workflow_runs", []):
+        jobs = _github_json(f"runs/{run['id']}/jobs?per_page=100")
+        if not jobs or not jobs.get("jobs"):
+            return None
+        # A green push can reuse an earlier suite and have no test timings of its own.
+        if not any(job["name"].startswith("Tests") and job.get("conclusion") == "skipped" for job in jobs["jobs"]):
+            break
+    else:
         return None
-    run = runs["workflow_runs"][0]
-    jobs = _github_json(f"runs/{run['id']}/jobs?per_page=100")
     parts = [
-        step for job in (jobs or {}).get("jobs", []) for step in job.get("steps") or [] if step["name"] == SUITE_STEP
+        step for job in jobs["jobs"] for step in job.get("steps") or [] if step["name"] == SUITE_STEP
     ]
     if not parts or not all(step.get("started_at") and step.get("completed_at") for step in parts):
         return None
@@ -1450,7 +1455,7 @@ def c31_fast_test_suite() -> Verdict:
     seconds, commit, finished = latest
     return _graded(
         "C31", title, [GREEN if seconds <= SUITE_SECONDS_TARGET else RED],
-        f"GitHub's latest green run on main took {seconds:.0f}s (target {SUITE_SECONDS_TARGET}s) at {commit}, {finished}",
+        f"GitHub's latest measured green suite on main took {seconds:.0f}s (target {SUITE_SECONDS_TARGET}s) at {commit}, {finished}",
         "a record of full local runs (the runner keeps per-test durations, not a run's wall clock) and of coverage",
     )
 

@@ -26,8 +26,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Two quick checks on one machine: the parts, the Go lint and the overall result
-  # take the other nineteen of the twenty the account runs at once.
   lint:
     name: Lint and formal models
     runs-on: ubuntu-latest
@@ -61,23 +59,28 @@ jobs:
         if: always()
         run: uv run python -m tests.formal.mutation_worker_model
 
-  # The Go strictness wall over app/ (app/.golangci.yml plus nilaway). Both
-  # tools are pinned in the script, so CI and a local run lint identically.
-  go-lint:
-    name: Go lint
+  check:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Check for a full Python tests run
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.lookup.outcome == 'success' && steps.lookup.outputs.skip == 'true' }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v6
+        id: checkout
+        continue-on-error: true
         with:
-          go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
-
-      - name: golangci-lint and nilaway
-        run: scripts/go_lint.sh
+          persist-credentials: false
+      - id: lookup
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci_commit_tests_passed --exclude-run-id "${{ github.run_id }}"
 
   # The WHOLE tree, against a real Postgres with the real search extensions,
   # split over machines (tests/ci_parts.py plans who runs what and proves in
@@ -85,6 +88,10 @@ jobs:
   # has 4 CPUs and the suite needs about 20 CPU-minutes.
   tests:
     name: Tests (${{ matrix.part }})
+    needs: check
+    if: >-
+      always() && !cancelled() &&
+      !(needs.check.result == 'success' && needs.check.outputs.skip == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -200,12 +207,11 @@ jobs:
         if: failure() && !startsWith(matrix.part, 'gosuite')
         run: docker logs pdw-postgres || true
 
-  # The suite's one overall result. It fails if any part failed, was cancelled,
-  # never started or lost a test. It starts with the parts and waits for them,
-  # because a job that `needs` them only then asks for a machine. So re-running
-  # one part does not re-run this: use "Re-run failed jobs", which takes both.
+  # Only a verified prior run excuses a skipped matrix. For a fresh run,
+  # check each job in this attempt as well as the reports it uploaded.
   contracts:
     name: Contract suites
+    needs: [check, tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 65
@@ -213,23 +219,29 @@ jobs:
       contents: read
       actions: read # how the parts' jobs ended
     steps:
+      - name: Require a verified skip if the matrix did not pass
+        if: needs.tests.result != 'success'
+        run: test "${{ needs.tests.result == 'skipped' && needs.check.result == 'success' && needs.check.outputs.skip == 'true' }}" = true
+
       - name: Check out repository
+        if: needs.tests.result == 'success'
         uses: actions/checkout@v6
 
       - name: Every part succeeded
+        if: needs.tests.result == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 tests/ci_parts.py wait
 
       - name: Download the parts' reports
-        if: always()
+        if: needs.tests.result == 'success'
         uses: actions/download-artifact@v4
         with:
           pattern: part-*
           path: part-reports
 
       - name: Every test ran exactly once
-        if: always()
+        if: needs.tests.result == 'success'
         run: python3 tests/ci_parts.py gate part-reports
 
   # What later runs start from. Nothing waits for these, and a failure here says
@@ -239,7 +251,9 @@ jobs:
   caches:
     name: Save ${{ matrix.cache }} cache
     needs: contracts
-    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || inputs.save_caches) }}
+    if: >-
+      always() && !cancelled() && needs.contracts.result == 'success' &&
+      (github.ref == 'refs/heads/main' || inputs.save_caches)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true

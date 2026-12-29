@@ -19,13 +19,40 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: Check for a full Python tests run
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.lookup.outcome == 'success' && steps.lookup.outputs.skip == 'true' }}
+    steps:
+      - uses: actions/checkout@v6
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - id: lookup
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci_commit_tests_passed --exclude-run-id "${{ github.run_id }}"
+
   test:
     name: Go tests
+    needs: check
+    if: >-
+      always() && !cancelled() &&
+      !(needs.check.result == 'success' && needs.check.outputs.skip == 'true')
     runs-on: >-
       ${{ github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name != github.repository &&
           'ubuntu-latest' || 'rotom-builder-pdw-cli-test' }}
     steps:
+      - run: echo "Running Go tests because no full Python tests pass was verified for $GITHUB_SHA."
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
@@ -74,7 +101,11 @@ jobs:
 
   version:
     name: Resolve version
-    needs: test
+    needs: [check, test]
+    if: >-
+      always() && !cancelled() &&
+      (needs.test.result == 'success' ||
+      (needs.test.result == 'skipped' && needs.check.result == 'success' && needs.check.outputs.skip == 'true'))
     runs-on: >-
       ${{ github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name != github.repository &&
@@ -121,6 +152,7 @@ jobs:
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     needs: version
+    if: always() && !cancelled() && needs.version.result == 'success'
     runs-on: >-
       ${{ github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name != github.repository &&
@@ -236,6 +268,7 @@ jobs:
     # PRs build but never release (no write perms on forks, and we don't
     # want PR builds clobbering the "latest" release that selfupdate uses).
     if: >-
+      always() && !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' &&
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/pdw-cli/v'))
     runs-on: rotom-builder-pdw-cli-release
