@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -721,6 +722,20 @@ func TestEmbeddedWebpHelperMatchesSource(t *testing.T) {
 	}
 }
 
+func writeFakeAppProcess(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "app_process64")
+	// A concurrent fork can inherit the writable descriptor until exec,
+	// causing ETXTBSY when this test runs the script.
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(script), 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestDefaultPNGCompressorUsesAndroidAppProcessAndFallsBackToJPEG(t *testing.T) {
 	t.Parallel()
 	raw := makeSamplePNG(t, 120, 240)
@@ -757,7 +772,6 @@ func TestDefaultPNGCompressorUsesAndroidAppProcessAndFallsBackToJPEG(t *testing.
 	}
 
 	// Android app_process64 path producing WebP.
-	fakeAppProc := filepath.Join(t.TempDir(), "app_process64")
 	script := "#!/bin/sh\n" +
 		"[ \"$1\" = \"/\" ] || exit 11\n" +
 		"[ \"$2\" = \"" + androidHelperClass + "\" ] || exit 12\n" +
@@ -766,9 +780,7 @@ func TestDefaultPNGCompressorUsesAndroidAppProcessAndFallsBackToJPEG(t *testing.
 		"[ -f \"$5\" ] || exit 15\n" +
 		"[ -n \"$CLASSPATH\" ] && [ -f \"$CLASSPATH\" ] || exit 16\n" +
 		"printf 'RIFFxxxxWEBPVP8 fake-webp-bytes' > \"$6\"\n"
-	if err := os.WriteFile(fakeAppProc, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeAppProc := writeFakeAppProcess(t, script)
 	cAndroid := &DefaultPNGCompressor{Quality: 75, MaxEdge: 0, AppProcessPath: fakeAppProc}
 	gotWebP, err := cAndroid.CompressPNG(raw)
 	if err != nil {
@@ -841,13 +853,10 @@ func TestSyncBoxesCardNumberOnAndroidBeforeCompressingToWebpAndDeletesAfterUploa
 	// Fake app_process64 saves the input PNG ($5) it received so we can verify
 	// the red box was drawn BEFORE WebP compression ran.
 	capturedInputPNG := filepath.Join(t.TempDir(), "compressor-input.png")
-	fakeAppProc := filepath.Join(t.TempDir(), "app_process64")
 	script := "#!/bin/sh\n" +
 		"cp \"$5\" \"" + capturedInputPNG + "\"\n" +
 		"printf 'RIFFxxxxWEBPVP8 boxed-webp' > \"$6\"\n"
-	if err := os.WriteFile(fakeAppProc, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeAppProc := writeFakeAppProcess(t, script)
 
 	client := &fakeUploader{}
 	runner := newRunner(t, client, Source{Device: "pichu", Dir: phone})
@@ -953,13 +962,10 @@ func TestSyncRetainsTreeWhenScreenshotUploadFailsAndBoxesCardNumberOnRetry(t *te
 	treePath := writeCapture(t, phone, "phone-ax-2026-10-23_21-09-00-0400.xml.gz", gzipped(t, tree), 20*time.Minute)
 
 	capturedInputPNG := filepath.Join(t.TempDir(), "compressor-input.png")
-	fakeAppProc := filepath.Join(t.TempDir(), "app_process64")
 	script := "#!/bin/sh\n" +
 		"cp \"$5\" \"" + capturedInputPNG + "\"\n" +
 		"printf 'RIFFxxxxWEBPVP8 boxed-webp' > \"$6\"\n"
-	if err := os.WriteFile(fakeAppProc, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeAppProc := writeFakeAppProcess(t, script)
 
 	// Run 1: the screenshot upload fails with HTTP 502, so the tree is not sent.
 	client := &fakeUploader{failOn: "phone-screenshot-2026-10-23_21-09-00-0400.webp"}
