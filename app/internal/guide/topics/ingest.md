@@ -46,7 +46,7 @@ Item that double-counts net worth. Retire a confirmed duplicate with
 | --- | --- |
 | `pdw slack publish-session` | reads a Slack web session Zach pastes from a private window on app.slack.com (a console snippet's JSON, then the `d` cookie) that reviewed Slack writes use (polling uses the workspace token); sends nothing to Slack, and is run by hand when a reviewed write fails because Slack refused it |
 | `pdw chatgpt publish-session` | captures the chatgpt.com browser session for the server-side ChatGPT poller; the token lives ~10 days and only a running, signed-in browser renews it |
-| `pdw whoop publish-session` | captures the app.whoop.com browser session for the private WHOOP source; self-renews while sync runs |
+| `pdw whoop publish-session` | captures the app.whoop.com browser session for the private WHOOP source; the sync tries to renew it, and `marts_ops.pipeline_health` (`whoop_private`) says within 30 minutes of a publish whether WHOOP refused |
 | `pdw hn publish-session` | captures the news.ycombinator.com login cookie so the Hacker News sync can read the upvoted and hidden lists; long-lived, re-run when `/pipelines` says `action_required` |
 | `pdw ingest claude-desktop` | pushes the Claude Desktop session credential |
 
