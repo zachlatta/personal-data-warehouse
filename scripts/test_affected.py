@@ -7,6 +7,9 @@ multi-hour suite, while automatically falling back to the full pytest suite
 whenever shared infrastructure, database schema/migrations, or unmapped source
 files change.
 
+Go tests and lint run on the changed packages and the packages that import them,
+or on ./... when a change to app/ cannot be mapped to packages.
+
 Range resolution order:
   1. `--range <revspec>` CLI flag
   2. `INTELLIGENCE_LAND_RANGE` environment variable (set by Intelligence V2 trains/lands)
@@ -51,15 +54,18 @@ FULL_SUITE_PATHS = frozenset(
 FULL_SUITE_BASENAMES = frozenset({"conftest.py"})
 
 FULL_GO = ("./...",)
-FULL_GO_PATHS = frozenset({
-    "app/go.mod",
-    "app/go.sum",
-    "app/.golangci.yml",
-    "scripts/go_lint.sh",
-    "scripts/test_affected.py",
-    ".intelligence/gates.yaml",
-    ".intelligence/environment.yaml",
-})
+# Changes to any of these paths, or to a Go module file under app/, always force
+# every Go package.
+FULL_GO_PATHS = frozenset(
+    {
+        "app/.golangci.yml",
+        "scripts/go_lint.sh",
+        "scripts/test_affected.py",
+        ".intelligence/gates.yaml",
+        ".intelligence/environment.yaml",
+    }
+)
+GO_MODULE_BASENAMES = frozenset({"go.mod", "go.sum", "go.work", "go.work.sum"})
 
 # Always-fast baseline tests for non-code/docs/config changes.
 BASELINE_TESTS = (
@@ -259,7 +265,7 @@ def _go_packages(root: Path, files: tuple[str, ...]) -> tuple[str, ...]:
     changed = [Path(f).relative_to("app") for f in files if f.startswith("app/")]
     if not changed:
         return ()
-    if any(file.name in {"go.mod", "go.sum", "go.work", "go.work.sum"} for file in changed):
+    if any(file.name in GO_MODULE_BASENAMES for file in changed):
         return FULL_GO
     app = root.resolve() / "app"
     if not app.is_dir() or app.is_symlink():
