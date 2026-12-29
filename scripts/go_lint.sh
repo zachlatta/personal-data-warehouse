@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Go strictness wall for app/: golangci-lint (app/.golangci.yml: errcheck,
 # exhaustive, govet, ineffassign, staticcheck, unused) and nilaway through
-# `go vet -vettool`. Either finding exits non-zero. CI runs exactly this.
+# `go vet -vettool`. Either finding exits non-zero. The landing gate runs
+# this script when app/ or this script changes.
 #
 # Usage: scripts/go_lint.sh [packages...]   (default ./..., relative to app/)
 #

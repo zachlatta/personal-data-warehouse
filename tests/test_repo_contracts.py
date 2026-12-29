@@ -165,7 +165,7 @@ def test_mobile_changes_are_checked_before_landing_and_only_main_can_publish() -
 @pytest.mark.parametrize("changed", ["app/example.go", "app/go.mod", "scripts/go_lint.sh"])
 def test_ci_runs_the_go_strictness_wall(monkeypatch, tmp_path, changed) -> None:
     """`go build` and `go vet` accept a missed enum case, a dropped error and a nil
-    dereference; the lint wall is what refuses them, so CI must run it."""
+    dereference. The landing gate must run both linters for Go changes."""
     config = yaml.safe_load((REPO_ROOT / "app/.golangci.yml").read_text())
     assert config["version"] == "2"
     enabled = set(config["linters"]["enable"])

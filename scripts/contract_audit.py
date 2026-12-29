@@ -1406,6 +1406,7 @@ def c30_everything_through_pdw() -> Verdict:
 SUITE_SECONDS_TARGET = 30
 SUITE_WORKFLOW = "python-tests.yml"
 SUITE_STEP = "Test suite"
+SUITE_LOOKBACK = 10
 _GITHUB_REPO_API = "https://api.github.com/repos/zachlatta/personal-data-warehouse/actions"
 
 
@@ -1426,7 +1427,7 @@ def latest_github_suite_run() -> tuple[float, str, str] | None:
     The suite runs in parts on separate machines, so its time is from the first
     part's start to the last part's end; one part's own time says nothing.
     """
-    runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=success&per_page=10")
+    runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=success&per_page={SUITE_LOOKBACK}")
     for run in (runs or {}).get("workflow_runs", []):
         jobs = _github_json(f"runs/{run['id']}/jobs?per_page=100")
         if not jobs or not jobs.get("jobs"):
@@ -1451,7 +1452,9 @@ def c31_fast_test_suite() -> Verdict:
     title = f"the entire test suite runs in {SUITE_SECONDS_TARGET} seconds or less"
     latest = latest_github_suite_run()
     if latest is None:
-        return _unavailable("C31", title, f"the latest {SUITE_WORKFLOW} run from GitHub")
+        return _unavailable(
+            "C31", title, f"suite timings from the latest {SUITE_LOOKBACK} successful runs on main ({SUITE_WORKFLOW})"
+        )
     seconds, commit, finished = latest
     return _graded(
         "C31", title, [GREEN if seconds <= SUITE_SECONDS_TARGET else RED],
@@ -1536,8 +1539,10 @@ def c32_enrichment() -> Verdict:
 
 
 def latest_main_suite_result() -> tuple[str, str] | None:
-    """(conclusion, commit) of main's newest finished suite run. A run a newer
-    push cancelled says nothing, so it is passed over."""
+    """Return the latest non-cancelled workflow result and commit on main.
+
+    A successful workflow can reuse a full suite from the same commit.
+    """
     runs = _github_json(f"workflows/{SUITE_WORKFLOW}/runs?branch=main&status=completed&per_page=20")
     for run in (runs or {}).get("workflow_runs", []):
         if run.get("conclusion") in ("success", "failure", "timed_out", "startup_failure"):
@@ -1805,7 +1810,8 @@ def c36_starts_on_any_machine() -> Verdict:
         return _unavailable("C36", title, f"the newest finished {SUITE_WORKFLOW} run from GitHub")
     return _graded(
         "C36", title, [GREEN if suite[0] == "success" else YELLOW],
-        f"GitHub's newest finished full suite on main, on a new machine each time: {suite[0]} at {suite[1]}",
+        f"GitHub's latest {SUITE_WORKFLOW} result on main was {suite[0]} at {suite[1]}. "
+        "The workflow can reuse a full suite that passed on the same commit",
         "a recorded start on a fresh machine with no manual steps, then the full suite (GitHub's machine is prepared "
         "by the workflow's own setup steps, which a new checkout does not have)",
     )

@@ -1192,6 +1192,8 @@ def test_c31_grades_the_latest_full_run_on_github(monkeypatch, seconds: float | 
     assert verdict.status == expected
     if seconds is not None:
         assert "local" in verdict.evidence
+    else:
+        assert "10 successful runs on main" in verdict.evidence
 
 
 def test_c31_times_the_test_step_of_the_newest_run(monkeypatch) -> None:
@@ -1383,11 +1385,13 @@ def test_c33_is_not_clean_when_a_guard_or_a_scan_is_not(no_leak, monkeypatch, na
     # A run a newer push cancelled says nothing about the suite.
     (["cancelled", "success"], "not graded"), (["cancelled", "failure"], "yellow"),
 ])
-def test_c36_reads_the_newest_finished_suite_on_a_new_machine(monkeypatch, conclusions, expected: str) -> None:
+def test_c36_reports_the_workflow_result_when_reuse_is_possible(monkeypatch, conclusions, expected: str) -> None:
     monkeypatch.setattr(contract_audit, "_github_json", lambda path: {
         "workflow_runs": [{"conclusion": c, "head_sha": "abc12345def"} for c in conclusions]})
     verdict = contract_audit.c36_starts_on_any_machine()
     assert verdict.status == expected, verdict.evidence
+    if expected == "not graded":
+        assert "reuse" in verdict.evidence
 
 
 def test_c37_reads_the_cards_editors_from_the_card(monkeypatch, tmp_path: Path) -> None:

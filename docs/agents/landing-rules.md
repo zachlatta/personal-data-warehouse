@@ -45,7 +45,7 @@ checkout's alone: one made in another worktree or on another machine does not co
 | --- | --- |
 | has a recorded pass on this base, with the same commands | do not run again |
 | is the signed one, `main` has not moved, no recorded pass | do not run: `land` refuses |
-| was rebased, because `main` moved | all run, **on the machine `land` is called on**, the whole suite too |
+| was rebased, because `main` moved | all checks run **on the machine `land` is called on**. The selector decides whether to run the full suite. |
 
 - `--test` does nothing once the landing commit has a `gates.yaml`, its own or `main`'s.
 - So do both on a machine that may run the whole suite. Where it may not run, call neither. If

@@ -192,7 +192,7 @@ have a part nothing readable measures: the audit reads "not graded" there and na
 - **C30 — everything runs through PDW**: agents sign in only to PDW and reach every connected tool
   through it. *Held up by* `marts_ops.mcp_connection_health`.
 - **C31 — the entire test suite runs in 30 s or less, ideally 15, without losing coverage.**
-  *Held up by* the time of GitHub's latest run.
+  *Held up by* the latest measured time for a successful full suite on `main`.
 - **C32 — AI enrichment is done by agents using PDW context, not fixed rules, and the same content
   is never paid for twice.** *Held up by* C5's deduplication test and the week's paid runs.
 - **C33 — session tokens never leak, anywhere.** A token goes only to its own service's host, never to
@@ -207,7 +207,8 @@ have a part nothing readable measures: the audit reads "not graded" there and na
   transcript, and turn and message metadata by bot slug and turn ID. *Held up by*
   `marts_ai_conversations.bot_turns` over the last 7 days, per bot.
 - **C36 — this repo starts on any machine with everything an agent needs**, with no manual steps.
-  *Held up by* GitHub's full suite run on a new machine; the rest is not graded.
+  *Held up by* GitHub's test workflow on `main`, which can reuse a full suite for the same
+  commit. A fresh checkout without manual setup is ungraded.
 - **C37 — every kind of request can be reviewed, edited, and approved or denied in an MCP app** in the
   agent session. *Held up by* the in-chat card's editors against the kinds requested.
 - **C38 — every request that needs his approval shows as an MCP app in the chat**, with no link to
