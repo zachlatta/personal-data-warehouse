@@ -1293,10 +1293,13 @@ _GMAIL_BULK_BROADCAST = (
     f"AND {_GMAIL_NOTHING_WAITS_ON_ZACH})"
 )
 # The sender's own words: quoted and forwarded text below them is cut off.
+_GMAIL_QUOTED_TEXT = (
+    "(-{5,}\\s*(forwarded|original) message|begin forwarded message|\\n\\s*>|"
+    "\\mOn\\s[^\\n]{5,120}\\s+[^\\n]{0,80}wrote:).*$"
+)
 _GMAIL_OWN_WORDS = (
     "regexp_replace(COALESCE(NULLIF(t.body_text, ''), t.body_markdown_clean), "
-    "'(-{5,}\\s*(forwarded|original) message|begin forwarded message|\\n\\s*>|"
-    "\\mOn\\s[^\\n]{5,120}\\s+[^\\n]{0,80}wrote:).*$', '', 'i')"
+    f"'{_GMAIL_QUOTED_TEXT}', '', 'i')"
 )
 # Commands to a mailing list, never a polite refusal: a person asking a favour
 # also invites a "no thanks" or a "pass".
@@ -1334,7 +1337,8 @@ _GMAIL_RELAYED_MESSAGE = (
     f"AND {_gmail_header('x-category', 'message')} "
     f"AND {_gmail_header('reply-to', _GMAIL_JSON_TEXT + '[[:alnum:]_-]{20,}@reply[.]')})"
 )
-# Help-desk software stamps the comment a staff member wrote on a case.
+# Help-desk software stamps the comment a staff member wrote on a case. This one is read
+# before the demotions; _GMAIL_DESK_ANSWER knows the other products and is asked last.
 _GMAIL_STAFF_ANSWER = (
     "(t.subject ~* '^\\s*re:' "
     f"AND {_gmail_header('x-intercom-comment-id')} "
@@ -1387,30 +1391,372 @@ _GMAIL_DIRECT_DEMOTION = (
     "ELSE 'direct' END"
 )
 
-# The completed gmail_email signature deployed before notices from signing services
-# ("viewed", "New comment on", "Expiration Pending") had tiers of their own. Every
-# rule that step added first asks for a signing service's address, and an event's
-# actor is that address, so upgrading walks only their mail, whatever its tier. That
-# proof holds for this one step only: the next change to this adapter's SQL must
-# redo it or empty this tuple
+# A person's answer to something Zach wrote leaves noise, whatever put it there: a
+# role address ("support@"), Gmail's Promotions, a help desk. Judged last, over rows
+# every rule above calls noise, so it moves nothing else.
+#
+# "Re:" in a subject proves nothing. The message has to answer Zach (it names mail he
+# sent, or continues a thread he wrote in), show that a person wrote it, and carry
+# nothing that says software did. A receipt robot answers his mail in his thread too:
+# without a mark of a person the message stays noise.
+#
+# A message with one of its own attached brings that one's headers along, which the
+# stored payload keeps under "parts": only the message's own are read. Read once,
+# because every mention of the payload unpacks it again.
+#
+# The words are the message's own: without the mail quoted below them, and on a help
+# desk's page, which prints the whole case, only down to the end of the newest comment.
+# An older receipt says nothing about the answer above it.
+_GMAIL_COMMENT_LINE = (
+    # "------ Robin, Jan 2, 10:00" or "*Robin* (Example Shop) Jan 2, 10:00".
+    "(?:-{40,}\\s*([^,\\n]+),|\\*([^*\\n]+)\\*(?:\\s+\\([^)\\n]+\\))?)"
+    "\\s+(?:[a-z]+\\.?\\s+\\d\\d?|\\d\\d?\\.?\\s+[a-z]+)\\M"
+)
+# The line above a quoted mail, in the forms _GMAIL_QUOTED_TEXT does not know. Apart from
+# it, because the two as one pattern cost three times as much.
+_GMAIL_QUOTED_BY_ADDRESS = (
+    "(\\n[^\\n]*@[^\\n]*\\m(wrote|schrieb|a écrit|escribió|escreveu|ha scritto)\\s*:.*$|"
+    "\\n\\W*(from|von|de|da|发件人)\\W*[:：][^\\n]*@.*$)"
+)
+_GMAIL_ANSWER_INPUTS = (
+    "SELECT head, whole, regexp_replace(left(regexp_replace("
+    f"array_to_string((regexp_split_to_array(whole, '{_GMAIL_COMMENT_LINE}', 'i'))[1:2], chr(10)), "
+    f"'{_GMAIL_QUOTED_BY_ADDRESS}', '', 'i'), 4000), '{_GMAIL_QUOTED_TEXT}', '', 'i') AS words "
+    "FROM (SELECT split_part(t.payload_json, '\"parts\":', 1) AS head, "
+    # Plain text can still hold its page's tags; an address in brackets is no tag.
+    "regexp_replace(left(COALESCE(NULLIF(t.body_text, ''), t.body_markdown_clean), 12000), '<[a-z/][^>@]*>', ' ', 'gi') AS whole "
+    "OFFSET 0) message OFFSET 0"
+)
+
+
+def _gmail_own_header(name: str, value: str = "") -> str:
+    """One of the message's own headers, inside _GMAIL_ANSWER_INPUTS."""
+    return f"(m.head ~* '\"name\":\\s*\"({name})\",\\s*\"value\":\\s*\"({value})')"
+
+
+# Programs a person types mail in, by the name they give themselves, and the companies
+# that only host people's mailboxes, by the tag they add last. The name has to be a whole
+# one in its own place: "BulkMailer" holds "KMail", and a robot can call itself Mozilla.
+_GMAIL_WRITTEN_IN_MAIL_PROGRAM = (
+    "("
+    + _gmail_own_header(
+        "x-mailer|user-agent",
+        "\\s*(foxmail|apple mail|(iphone|ipad) mail|(microsoft (office )?|microsoft-mac)?outlook|"
+        "(mozilla[^\"]* )?thunderbird|superhuman|airmail|mailspring|polymail|zoho mail|open-xchange|yamail|mail\\.ru|"
+        "messagingengine\\.com webmail|zzymail|roundcube|(internet messaging program \\(imp\\) )?horde|squirrelmail|"
+        "mailmate|em_?client|k-9 mail|evolution|mutt|kmail|sogomail|(qualcomm [^\"]*)?eudora)\\M",
+    )
+    + " OR "
+    + _gmail_own_header(
+        "feedback-id", "[^\"]*:(user:proton|fastmail|protonmail|duckcom|purelymail|hmail|ssnet|anonaddy)\\s*\""
+    )
+    + ")"
+)
+# Help-desk software marks what a staff member wrote; each product has its own mark,
+# and its receipts and surveys do not carry it.
+#
+# Zendesk calls all its mail automatic, so only the line above a comment tells. The
+# newest comment is first. If that is Zach's own, his mail is being read back to him.
+# Surveys and reminders print old comments too, below a text of their own.
+_GMAIL_FROM_ZENDESK = _gmail_own_header("x-mailer", "zendesk mailer\\M")
+_GMAIL_ZENDESK_COMMENT = (
+    f"({_GMAIL_FROM_ZENDESK} AND COALESCE("
+    f"(SELECT COALESCE(author[1], author[2]) FROM regexp_matches(m.whole, '{_GMAIL_COMMENT_LINE}', 'i') author), "
+    "'zach') !~* '(^\\s*zach|\\m(bot|robot|automation|system)\\M)')"
+)
+# Python 3.10 allows no backslash inside an f-string's braces, so these stand apart.
+_GMAIL_DESK_PROGRAM = _gmail_own_header("x-mailer", "(zammad\\M|desk\\.com\\M|osticket\\M|cerb |front \\()")
+_GMAIL_SALESFORCE_SENT = _gmail_own_header("x-sfdc-emailcategory", "(quickactionemail|emailauthoremail)\\M")
+_GMAIL_DESK_ANSWER = (
+    f"({_GMAIL_ZENDESK_COMMENT} "
+    # Zammad and three others, by the program; Front is a mailbox a team shares.
+    f"OR {_GMAIL_DESK_PROGRAM} "
+    # Salesforce: a person pressed send on a case, or its software mails their comment.
+    f"OR {_GMAIL_SALESFORCE_SENT} "
+    f"OR ({_gmail_own_header('x-sfdc-emailcategory', 'apisinglemail')} "
+    "    AND m.words ~* '^\\W*a new comment has been added to your case\\M') "
+    # Intercom, as it marks a teammate's reply now and before.
+    f"OR ({_gmail_own_header('x-intercom-comment-id')} "
+    f"    AND ({_gmail_own_header('x-intercom-notification-reason', 'support_email')} "
+    f"         OR {_gmail_own_header('x-mailgun-tag', 'user-admin_reply')})) "
+    # Help Scout, Freshdesk, Groove, OTRS, HubSpot's inbox and GitHub's support desk,
+    # by where the message was made.
+    "OR t.rfc822_message_id ~* '(@(helpscout\\.net|email\\.freshdesk\\.com|groovehq\\.com|otrs\\.[a-z0-9.-]+|"
+    "([a-z0-9-]+\\.)*hubspot-inbox\\.com)|^<discussions/[^>]*/comments/[^>]*@github\\.com)>\\s*$' "
+    "OR m.words ~* '^\\s*-- (please )?reply above this line --')"
+)
+# Software that sends for a company. Alone it says nothing (a team's mailbox can send
+# through it), but then a person's mark has to be there too.
+_GMAIL_SENDING_SERVICE = (
+    "("
+    + _gmail_own_header(
+        "x-mailer|user-agent|x-auto-response-suppress|x-ses-[a-z-]*|x-sfdc-[a-z-]*|x-sfmc-stack|x-hs-cid|"
+        "x-sg-eid|x-mailgun-[a-z-]*|x-mandrill-user|x-postmark-id|x-pm-message-options|x-mc-user|x-msfbl|"
+        "x-marketoid|x-job|x-campaign[a-z-]*|x-report-abuse(-to)?|x-complaints-to|feedback-id|list-[a-z-]*"
+    )
+    + ")"
+)
+_GMAIL_REPLY_SUBJECT = (
+    "(t.subject ~* '^\\s*((\\[[^\\]]+\\]|\\([^)]+\\))\\s*)*:?\\s*"
+    "(re|aw|sv|antw|odp|vs|r|rif|回复|答复|回覆)\\s*(\\[\\d+\\])?\\s*[:：]')"
+)
+_GMAIL_NAMED_MAIL = "[^\"]*<[^<>\\s\"]+>"
+_GMAIL_NAMES_AN_EARLIER_MAIL = _gmail_own_header("in-reply-to", _GMAIL_NAMED_MAIL)
+# What the message says when software wrote it: the marks RFC 3834 and mailbox robots
+# use and the subjects of receipts and surveys. (What follows "Re:" in a subject is
+# the title of the mail it answers, often Zach's own.) Then, in its text, the words of a
+# receipt for his mail, a survey, a reminder, an assistant that is a program. A person
+# can use some of these words, and then the mail stays noise as before. The reverse
+# would put a robot in front of him.
+_GMAIL_AUTO_SUBMITTED = _gmail_own_header("auto-submitted", "(?!\\s*no\\M)")
+_GMAIL_BULK_PRECEDENCE = _gmail_own_header("precedence", "\\s*(bulk|junk|auto)")
+_GMAIL_SAYS_AUTOMATIC = (
+    f"(({_GMAIL_AUTO_SUBMITTED} AND NOT {_GMAIL_ZENDESK_COMMENT}) "
+    f"OR {_GMAIL_BULK_PRECEDENCE} "
+    f"OR {_gmail_own_header('x-auto-?(reply|respond)[a-z-]*|x-failed-recipients|list-unsubscribe-post')} "
+    f"OR ({_gmail_own_header('list-unsubscribe')} AND NOT {_gmail_own_header('list-id')}) "
+    "OR regexp_replace(t.subject, '\\m(re|aw|sv|antw)\\s*[:：].*$', '', 'i') ~* '("
+    "(^|:)\\s*(automatic reply|auto(matic)?[ -]?(reply|response)|autoreply|out of (the )?office|ooo|"
+    "automatische antwort|réponse automatique|respuesta automática|resposta automática)\\M|"
+    "how would you rate|how did we do|how.d we do|how was your|rate your experience|"
+    "(request|message|ticket|case)( #?\\d+)? (received|solved|closed|created|is pending)|^\\s*request #\\d+|due to inactivity|"
+    "\\msurvey\\M|feedback about your|\\mplease rate\\M|what you think)')"
+)
+# Costly to compile, and Postgres keeps only a few patterns: asked last, of the few
+# messages everything else would let through.
+#
+# Receipts in the languages Zach's mail comes in, and what a program says of itself.
+_GMAIL_RECEIPT_WORDS = (
+    "\\m(automated|automatic|auto-?generated)\\s+(e-?mail|message|reply|response|follow-?up|confirmation|notification)\\M|"
+    "(?<!description\\s)\\mautomatically\\s+(generated|created|sent)\\M|\\mthis\\s+is\\s+an?\\s+auto|"
+    "\\m(do not|don.t)\\s+reply\\s+to\\s+this\\M|"
+    "\\m(received|got)\\s+your\\s+([a-z]+\\s+)?(e-?mail|message|request|inquiry|enquiry|ticket|receipt|submission|application|query)s?\\M"
+    "(?!\\s+(to|for|about|that|regarding|from)\\M)|"
+    "\\myour\\s+([a-z]+\\s+)?(e-?mail|message|request|inquiry|enquiry|ticket|case|query|application|receipt)\\M"
+    "[^.!?]*\\m(has|have)\\s+been\\s+(successfully\\s+)?(received|created|logged|opened|closed|solved|resolved|assigned\\s+to)\\M|"
+    "\\ma\\s+([a-z]+\\s+)*(ticket|case|request)\\s+has\\s+been\\s+(created|opened)\\M|"
+    "\\m(thanks|thank\\s+you)\\s+for\\s+(contacting|reaching|e-?mailing|writing|getting\\s+in\\s+touch|your\\s+(e-?mail|message|inquiry|interest))\\M"
+    "[^.!?]*[.!?]?[^.!?]*[.!?]?[^.!?]*\\m(will|aim\\s+to|strive\\s+to|try\\s+to|do\\s+our\\s+best\\s+to)\\s+"
+    "(get\\s+back|respond|reply|be\\s+in\\s+touch|review\\s+your)\\M|"
+    "^\\W*case\\s+number\\s*:|\\mmark(ed)?\\s+([a-z]+\\s+)*solved\\M|\\mclosed\\s+and\\s+merged\\M|\\mdue\\s+to\\s+inactivity\\M|"
+    "\\mremember\\s+to\\s+follow\\s+us\\M|"
+    "\\myour\\s+(ticket|case|request)\\s+(number|id)\\s+is\\M|"
+    "\\mstatus\\s+of\\s+your\\s+(request|ticket|case|order)\\M[^.!?]*\\m(changed|updated)\\M|"
+    "^\\W*((your|payment)\\s+)*receipt\\M|\\mhere(.s|\\s+is)\\s+your\\s+receipt\\M|"
+    # Such a notice opens with the absence, or gives "I will be out" a sentence of its own.
+    # A person mentions one in passing.
+    "^[^.!?]*[.!?]?[^.!?]*\\m(I.m|I\\s+am)\\s+([a-z]+\\s+)?(out\\s+of\\s+(the\\s+)?office|on\\s+(annual\\s+leave|leave|vacation|holiday))\\M|"
+    "(^|[.!?\\n])\\s*I\\s+will\\s+be\\s+out\\s+of\\s+the\\s+office\\M|"
+    # The desk's promise that somebody will answer, and a mailbox nobody reads.
+    "\\msomeone\\s+from\\s+our\\s+team\\s+will\\s+contact\\s+you\\M|\\mthis\\s+mailbox\\s+is\\s+not\\s+monitored\\M|"
+    "\\m(I.m|I\\s+am|this\\s+is)\\s+(an?\\s+|your\\s+)?(AI|virtual|automated)\\M|"
+    "\\mautomatische\\s+(antwort|nachricht|e-?mail|bestätigung)|\\mautomatisch\\s+(erstellt|generiert|versendet|verschickt)|\\meingangsbestätigung|"
+    "\\m(ihre|deine)\\s+(anfrage|nachricht|e-?mail|ticket)\\M[^.!?]*\\m(eingegangen|eingetroffen|erhalten)\\M|"
+    "\\mréponse\\s+automatique|\\maccusé\\s+de\\s+réception|\\mreçu\\s+votre\\s+(demande|message|courriel|e-?mail)|"
+    "\\mvotre\\s+(demande|message)\\M[^.!?]*\\m(reçue?|enregistrée?)\\M|"
+    "\\mrespuesta\\s+automática|\\macuse\\s+de\\s+recibo|\\mrecibido\\s+(tu|su)\\s+(solicitud|mensaje|correo|consulta)|"
+    "\\m(tu|su)\\s+(solicitud|mensaje|correo|consulta)\\M[^.!?]*\\mrecibid[oa]\\M|"
+    "\\mresposta\\s+automática|\\mrecebemos\\s+([oa]\\s+)?(seu|sua)\\s+(pedido|mensagem|e-?mail|solicitação)|"
+    "\\m(seu|sua)\\s+(pedido|mensagem|e-?mail|solicitação)\\M[^.!?]*\\mrecebid[oa]\\M|"
+    "\\m(uw|je|jouw)\\s+(bericht|aanvraag|e-?mail|vraag|verzoek)\\M[^.!?]*\\montvangen\\M|"
+    "\\mricevuto\\s+(il|la)\\s+(tu|su|vostr)[oa]\\s+(richiesta|messaggio|e-?mail)\\M"
+)
+# A person's signature can promise an answer time or ask for a rating as well, so
+# these count only above it.
+_GMAIL_SURVEY_WORDS = (
+    "\\m(respond|reply|get\\s+back|response)\\M[^.!?]*\\mwithin\\s+[^.!?]*\\m(hours?|days?)\\M|"
+    "\\mfriendly\\s+(reminder|follow-?up)\\M|\\mhad\\s+a\\s+chance\\s+to\\s+review\\s+the\\s+latest\\M|"
+    "\\mhear\\s+what\\s+you\\s+think\\s+of\\s+our\\M|\\mhow\\s+would\\s+you\\s+rate\\s+(the|your|our)\\M|"
+    "\\mtake\\s+a\\s+moment\\s+to\\s+(answer|rate)\\M|\\msatisfaction\\s+survey\\M"
+)
+_GMAIL_SIGNATURE_BELOW = (
+    "\\n\\s*(--\\s*\\n|((best|kind|kindest|warm|many|with)\\s+)*(regards|wishes|thanks|thank you|best|cheers|sincerely|"
+    "mit freundlichen grüßen|cordialement|saludos|atenciosamente)\\s*[,.!]?\\s*\\n).*$"
+)
+_GMAIL_WORDS_OF_A_ROBOT = (
+    f"(m.words ~* '({_GMAIL_RECEIPT_WORDS})' "
+    f"OR regexp_replace(m.words, '{_GMAIL_SIGNATURE_BELOW}', '', 'i') ~* '({_GMAIL_SURVEY_WORDS})')"
+)
+
+
+def _gmail_zach_wrote(alias: str) -> str:
+    """A message Zach wrote himself, from any of the addresses a mailbox sends as."""
+    return (
+        f"(({alias}.from_address ILIKE '%%' || {alias}.account || '%%' OR 'SENT' = ANY({alias}.label_ids)) "
+        f"AND NOT {_gmail_zach_was_away(alias)})"
+    )
+
+
+# The message names mail Zach sent. Asked of every mailbox: an answer to one of his
+# addresses can arrive at another, and in a thread of its own. The partial index
+# gmail_messages_sent_message_id_idx serves it.
+def _gmail_names_mail_zach_sent(which: str = "") -> str:
+    return (
+        "EXISTS (SELECT 1 FROM @gmail_messages g7 "
+        "        WHERE g7.rfc822_message_id = ANY(ARRAY("
+        "              SELECT named[1] FROM regexp_matches(m.head, "
+        "                '\"name\":\\s*\"(?:in-reply-to|references)\",\\s*\"value\":\\s*\"((?:[^\"\\\\]|\\\\.)*)\"', 'gi') header, "
+        "              regexp_matches(header[1], '<[^<>\\s]+>', 'g') named)) "
+        f"          AND 'SENT' = ANY(g7.label_ids) {which}"
+        f"          AND NOT {_gmail_zach_was_away('g7')})"
+    )
+
+
+_GMAIL_NAMES_MAIL_ZACH_SENT = _gmail_names_mail_zach_sent()
+# Nobody reads a mail and answers it in twenty seconds. A robot does, in any language.
+_GMAIL_CAME_AT_ONCE = _gmail_names_mail_zach_sent(
+    "AND t.internal_date - g7.internal_date BETWEEN interval '0' AND interval '20 seconds' "
+)
+_GMAIL_ZACH_WROTE_EARLIER_IN_THREAD = (
+    "EXISTS (SELECT 1 FROM @gmail_messages g8 "
+    "        WHERE g8.account = t.account AND g8.thread_id = t.thread_id "
+    f"          AND g8.internal_date < t.internal_date AND {_gmail_zach_wrote('g8')})"
+)
+# A desk also writes first: a renewal offer, a compliance notice, a welcome, sent by a
+# program under a staff member's name and in the same mark. What tells an answer is
+# that it answers something. It names a mail that is not the desk's own, or carries
+# the words of somebody else below its own, or Zach wrote in the thread before it.
+_GMAIL_DESK_DOMAIN = "lower(rtrim(split_part(t.rfc822_message_id, '@', 2), '> '))"
+_GMAIL_NAMES_ANOTHERS_MAIL = (
+    "EXISTS (SELECT 1 FROM regexp_matches(m.head, "
+    "          '\"name\":\\s*\"in-reply-to\",\\s*\"value\":\\s*\"((?:[^\"\\\\]|\\\\.)*)\"', 'i') header, "
+    "        regexp_matches(header[1], '<[^<>\\s@]+@([^<>\\s]+)>', 'g') named "
+    # Thousands of senders share these, so the same one is no sign of the same desk.
+    f"        WHERE (lower(named[1]) <> {_GMAIL_DESK_DOMAIN} "
+    f"               OR {_GMAIL_DESK_DOMAIN} ~ '(^mail\\.gmail|\\.outlook|(^|\\.)amazonses)\\.com$') "
+    "          AND named[1] !~* '(^|\\.)zendesk\\.com$')"
+)
+# The mails quoted on the page, by the address in the line above each. ("&gt." is an
+# escaped bracket: adapter SQL may not contain a semicolon.)
+_GMAIL_QUOTED_SENDERS = (
+    "regexp_matches(m.whole, "
+    "     '([[:alnum:]._+-]+@[[:alnum:].-]+)(?:&gt.|[]>)\"\\s])*(?:wrote|schrieb|a écrit|escribió|escreveu|ha scritto)\\M|"
+    "\\m(?:from|von|de|da)\\s*:[^\\n@]*?([[:alnum:]._+-]+@[[:alnum:].-]+)', 'gi') quoted"
+)
+_GMAIL_COMMENT_AUTHORS = f"regexp_matches(m.whole, '{_GMAIL_COMMENT_LINE}', 'gi') author"
+_GMAIL_CARRIES_ANOTHERS_WORDS = (
+    # Comments of two people on one page.
+    f"((SELECT count(DISTINCT lower(btrim(COALESCE(author[1], author[2])))) FROM {_GMAIL_COMMENT_AUTHORS}) > 1 "
+    f"OR EXISTS (SELECT 1 FROM {_GMAIL_QUOTED_SENDERS} "
+    "     WHERE position(lower(COALESCE(quoted[1], quoted[2])) IN lower(t.from_address)) = 0 "
+    "       AND COALESCE(quoted[1], quoted[2]) !~* 'no-?reply') "
+    "OR m.whole ~* '\\|\\s*original message')"
+)
+# Zach's own words on the page are his part in the case: he may have opened it in a
+# web form, and then no mail of his is stored. A case that a company's software opens in
+# his name is addressed to nobody. Zendesk's page does not show the address, so there
+# such a case counts as his.
+_GMAIL_ZACH_WROTE_ON_THE_PAGE = (
+    f"(EXISTS (SELECT 1 FROM {_GMAIL_COMMENT_AUTHORS} WHERE COALESCE(author[1], author[2]) ~* '^\\s*zach') "
+    "OR m.whole ~* '\\mzach\\M(?!@)[^\\n@]*\\mwrote\\s*:' "
+    f"OR (m.whole !~* '\\n\\s*to:[ \\t\\r]*\\n\\s*subject:' AND EXISTS (SELECT 1 FROM {_GMAIL_QUOTED_SENDERS}, "
+    "      (SELECT t.account UNION ALL SELECT s.account FROM @gmail_sync_state s) mailbox "
+    "    WHERE mailbox.account <> '' AND lower(COALESCE(quoted[1], quoted[2])) = lower(mailbox.account))))"
+)
+_GMAIL_DESK_ANSWERS_SOMETHING = (
+    f"({_GMAIL_NAMES_ANOTHERS_MAIL} OR {_GMAIL_NAMES_MAIL_ZACH_SENT} OR {_GMAIL_CARRIES_ANOTHERS_WORDS} "
+    f"OR {_GMAIL_ZACH_WROTE_ON_THE_PAGE} "
+    # Zammad threads its answers by References alone.
+    f"OR ({_gmail_own_header('x-mailer', 'zammad')} AND {_gmail_own_header('references', _GMAIL_NAMED_MAIL)}) "
+    # Zendesk's own thread also holds what a rule of its sent after his mail.
+    f"OR ((NOT {_GMAIL_FROM_ZENDESK} OR {_gmail_own_header('x-delivery-context', 'event-id')}) "
+    f"    AND {_GMAIL_ZACH_WROTE_EARLIER_IN_THREAD}))"
+)
+# A template goes out from a team's mailbox too, under a subject of its own and in
+# answer to his last mail. Without "Re:" the text has to quote mail with him.
+_GMAIL_QUOTES_THE_MAILBOX = (
+    "EXISTS (SELECT 1 FROM (SELECT t.account UNION ALL SELECT s.account FROM @gmail_sync_state s) mailbox "
+    "        WHERE mailbox.account <> '' "
+    "          AND position(lower(mailbox.account) IN lower(COALESCE(NULLIF(t.body_text, ''), t.body_markdown_clean))) > 0)"
+)
+# Senders that are machines by name, whatever else the mail says. "support@" and
+# "marketing@" are not here: people answer from those.
+_GMAIL_MACHINE_SENDER = (
+    "(t.from_address ~* '(no-?reply|donotreply|do-not-reply|mailer|postmaster|bounce|newsletter|"
+    "[._+-]bot@|\\[bot\\]|replies\\+|invoice|verif(y|ication)|"
+    "(^|<)(bot|notifications?|digest|alerts?|receipts?|statements?|reports?|system|ci|build|deploy|coolify|"
+    "metabase|dinobox)@)' "
+    f"OR t.from_address ~* {_GMAIL_RELAY_SENDER_PATTERN} OR t.from_address ~* {_GMAIL_ESIGN_SENDER_PATTERN})"
+)
+# A shared inbox service copies a team's conversation to everyone who follows it:
+# people's messages, staff answers, receipts and forwarded alerts alike. Zach reads
+# few of them and answers there almost never, so a copy is noise unless it is for him:
+# the conversation was assigned to him, or somebody names him in it.
+_GMAIL_SHARED_INBOX_NOTICE = "(t.from_address ~* '(^|<)notifications@letsjelly\\.com>?$' AND t.subject ~ '^\\s*\\([^)]+\\)')"
+_GMAIL_SHARED_INBOX_FOR_ZACH = (
+    "(m.words ~* '^[^\\n]*\\m(assigned you\\M|@?mentioned you\\M)' "
+    " OR (m.words ~* '\\mzach\\M(?!@)' AND m.words !~* '\\mhas joined the team\\M'))"
+)
+# The cheap half, on the row alone. The upgrade walk reads the rows that pass it.
+_GMAIL_MAY_LEAVE_NOISE = (
+    "(NOT 'SPAM' = ANY(t.label_ids) AND NOT 'TRASH' = ANY(t.label_ids) "
+    f"AND ({_GMAIL_SHARED_INBOX_NOTICE} OR (NOT {_GMAIL_MACHINE_SENDER} AND NOT {_GMAIL_FROM_SELF})))"
+)
+_GMAIL_DIRECT_OR_COPIED = f"CASE WHEN {_GMAIL_ADDRESSED} THEN 'direct' ELSE 'cc' END"
+_GMAIL_ANSWER_TIER = (
+    f"(SELECT CASE WHEN m.tier <> 'noise' AND NOT {_GMAIL_SHARED_INBOX_NOTICE} "
+    f"AND ({_GMAIL_WORDS_OF_A_ROBOT} OR {_GMAIL_CAME_AT_ONCE} "
+    # Nothing but quoted mail: nobody can tell who sent it.
+    "  OR m.words !~ '\\S') "
+    f"THEN 'noise' ELSE m.tier END FROM (SELECT m.head, m.words, CASE WHEN {_GMAIL_SHARED_INBOX_NOTICE} "
+    f"  THEN CASE WHEN {_GMAIL_SHARED_INBOX_FOR_ZACH} THEN 'cc' ELSE 'noise' END "
+    f"WHEN NOT ({_GMAIL_REPLY_SUBJECT} OR {_GMAIL_NAMES_AN_EARLIER_MAIL}) OR {_GMAIL_SAYS_AUTOMATIC} THEN 'noise' "
+    # A staff answer in somebody else's case still is people talking: cc.
+    f"WHEN {_GMAIL_DESK_ANSWER} THEN "
+    f"  CASE WHEN NOT {_GMAIL_DESK_ANSWERS_SOMETHING} THEN 'noise' "
+    f"       WHEN ({_GMAIL_REPLY_SUBJECT} OR {_GMAIL_ZENDESK_COMMENT} OR {_GMAIL_QUOTES_THE_MAILBOX}) "
+    f"         AND {_GMAIL_NAMES_MAIL_ZACH_SENT} THEN {_GMAIL_DIRECT_OR_COPIED} "
+    f"       WHEN NOT {_GMAIL_REPLY_SUBJECT} THEN 'noise' "
+    f"       WHEN {_GMAIL_I_POSTED_IN_THREAD} THEN {_GMAIL_DIRECT_OR_COPIED} "
+    # The older Intercom mark is on its assistant's notices as well.
+    f"       WHEN {_gmail_own_header('x-mailgun-tag', 'user-admin_reply')} THEN 'noise' "
+    f"       WHEN {_GMAIL_ZACH_WROTE_ON_THE_PAGE} THEN {_GMAIL_DIRECT_OR_COPIED} ELSE 'cc' END "
+    # No help desk: a mail program named itself, or the message quotes what it answers
+    # and is no sending service's. The second is how Gmail, Outlook and a small mail
+    # server hand on what a person typed. Programs send through them too, but do not quote.
+    f"WHEN {_GMAIL_WRITTEN_IN_MAIL_PROGRAM} "
+    f"  OR (({_GMAIL_TYPED_IN_MAIL_CLIENT} OR NOT {_GMAIL_SENDING_SERVICE}) "
+    f"      AND ({_GMAIL_QUOTES_THE_MAILBOX} OR m.whole ~* '{_GMAIL_QUOTED_TEXT}')) THEN "
+    f"  CASE WHEN CASE WHEN {_GMAIL_REPLY_SUBJECT} "
+    f"         THEN {_GMAIL_NAMES_MAIL_ZACH_SENT} OR {_GMAIL_ZACH_WROTE_EARLIER_IN_THREAD} "
+    f"         ELSE {_GMAIL_QUOTES_THE_MAILBOX} AND {_GMAIL_NAMES_MAIL_ZACH_SENT} END "
+    f"       THEN {_GMAIL_DIRECT_OR_COPIED} ELSE 'noise' END "
+    f"ELSE 'noise' END AS tier FROM ({_GMAIL_ANSWER_INPUTS}) m OFFSET 0) m)"
+)
+
+# The completed gmail_email signature deployed before a person's answer could leave
+# noise. That step wraps the rules before it, unchanged, and acts only where they say
+# noise, on a row that passes _GMAIL_MAY_LEAVE_NOISE and either has the subject of a
+# reply, names an earlier mail or is a shared inbox notice (_GMAIL_ANSWER_TIER leaves
+# noise nowhere else). So upgrading walks only stored noise that passes the same
+# tests. That proof holds for this one step only: the next change to this adapter's
+# SQL must redo it or empty this tuple
 # (test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for).
 _GMAIL_TARGETED_REWALK_FROM_SIGNATURES = (
-    "2902230dcf62f6411d940427e4f5826cacbbc050430f8af598753afe20ed6d87",
+    "9711cb965fe7d0625560cf6defdd4f4b65f578418e377957852d65904d3be196",
 )
 _GMAIL_TARGETED_REWALK_PAGE_SQL = f"""
     SELECT tl.occurred_at, tl.event_id
     FROM (
         -- Sorted first, so the page's tests stop at its last row.
-        SELECT occurred_at, event_id, actor
+        SELECT occurred_at, event_id
         FROM @timeline_events
         WHERE source = 'gmail'
           AND adapter = 'gmail_email'
+          AND priority = 'noise'
           AND occurred_at <= %(cursor_ts)s
           AND (occurred_at, event_id) < (%(cursor_ts)s, %(cursor_id)s)
         ORDER BY occurred_at DESC, event_id DESC
         OFFSET 0
     ) tl
-    WHERE tl.actor ~* {_GMAIL_ESIGN_SENDER_PATTERN}
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM @gmail_messages t
+        WHERE t.account = split_part(tl.event_id, '|', 1)
+          AND t.message_id = split_part(tl.event_id, '|', 2)
+          AND {_GMAIL_MAY_LEAVE_NOISE}
+          AND ({_GMAIL_SHARED_INBOX_NOTICE} OR {_GMAIL_REPLY_SUBJECT}
+               OR {_gmail_header("in-reply-to", _GMAIL_NAMED_MAIL)})
+    ) candidate
     ORDER BY tl.occurred_at DESC, tl.event_id DESC
     LIMIT %(limit)s
 """
@@ -1451,7 +1797,7 @@ _GMAIL_EMAIL = _simple_adapter(
     targeted_rewalk_from_signatures=_GMAIL_TARGETED_REWALK_FROM_SIGNATURES,
     targeted_rewalk_page_sql=_GMAIL_TARGETED_REWALK_PAGE_SQL,
     targeted_rewalk_join_sql=_GMAIL_TARGETED_REWALK_JOIN,
-    targeted_rewalk_batch_size=500,
+    targeted_rewalk_batch_size=100,
     targeted_rewalk_join_anchor="@gmail_messages t",
     event_id="concat_ws('|', t.account, t.message_id)",
     # Bare column, not a COALESCE chain: event_ts is the backfill's ORDER BY
@@ -1488,8 +1834,10 @@ _GMAIL_EMAIL = _simple_adapter(
     # The base tier is computed once in a scalar subquery so that only a row
     # it calls `direct` pays for _GMAIL_DIRECT_DEMOTION's header reads.
     priority=(
-        "(SELECT CASE WHEN gmail_base.tier = 'direct' "
-        f"THEN {_GMAIL_DIRECT_DEMOTION} ELSE gmail_base.tier END FROM (SELECT CASE "
+        "(SELECT CASE WHEN gmail_settled.tier = 'noise' "
+        f"AND {_GMAIL_MAY_LEAVE_NOISE} THEN {_GMAIL_ANSWER_TIER} ELSE gmail_settled.tier END FROM ("
+        "SELECT CASE WHEN gmail_base.tier = 'direct' "
+        f"THEN {_GMAIL_DIRECT_DEMOTION} ELSE gmail_base.tier END AS tier FROM (SELECT CASE "
         # Mail from any of my synced mailboxes is my own action, including the
         # copy that lands in a different account (cross-account forwards) —
         # unless it is one send of a mail-merge blast nobody had replied to.
@@ -1539,7 +1887,7 @@ _GMAIL_EMAIL = _simple_adapter(
         f"  AND NOT {_GMAIL_BULK_CATEGORY} THEN 'direct' "
         f"WHEN {_GMAIL_BULK_CATEGORY} OR {_GMAIL_AUTOMATED_FROM} THEN {_GMAIL_BULK_FALLBACK} "
         f"WHEN {_GMAIL_ADDRESSED} THEN 'direct' "
-        "ELSE 'cc' END AS tier) gmail_base)"
+        "ELSE 'cc' END AS tier OFFSET 0) gmail_base OFFSET 0) gmail_settled)"
     ),
     refresh_hours=72,
 )

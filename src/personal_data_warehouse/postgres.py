@@ -1768,6 +1768,13 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "(account, (left(regexp_replace(lower(subject), '^((re|fwd|fw)(\\[\\d+\\])?:\\s*)+', ''), 24)), "
         "internal_date)",
     ),
+    # Whether a header names mail Zach sent (timeline.py _GMAIL_NAMES_MAIL_ZACH_SENT, same predicate).
+    IndexSpec(
+        "gmail_messages_sent_message_id_idx",
+        "gmail_messages",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS gmail_messages_sent_message_id_idx ON @gmail_messages "
+        "(rfc822_message_id) WHERE 'SENT' = ANY(label_ids)",
+    ),
     IndexSpec(
         "gmail_messages_internal_date_idx",
         "gmail_messages",
@@ -8529,6 +8536,9 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         # adapter reads exists, every timeline sync run fails on that adapter.
         self.ensure_resideo_tables()
         self.ensure_comma_tables()
+        # The gmail_email adapter needs its index before the next mail sync would build it.
+        if self._relation_exists("gmail_messages"):
+            self._ensure_indexes(["gmail_messages"])
         # Tables only: ensure_intelligence_tables also replaces the
         # ai_conversations views, a catalog write this five-minute path must
         # not repeat (the agent ingest and the Intelligence sync build them).

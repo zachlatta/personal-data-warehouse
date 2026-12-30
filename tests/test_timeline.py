@@ -4453,34 +4453,30 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
     new_sig = adapter_definition_signature(adapter)
     assert old_sig != new_sig
 
-    # Seed 3 source emails: a request to sign, a viewed notice (previously direct), other mail.
+    # A staff answer, a receipt from the same desk, an older staff answer, other
+    # mail. Before the upgrade all of it was noise.
+    staff = {"payload": {"headers": [{"name": "X-Mailer", "value": "Zammad Mail Service"},
+                                     {"name": "References", "value": "<1.7@tickets.example-kites.test>"}]}}
     rows = [
-        ("m-request", _NOW, _SIGNER["from"], "Please DocuSign: Example agreement", _ASKED, ["CATEGORY_UPDATES"], "direct"),
-        ("m-viewed", _NOW - timedelta(hours=2), _VIEWED["from"], _VIEWED["subject"], _VIEWED["body"],
-         ["CATEGORY_UPDATES"], "direct"),
-        ("m-other", _NOW - timedelta(hours=3), "noreply@example-shop.test", "Sale", "50% off", ["CATEGORY_PROMOTIONS"], "noise"),
+        ("m-answer", _NOW, "Re: Two kites", "The kite is fixed."),
+        ("m-receipt", _NOW - timedelta(hours=1), "Re: Two kites", "We have received your request and will look at it."),
+        ("m-older", _NOW - timedelta(hours=3), "Re: Two kites", "Which kite is it?"),
+        ("m-other", _NOW - timedelta(hours=4), "Kites for sale", "50% off"),
     ]
-    for msg_id, at, sender, subject, body, labels, old_tier in rows:
+    for msg_id, at, subject, body in rows:
         warehouse._command(
             "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,snippet,"
             "body_text,label_ids,to_addresses,payload_json,synced_at) "
-            "VALUES ('z@x.test',%s,%s,%s,%s,%s,%s,%s,%s,ARRAY['z@x.test'],'{}',%s)",
-            (msg_id, msg_id, at, sender, subject, body[:200], body, labels, at),
+            "VALUES ('z@x.test',%s,%s,%s,'support@example-kites.test',%s,%s,%s,'{CATEGORY_PERSONAL}',ARRAY['z@x.test'],%s,%s)",
+            (msg_id, msg_id, at, subject, body, body, json.dumps(staff), at),
         )
+    # An orphaned timeline row (its message is gone) sits between the candidates.
+    for msg_id, at in [*((row[0], row[1]) for row in rows), ("m-orphan", _NOW - timedelta(hours=2))]:
         warehouse._command(
             "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,actor,occurred_at,source_table,source_pk,ingest_ts) "
-            "VALUES ('gmail_email',%s,'gmail','email',%s,%s,%s,'gmail_messages',%s::jsonb,%s)",
-            (f"z@x.test|{msg_id}", old_tier, sender, at, json.dumps({"account": "z@x.test", "message_id": msg_id}), at),
+            "VALUES ('gmail_email',%s,'gmail','email','noise','support@example-kites.test',%s,'gmail_messages',%s::jsonb,%s)",
+            (f"z@x.test|{msg_id}", at, json.dumps({"account": "z@x.test", "message_id": msg_id}), at),
         )
-    # Also seed an orphaned `direct` row between m-request and m-viewed (no
-    # corresponding base_gmail.messages row) to prove inner-page completion does
-    # not end the walk early before reaching m-viewed.
-    orphan_at = _NOW - timedelta(hours=1)
-    warehouse._command(
-        "INSERT INTO @timeline_events (adapter,event_id,source,kind,priority,actor,occurred_at,source_table,source_pk,ingest_ts) "
-        "VALUES ('gmail_email','z@x.test|m-orphan','gmail','email','direct',%s,%s,'gmail_messages',%s::jsonb,%s)",
-        (_SIGNER["from"], orphan_at, json.dumps({"account": "z@x.test", "message_id": "m-orphan"}), orphan_at),
-    )
     warehouse._command(
         "INSERT INTO @timeline_sync_state (adapter,backfill_cursor_event_ts,backfill_cursor_event_id,backfill_done,"
         "watermark_ingest_ts,watermark_event_id,adapter_signature,last_reconcile_at) "
@@ -4501,12 +4497,10 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
         assert state0["backfill_done"] == 0
         assert state0["adapter_signature"] == f"targeted:{new_sig}"
 
-        # Batch 1 pages [m-request, m-orphan] (len(page)==2 == limit), joins only
-        # 1 source row (m-request), yet MUST NOT mark backfill_done because the
-        # inner page was full.
+        # Batch 1 pages [m-answer, m-receipt]: a full page, so the walk goes on.
         state = engine._load_state(adapter)
         assert state.targeted_rewalk is True
-        assert engine._run_backfill_batch(adapter, state) == 1
+        assert engine._run_backfill_batch(adapter, state) == 2
         assert state.backfill_done is False
         state1 = warehouse._query_dicts(
             "SELECT backfill_done, adapter_signature, backfill_rows "
@@ -4514,12 +4508,12 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
         )[0]
         assert state1["backfill_done"] == 0
         assert state1["adapter_signature"] == f"targeted:{new_sig}"
-        assert state1["backfill_rows"] == 1
+        assert state1["backfill_rows"] == 2
     finally:
         engine.close()
 
-    # Tick 2 (fresh engine): resumes targeted:<new_sig>, reaches m-viewed,
-    # demotes it to noise, and never touches m-other.
+    # Tick 2 (fresh engine): resumes targeted:<new_sig>, passes the orphan, reaches
+    # m-older, and never touches m-other.
     engine2 = _engine(warehouse, adapters=[adapter], batch_size=2)
     try:
         stats2 = engine2.run()
@@ -4530,20 +4524,21 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
         )[0]
         assert state2["backfill_done"] == 1
         assert state2["adapter_signature"] == new_sig
-        # Only the 2 live signing rows were upserted, never the other mail.
-        assert state2["backfill_rows"] == 2
+        # Only the 3 replies were upserted, never the other mail.
+        assert state2["backfill_rows"] == 3
     finally:
         engine2.close()
 
     tiers = dict(warehouse._query("SELECT event_id, priority::text FROM @timeline_events WHERE adapter = 'gmail_email'"))
     assert tiers == {
-        "z@x.test|m-request": "direct",
-        "z@x.test|m-orphan": "direct",
-        "z@x.test|m-viewed": "noise",
+        "z@x.test|m-answer": "cc",
+        "z@x.test|m-receipt": "noise",
+        "z@x.test|m-orphan": "noise",
+        "z@x.test|m-older": "cc",
         "z@x.test|m-other": "noise",
     }
 
-    # Upgrading from an unknown signature must still do a full backfill across all 3 source rows.
+    # Upgrading from an unknown signature must still do a full backfill across all 4 source rows.
     warehouse._command(
         "UPDATE @timeline_sync_state SET adapter_signature = 'unknown-old-sig', backfill_rows = 0, backfill_done = 1 "
         "WHERE adapter = 'gmail_email'"
@@ -4552,41 +4547,26 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
     try:
         stats3 = engine3.run()
         assert stats3[0].backfill_done is True
-        assert stats3[0].backfill_rows == 3
+        assert stats3[0].backfill_rows == 4
     finally:
         engine3.close()
 
 
-def test_the_gmail_upgrade_reaches_every_row_its_rules_can_move_and_no_other(warehouse):
-    """The candidate page is written apart from the rules, so each rule needs a
-    stored row here: one it leaves out would stay wrong for good. Only mail from
-    signing services is walked, whatever its tier; the same words from anyone
-    else are not even read."""
+def test_the_gmail_upgrade_reads_stored_noise_that_could_be_an_answer_and_no_other(warehouse):
+    """Every rule's rows are walked in test_timeline_gmail_answers. Here: what the
+    walk leaves unread, because no rule of that step could move it."""
+    desk = {"from": "support@example-kites.test", "subject": "Re: Two kites", "headers": {"X-Mailer": "Zammad Mail Service"}}
+    named = {"headers": {"In-Reply-To": "<question@example.test>"}}
     messages = [
-        {**_VIEWED, "id": "viewed"},
-        {**_VIEWED, "id": "viewed-copied", **_COPIED},
-        {**_COMMENT, "id": "comment"},
-        {**_COMMENT, "id": "comment-copied", **_COPIED},
-        {**_EXPIRING, "id": "expiring"},
-        {**_SIGNER, "id": "request", "subject": "Please DocuSign: Example agreement", "body": _ASKED},
-        {**_VIEWED, "id": "person", "from": "Friend <friend@example.com>", "labels": ["CATEGORY_PERSONAL"]},
-        {**_VIEWED, "id": "shop", "from": "Offers <deals@example-shop.test>"},
-        {"id": "traffic", "from": "express@example-host.test", "subject": "Server example-1 has exceeded its included traffic",
-         "headers": {"X-SES-Outgoing": "1"}},
+        {**desk, "id": "reply"}, {**desk, "id": "names-a-mail", "subject": "Two kites", **named},
+        {"id": "inbox-notice", "from": "notifications@letsjelly.com", "subject": "(Example Club) Kite trouble"},
+        {**desk, "id": "no-reply-at-all", "subject": "Two kites"}, {**desk, "id": "spam", "labels": ["SPAM"]},
+        {**desk, "id": "machine", "from": "no-reply@example-kites.test"}, {**desk, "id": "not-noise"},
     ]
-    expected = _gmail_tiers(warehouse, messages)
-    assert expected == {"viewed": "noise", "viewed-copied": "noise", "comment": "direct", "comment-copied": "cc",
-                        "expiring": "cc", "request": "direct", "person": "direct", "shop": "noise", "traffic": "noise"}
+    _gmail_tiers(warehouse, messages)
     adapter = adapter_by_name("gmail_email")
-    # As stored before: each signing row at a tier it can leave, the others at a
-    # tier the walk would correct if it read them.
-    before = {"viewed": "direct", "viewed-copied": "cc", "comment": "noise", "comment-copied": "noise",
-              "expiring": "direct", "request": "direct", "person": "noise", "shop": "direct", "traffic": "direct"}
-    for message_id, tier in before.items():
-        warehouse._command(
-            "UPDATE @timeline_events SET snippet = 'as stored', priority = %s WHERE event_id = %s",
-            (tier, f"z@x.test|{message_id}"),
-        )
+    warehouse._command("UPDATE @timeline_events SET snippet = 'as stored', priority = 'noise'")
+    warehouse._command("UPDATE @timeline_events SET priority = 'direct' WHERE event_id = 'z@x.test|not-noise'")
     warehouse._command(
         "UPDATE @timeline_sync_state SET adapter_signature = %s, backfill_rows = 0 WHERE adapter = 'gmail_email'",
         (adapter.targeted_rewalk_from_signatures[0],),
@@ -4600,11 +4580,8 @@ def test_the_gmail_upgrade_reaches_every_row_its_rules_can_move_and_no_other(war
             engine._run_backfill_batch(adapter, state)
     finally:
         engine.close()
-    rows = warehouse._query("SELECT event_id, priority::text, snippet = 'as stored' FROM @timeline_events")
-    others = {"person", "shop", "traffic"}
-    assert {event_id.removeprefix("z@x.test|") for event_id, _, untouched in rows if untouched} == others
-    assert {event_id.removeprefix("z@x.test|"): tier for event_id, tier, _ in rows} == {
-        **expected, **{message_id: before[message_id] for message_id in others}}
+    walked = warehouse._query("SELECT event_id FROM @timeline_events WHERE snippet <> 'as stored'")
+    assert {event_id.removeprefix("z@x.test|") for [event_id] in walked} == {"reply", "names-a-mail", "inbox-notice"}
 
 
 def test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for():
@@ -4618,7 +4595,7 @@ def test_gmail_targeted_rewalk_is_pinned_to_the_change_it_was_proven_for():
     adapter = adapter_by_name("gmail_email")
     if adapter.targeted_rewalk_from_signatures:
         assert adapter_definition_signature(adapter) == (
-            "9711cb965fe7d0625560cf6defdd4f4b65f578418e377957852d65904d3be196"
+            "c682b2d89576a9d8f7899fff065efb74ad8b2d33af578022265f8ab776e5926c"
         )
 
 
