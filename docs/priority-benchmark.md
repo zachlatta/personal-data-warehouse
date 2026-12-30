@@ -176,7 +176,68 @@ leave `noise`: `direct` when addressed to Zach, `cc` when he is only copied:
   `Reminder` opening the subject, is `cc`, and `direct` only in a thread Zach wrote in.
   Finished and voided ones stay noise.
 
-Three more kinds come from the same e-signature services, in any Gmail category and
+### A person's answer to Zach
+
+An answer that a person wrote to something Zach wrote leaves `noise` too, whatever put it
+there: a role address (`support@`, `marketing@`), Gmail's Promotions, a help desk. It is
+`direct` when addressed to Zach, `cc` when he is only copied. The rule is asked last, of
+mail that every other rule calls `noise`, and needs all three of these:
+
+- **It answers Zach.** `In-Reply-To` or `References` names a message he sent, from any of
+  his mailboxes; or it has the subject of a reply and he wrote earlier in the thread.
+  "Re:" alone proves nothing. His vacation responder's mail does not count as his.
+- **A person wrote it.** Help-desk software marks a staff comment, or a mail program or the
+  company that hosts the mailbox names itself in the headers. Without either, the message
+  must quote what it answers and come from no sending service: Gmail, Outlook and small
+  mail servers send people's mail so. A `Message-ID` from Gmail alone proves nobody, because
+  programs send through Gmail too. Under a subject of its own, the text must quote mail
+  with him. A mail with no text of its own proves nobody.
+- **Nothing says that software wrote it**: `Auto-Submitted`, `Precedence: bulk`, one-click
+  unsubscribe, a sender named for a machine (`no-reply@`, `notifications@`, `-bot@`), the
+  subject of a receipt, an absence notice or a survey, or the text of one ("we have received
+  your request", "how would you rate our service"), in English, German, French, Spanish,
+  Portuguese, Dutch and Italian. Only the message's own words are read, and on a help desk's
+  page only the newest comment: an old receipt below it, or the title Zach gave his mail,
+  says nothing about the answer. An answer time or a rating link in a person's signature does not count.
+  Mail that arrives within twenty seconds of the mail it names is a robot's in any
+  language.
+
+A staff answer from any help desk is `direct` in a case Zach wrote in. His part is his
+mail, or his own words printed on the page of the answer: he may have opened the case in a
+web form. In any other case it is `cc`, also when a company's software opened the case in
+his name; only in Zendesk's form, which does not show who wrote a comment for him, does
+such a case count as his own words. For Intercom's current mark an older rule decides, and
+counts only his mail in the same thread. Ticket confirmations, automatic answers, surveys
+and reminders from the same software stay `noise`. So does mail with which a desk opens a
+case itself (a renewal offer, a compliance notice, a welcome): programs send those under a
+staff member's name and in the staff's mark. An answer shows what it answers: it names a
+mail that is not the desk's own, carries somebody else's words below its own, or follows
+Zach's own mail in the thread and was not sent by a rule of the desk.
+
+When the tests cannot tell, the mail stays `noise`. Some real answers do: from desks that
+print no name above an answer, so that it looks like Zach's own words sent back to him; from
+services that mark a person's mail and a robot's alike; from a mail program whose name the
+rule does not know, unless Gmail or Outlook sent it; and where a person uses the words of
+a receipt. The other way round, the tests cannot see a receipt that comes later than twenty
+seconds, in words they do not know, when it quotes his mail or carries the mark of a desk's
+staff or of a mail program.
+
+Zach's own mail can arrive after the answer to it. The last 72 hours of mail are sorted
+again on every sync, so the tier follows. He can also write in a staff case for the first
+time after more than 72 hours: the older staff answers then keep `cc`.
+
+### Shared-inbox notices
+
+A shared inbox service mails every follower a copy of a team's conversation: people's
+messages, staff answers, automatic receipts and forwarded alerts alike. These are `noise`.
+Zach reads fewer of them than of the mail in `cc`, and answers there almost never. A notice
+is `cc` when it is for him: the conversation was assigned to him, somebody mentions him, or
+the message names him. Someone else called Zachary does not count, nor do the notices that
+he joined a team or that quote his mail.
+
+### Mail from signing services
+
+Three more kinds come from e-signature services, in any Gmail category and
 in any thread:
 
 - **A viewed notice** ("somebody viewed ..."): somebody else opened a document. It asks
@@ -192,6 +253,8 @@ service's own sentence in the text says that the document was viewed ("opened an
 your documents", "Your document has been viewed"). A mail whose text also asks for a
 signature in the usual words, or has no such sentence, keeps the tier the other rules
 give it.
+
+### Kinds that never reach `direct`
 
 Eleven more kinds that would be direct are noise, the first two even in a thread Zach
 wrote in:
