@@ -8,9 +8,11 @@ including the dead ends that published write-ups will send you down.
 Three things in here are load-bearing and look wrong until you know why:
 
 * **Refresh is Cognito's ``InitiateAuth``, sent to WHOOP's own v3 proxy.** The
-  body is the one WHOOP's web login library sends; the headers are ours (see
-  ``_default_http``) and differ from the web page's. Cognito itself refuses the
-  call: the app client has a secret that only the proxy holds.
+  body is the one WHOOP's web login library sends, and the headers imitate the
+  script that sends it (``_renewal_headers``), not the page visit every data
+  request imitates (``_default_http``). That is an experiment: nothing shows
+  that WHOOP looks at the headers. Cognito itself refuses the call: the app
+  client has a secret that only the proxy holds.
 * **``bearer`` is lowercase** and every request carries ``apiVersion=7``, which
   is what the app sends.
 * **``metrics-service`` accepts only ``step`` 6, 60 or 600.** Anything else is
@@ -31,6 +33,7 @@ import json
 import logging
 import re
 import time
+import uuid
 
 LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +65,50 @@ _USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+#: The form of the renewal request, stored with its result so that a later reader
+#: knows which one WHOOP answered. Rename it with every change to the request. A
+#: result stored without a form is of the first one, a page visit in Chrome 131.
+RENEWAL_REQUEST_FORM = "web_script"
+#: The version of the AWS SDK in WHOOP's login JavaScript.
+_AWS_SDK_VERSION = "3.848.0"
+#: What that SDK makes of ``_USER_AGENT``; ``m/N,E`` is its own list of the features in use.
+_AWS_SDK_USER_AGENT = (
+    f"aws-sdk-js/{_AWS_SDK_VERSION} ua/2.1 os/macOS#10.15.7 lang/js md/browser#Chrome_131.0.0.0 "
+    f"api/cognito-identity-provider#{_AWS_SDK_VERSION} m/N,E"
+)
+#: The page that loads the login library.
+_LOGIN_PAGE_ORIGIN = "https://id.whoop.com"
+#: Chrome's HTTP/2 weight for a script's request. A page visit has 256.
+_SCRIPT_STREAM_WEIGHT = 220
+
+
+def _renewal_headers() -> dict[str, str]:
+    """All headers of one renewal, in Chrome's order; docs/whoop-login-renewal.md has each one's source.
+
+    The user agent, the ``sec-ch-ua`` hints, the SDK's browser name and the TLS
+    imitation in ``_renewal_http`` all name one browser: change them together.
+    """
+    return {
+        "x-amz-user-agent": _AWS_SDK_USER_AGENT,
+        "sec-ch-ua-platform": '"macOS"',
+        "sec-ch-ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+        "sec-ch-ua-mobile": "?0",
+        "amz-sdk-request": "attempt=1; max=3",
+        "amz-sdk-invocation-id": str(uuid.uuid4()),
+        "x-amz-target": "AWSCognitoIdentityProviderService.InitiateAuth",
+        "user-agent": _USER_AGENT,
+        "content-type": "application/x-amz-json-1.1",
+        "accept": "*/*",
+        "origin": _LOGIN_PAGE_ORIGIN,
+        "sec-fetch-site": "same-site",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-dest": "empty",
+        "referer": f"{_LOGIN_PAGE_ORIGIN}/",
+        "accept-encoding": "gzip, deflate, br, zstd",
+        "accept-language": "en-US,en;q=0.9",
+        "priority": "u=1, i",
+    }
+
 
 class WhoopPrivateApiError(RuntimeError):
     """A private-API call failed."""
@@ -80,7 +127,7 @@ class WhoopPrivateRefreshRefusedError(WhoopPrivateAuthError):
 
     def __init__(self, refusal: str) -> None:
         super().__init__(
-            f"WHOOP private session rejected ({refusal}); "
+            f"WHOOP private session rejected ({refusal}; request form={RENEWAL_REQUEST_FORM}); "
             "re-publish it with `pdw whoop publish-session` after logging in to app.whoop.com"
         )
         self.refusal = refusal
@@ -203,6 +250,7 @@ class WhoopPrivateClient:
         self._now = now or (lambda: datetime.now(UTC))
         self._on_session_rotated = on_session_rotated
         self._http = http if http is not None else self._default_http()
+        self._refresh_http = http if http is not None else self._renewal_http()
         #: When each recent request was sent, on the monotonic clock.
         self._sent: deque[float] = deque(maxlen=2_000)
 
@@ -216,6 +264,22 @@ class WhoopPrivateClient:
         http.headers.update({"user-agent": _USER_AGENT, "accept": "application/json"})
         return http
 
+    @staticmethod
+    def _renewal_http() -> Any:
+        """Chrome's TLS without the page-visit headers curl_cffi adds to it.
+
+        Its own session, because a cookie from a data answer must not go with a
+        renewal: the web page's script sends none.
+        """
+        from curl_cffi import CurlOpt, requests as cffi_requests
+
+        return cffi_requests.Session(
+            impersonate="chrome131",
+            default_headers=False,
+            # Not ``extra_fp``, which also resets parts of Chrome's TLS hello.
+            curl_options={CurlOpt.STREAM_WEIGHT: _SCRIPT_STREAM_WEIGHT},
+        )
+
     @property
     def session(self) -> WhoopPrivateSession:
         return self._session
@@ -224,19 +288,17 @@ class WhoopPrivateClient:
 
     def refresh(self) -> WhoopPrivateSession:
         """Renew the session. See the module docstring for where the request comes from."""
-        response = self._http.request(
+        response = self._refresh_http.request(
             "POST",
             f"{self._base_url}{REFRESH_PATH}",
-            headers={
-                "content-type": "application/x-amz-json-1.1",
-                "x-amz-target": "AWSCognitoIdentityProviderService.InitiateAuth",
-            },
+            headers=_renewal_headers(),
             data=json.dumps(
                 {
                     "AuthFlow": "REFRESH_TOKEN_AUTH",
                     "AuthParameters": {"REFRESH_TOKEN": self._session.refresh_token},
                     "ClientId": WHOOP_WEB_CLIENT_ID,
-                }
+                },
+                separators=(",", ":"),
             ),
             timeout=self._timeout,
         )

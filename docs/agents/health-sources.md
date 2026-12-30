@@ -154,7 +154,7 @@ ORDER BY started_at DESC LIMIT 50;
 | `marts_health.behavior_impacts`, `.behavior_impact_days` | WHOOP's impact of each journal behavior on recovery (daily snapshots of kind `behavior_impact_summary`), and the behaviors named on each day's card |
 | `marts_health.heart_rate_zones` | bpm limits of zones 0-5, daily snapshots |
 | `base_whoop_private.stress_samples` | per-minute Stress Monitor series (`0.0`–`3.0`, `LOW`/`MEDIUM`/`HIGH`) materialized from `documents` (`kind = 'stress'`) with reconstructed UTC timestamps; read `marts_health.stress_samples` |
-| `ops.whoop_private_sync_state` | per-collection watermark, status and error, and one `early_refresh:` row per published login |
+| `ops.whoop_private_sync_state` | per-collection watermark, status and error, one `early_refresh:` row per published login, and `last_renewal` |
 | `private.whoop_private_sessions` | the credential |
 
 **The Strain Coach target lives in `documents`, and it is not in strain units.**

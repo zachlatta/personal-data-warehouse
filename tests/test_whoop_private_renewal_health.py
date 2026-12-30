@@ -14,7 +14,7 @@ import pytest
 
 from personal_data_warehouse import whoop_private_renewal
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector, pipeline
-from personal_data_warehouse.whoop_private_api import WHOOP_WEB_CLIENT_ID
+from personal_data_warehouse.whoop_private_api import RENEWAL_REQUEST_FORM, WHOOP_WEB_CLIENT_ID
 from personal_data_warehouse.whoop_private_sync import (
     WHOOP_PRIVATE_COLLECTIONS,
     WhoopPrivateActionRequiredError,
@@ -499,4 +499,65 @@ def test_a_refusal_recorded_before_the_facts_existed_reads_as_it_did():
     row = {"early_status": "refused_while_fresh", "early_error": "refused while fresh: HTTP 401, No.; x-amzn-errortype=none"}
     detail = whoop_private_renewal.login_health(row, now=SIGNED_IN, expiry_grace=HOUR).detail
     assert "HTTP 401, No." in detail
-    assert "client id" not in detail
+    assert "client id" not in detail and "Request form" not in detail
+
+
+# --- which form of the renewal request the row is about ------------------------------
+
+FORM = f"Request form: {RENEWAL_REQUEST_FORM}. "
+
+
+def test_a_refused_early_renewal_names_its_request_form_and_still_says_what_to_do(feed):
+    feed.whoop.renewal = "refuse"
+    feed.publish(ago=5 * HOUR, access_ends=feed.now - 20 * MINUTE, access=access_token(claims()))
+    feed.sync(ago=4 * HOUR)
+    waiting = feed.row()["last_error"]
+    feed.sync(ago=10 * MINUTE, dies=True)
+    dead = feed.row()["last_error"]
+
+    for shown in (waiting, dead):
+        assert shown.count(FORM) == 1
+        # The row holds 500 characters, and the repair comes last.
+        assert "`pdw whoop publish-session`" in shown
+
+
+@pytest.mark.parametrize("renewal", ["rotate", "keep"])
+def test_every_renewal_that_worked_names_its_request_form(feed, monkeypatch, renewal):
+    feed.whoop.renewal = renewal
+    feed.publish(ago=26 * HOUR, access_ends=feed.now - 17 * HOUR)
+    feed.sync(ago=25 * HOUR)
+    assert f"{FORM}This login was last renewed at {_stamp(feed.now - 25 * HOUR)}" in feed.row()["note"]
+
+    monkeypatch.setattr("personal_data_warehouse.whoop_private_sync.RENEWAL_REQUEST_FORM", "next-form")
+    feed.sync(ago=30 * MINUTE)
+    assert f"Request form: next-form. This login was last renewed at {_stamp(feed.now - 30 * MINUTE)}" in (
+        feed.row()["note"]
+    )
+    assert feed.whoop.refreshes == 2
+
+
+def test_a_renewal_refused_a_day_later_names_the_form_that_was_refused(feed, monkeypatch):
+    feed.publish(ago=26 * HOUR, access_ends=feed.now - 17 * HOUR)
+    feed.sync(ago=25 * HOUR)
+    feed.whoop.renewal = "refuse"
+    monkeypatch.setattr("personal_data_warehouse.whoop_private_api.RENEWAL_REQUEST_FORM", "next-form")
+    feed.sync(ago=30 * MINUTE, dies=True)
+
+    shown = feed.row()["last_error"]
+
+    assert "Request form: next-form. " in shown and FORM not in shown
+
+
+def test_an_early_try_without_an_answer_names_its_request_form(feed):
+    feed.whoop.renewal = TimeoutError("timed out")
+    feed.publish(access_ends=feed.now + 9 * HOUR)
+    feed.sync(ago=HOUR)
+    assert f"{FORM}The early try to renew this login" in feed.row()["note"]
+
+
+def test_a_login_that_was_never_renewed_borrows_no_form_from_the_one_before(feed):
+    feed.publish(access_ends=feed.now + 9 * HOUR)
+    feed.sync(ago=HOUR)
+    feed.publish(ago=5 * MINUTE, access_ends=feed.now + 9 * HOUR, refresh_token="refresh-b")
+    feed.whoop.renewal = "refuse"
+    assert "Request form" not in feed.row()["note"]

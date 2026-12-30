@@ -9,13 +9,17 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 import json
+import re
+import threading
 import time
 
 import pytest
 
 from personal_data_warehouse.whoop_private_api import (
+    RENEWAL_REQUEST_FORM,
     WHOOP_PRIVATE_VALID_STEPS,
     WHOOP_WEB_CLIENT_ID,
     WhoopPrivateApiError,
@@ -91,8 +95,8 @@ REFRESH_PAYLOAD = {
 def test_refresh_sends_the_request_whoops_own_web_login_sends() -> None:
     """Cognito's InitiateAuth, through WHOOP's v3 proxy.
 
-    The trailing slash is what the web login library puts on the wire, and the
-    content type is Cognito's own, not application/json.
+    The trailing slash is what the web login library puts on the wire. The
+    headers are compared where they are sent, in the local-server tests below.
     """
     client, http = make_client([FakeResponse(200, REFRESH_PAYLOAD)])
 
@@ -101,10 +105,7 @@ def test_refresh_sends_the_request_whoops_own_web_login_sends() -> None:
     [call] = http.calls
     assert call["method"] == "POST"
     assert call["url"] == "https://api.prod.whoop.com/auth-service/v3/whoop/"
-    assert call["headers"] == {
-        "content-type": "application/x-amz-json-1.1",
-        "x-amz-target": "AWSCognitoIdentityProviderService.InitiateAuth",
-    }
+    assert " " not in call["data"]
     assert json.loads(call["data"]) == {
         "AuthFlow": "REFRESH_TOKEN_AUTH",
         "AuthParameters": {"REFRESH_TOKEN": "refresh-1"},
@@ -495,3 +496,121 @@ def test_healthspan_labs_and_coach_use_their_discovered_paths(call, path, params
     assert http.calls[0]["method"] == "GET"
     assert http.calls[0]["url"] == f"https://api.prod.whoop.com{path}"
     assert {k: v for k, v in http.calls[0]["params"].items() if k != "apiVersion"} == params
+
+
+# ---- what goes on the wire, read by a server on this machine ----------------
+
+
+class EchoServer(HTTPServer):
+    """Keeps every request's headers as sent and gives every caller a cookie."""
+
+    def __init__(self) -> None:
+        self.received: list[tuple[str, dict[str, str]]] = []
+        super().__init__(("127.0.0.1", 0), EchoHandler)
+
+
+class EchoHandler(BaseHTTPRequestHandler):
+    server: EchoServer
+
+    def _answer(self) -> None:
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.server.received.append((self.command, {name.lower(): value for name, value in self.headers.items()}))
+        body = json.dumps({**REFRESH_PAYLOAD, "profile": {"user_id": 1}}).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.send_header("set-cookie", "edge=made-up; Path=/")
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, *_args: Any) -> None:
+        pass
+
+
+#: What libcurl adds to plain HTTP only, to offer HTTP/2; WHOOP is reached over TLS.
+PLAIN_HTTP_ONLY = {"host", "connection", "upgrade", "http2-settings", "content-length"}
+CHROME_131 = {
+    "sec-ch-ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"macOS"',
+    "user-agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "accept-encoding": "gzip, deflate, br, zstd",
+    "accept-language": "en-US,en;q=0.9",
+}
+
+
+@pytest.fixture
+def sent():
+    """The headers of a data request, two renewals and a data request, with the real transport."""
+    server = EchoServer()
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        client = WhoopPrivateClient(
+            session=make_session(), base_url=f"http://127.0.0.1:{server.server_port}", now=lambda: NOW
+        )
+        client.bootstrap()
+        client.refresh()
+        client.refresh()
+        client.bootstrap()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    assert [method for method, _ in server.received] == ["GET", "POST", "POST", "GET"]
+    return [
+        {name: value for name, value in headers.items() if name not in PLAIN_HTTP_ONLY}
+        for _, headers in server.received
+    ]
+
+
+def test_a_renewal_is_sent_as_the_web_pages_script_sends_it(sent) -> None:
+    renewal, again = sent[1], sent[2]
+    invocation = renewal.pop("amz-sdk-invocation-id")
+
+    # The whole list: a page-visit header or a cookie that comes back fails here.
+    assert renewal == {
+        **CHROME_131,
+        "x-amz-user-agent": (
+            "aws-sdk-js/3.848.0 ua/2.1 os/macOS#10.15.7 lang/js md/browser#Chrome_131.0.0.0 "
+            "api/cognito-identity-provider#3.848.0 m/N,E"
+        ),
+        "x-amz-target": "AWSCognitoIdentityProviderService.InitiateAuth",
+        "amz-sdk-request": "attempt=1; max=3",
+        "content-type": "application/x-amz-json-1.1",
+        "accept": "*/*",
+        "origin": "https://id.whoop.com",
+        "referer": "https://id.whoop.com/",
+        "sec-fetch-site": "same-site",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-dest": "empty",
+        "priority": "u=1, i",
+    }
+    assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", invocation)
+    assert again["amz-sdk-invocation-id"] != invocation
+
+
+def test_a_data_request_is_sent_as_it_always_was(sent) -> None:
+    page_visit = {
+        **CHROME_131,
+        "accept": "application/json",
+        "upgrade-insecure-requests": "1",
+        "sec-fetch-site": "none",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-user": "?1",
+        "sec-fetch-dest": "document",
+        "priority": "u=0, i",
+    }
+    assert sent[0] == {**page_visit, "authorization": "bearer access-1"}
+    assert sent[3] == {**page_visit, "authorization": "bearer access-2", "cookie": "edge=made-up"}
+
+
+def test_a_refusal_names_the_request_form_that_was_refused() -> None:
+    client, _ = make_client([FakeResponse(401, {"__type": "NotAuthorizedException"})])
+    with pytest.raises(WhoopPrivateRefreshRefusedError) as refused:
+        client.refresh()
+    assert f"; request form={RENEWAL_REQUEST_FORM})" in str(refused.value)

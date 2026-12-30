@@ -67,6 +67,7 @@ from personal_data_warehouse.whoop_private_healthspan import (
 )
 from personal_data_warehouse.whoop_private_api import (
     REFRESH_PATH,
+    RENEWAL_REQUEST_FORM,
     WhoopPrivateApiError,
     WhoopPrivateAuthError,
     WhoopPrivateClient,
@@ -83,6 +84,7 @@ from personal_data_warehouse.whoop_private_renewal import (
     WHOOP_PRIVATE_EARLY_REFRESH_REFUSED,
     WHOOP_PRIVATE_EARLY_REFRESH_STARTED,
     WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED,
+    WHOOP_PRIVATE_LAST_RENEWAL,
     WHOOP_PRIVATE_STATUS_ACTION_REQUIRED,
     with_login_facts,
 )
@@ -2211,8 +2213,15 @@ class WhoopPrivateSyncRunner:
                     rotated.refresh_token, WHOOP_PRIVATE_STATUS_OK, outcome="same_refresh_token"
                 )
             self._early_refusal_stands = False
+            changed = rotated.refresh_token != held["refresh_token"]
             held["refresh_token"] = rotated.refresh_token
             self._credential_sha256 = whoop_private_rejection_fingerprint(rotated.refresh_token)
+            self._record_renewal(
+                WHOOP_PRIVATE_LAST_RENEWAL,
+                rotated.refresh_token,
+                WHOOP_PRIVATE_STATUS_OK,
+                outcome="new_refresh_token" if changed else "same_refresh_token",
+            )
 
         kwargs: dict[str, Any] = {}
         if self._http_factory is not None:
@@ -2265,9 +2274,14 @@ class WhoopPrivateSyncRunner:
         return rotated
 
     def _record_early_refresh(self, refresh_token: str, status: str, *, outcome: str, error: str = "") -> None:
-        account, collection = early_refresh_key(refresh_token)
+        _, collection = early_refresh_key(refresh_token)
+        self._record_renewal(collection, refresh_token, status, outcome=outcome, error=error)
+
+    def _record_renewal(
+        self, collection: str, refresh_token: str, status: str, *, outcome: str, error: str = ""
+    ) -> None:
         self._insert_state(
-            account=account,
+            account=WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT,
             collection=collection,
             watermark_updated_at=EPOCH_UTC,
             last_sync_type=outcome,
@@ -2275,7 +2289,7 @@ class WhoopPrivateSyncRunner:
             error=truncate_error(error),
             updated_at=self._now(),
             credential_sha256=whoop_private_credential_sha256(refresh_token),
-            collection_signature="",
+            collection_signature=RENEWAL_REQUEST_FORM,
         )
 
     def _insert_state(self, **row) -> None:

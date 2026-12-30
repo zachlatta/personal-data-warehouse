@@ -34,6 +34,11 @@ WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED = "unanswered"
 
 WHOOP_PRIVATE_STATUS_ACTION_REQUIRED = "action_required"
 
+#: The last renewal WHOOP accepted: one row, with an empty account, tied to its login by
+#: the hash of the refresh token it left. Here and in an early try's row,
+#: ``collection_signature`` holds the form of the request that was sent.
+WHOOP_PRIVATE_LAST_RENEWAL = "last_renewal"
+
 #: The login the sync used last: of the newest synced account, the session its
 #: rows name, else the newest one (published since, and not synced yet).
 LOGIN_SQL = """
@@ -50,12 +55,17 @@ logins AS (
 )
 SELECT l.published_at, l.updated_at, l.access_expires_at,
        early.status AS early_status, early.error AS early_error, early.updated_at AS early_at,
-       used.rejected_at
+       early.collection_signature AS early_form, renewed.collection_signature AS renewed_form,
+       used.rejected_at, used.rejected_error
 FROM logins l
 LEFT JOIN @whoop_private_sync_state early
     ON early.account = %(early_account)s AND early.collection = %(early_prefix)s || l.login_sha256
+LEFT JOIN @whoop_private_sync_state renewed
+    ON renewed.account = %(early_account)s AND renewed.collection = %(last_renewal)s
+   AND renewed.credential_sha256 = l.login_sha256
 CROSS JOIN LATERAL (
-    SELECT count(*) AS state_rows, max(state.updated_at) FILTER (WHERE state.status = %(rejected)s) AS rejected_at
+    SELECT count(*) AS state_rows, max(state.updated_at) FILTER (WHERE state.status = %(rejected)s) AS rejected_at,
+           max(state.error) FILTER (WHERE state.status = %(rejected)s) AS rejected_error
     FROM @whoop_private_sync_state state
     WHERE state.account = l.account AND state.credential_sha256 = l.state_sha256
 ) used
@@ -66,6 +76,7 @@ LOGIN_SQL_PARAMS = {
     "refresh_path": REFRESH_PATH,
     "early_account": WHOOP_PRIVATE_EARLY_REFRESH_ACCOUNT,
     "early_prefix": WHOOP_PRIVATE_EARLY_REFRESH_PREFIX,
+    "last_renewal": WHOOP_PRIVATE_LAST_RENEWAL,
     "rejected": WHOOP_PRIVATE_STATUS_ACTION_REQUIRED,
 }
 
@@ -127,6 +138,11 @@ def _time(moment: datetime | None) -> str:
     return f"{moment:%Y-%m-%d %H:%M} UTC" if moment else "a time not known"
 
 
+def _request_form(form: object) -> str:
+    """Which renewal request the row is about. A result stored before the form was has none."""
+    return f"Request form: {form}. " if form else ""
+
+
 @dataclass(frozen=True)
 class LoginHealth:
     """``status`` is ``ok`` or ``attention``; ``detail`` says whether the feed will stop or has."""
@@ -153,6 +169,7 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
     ended = ends is not None and ends <= now
     facts, _ = _split_facts(str(row.get("early_error") or ""))
     captured = f"The login says: {facts}. " if facts else ""
+    sent = _request_form(row.get("early_form"))
     early_refusal = (
         f"WHOOP refused to renew this login at {_time(early_at)}: {refusal_reason(str(row.get('early_error') or ''))}"
         if refused
@@ -160,11 +177,13 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
     )
 
     if rejected_at is not None:
+        final = re.search(r"; request form=([\w-]+)", str(row.get("rejected_error") or ""))
         access = "before its access was due to end" if ends and ends > rejected_at else "its access ended"
         return LoginHealth(
             "attention",
             f"the feed has stopped: WHOOP refused this login at {_time(rejected_at)}; {access} at {_time(ends)}. "
             + (f"It had refused the early renewal at {_time(early_at)}. " if refused else "")
+            + (_request_form(final[1]) if final else sent)
             + captured
             + f"To repair it, {NEW_LOGIN_HINT}",
             rejected_at,
@@ -173,7 +192,7 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
         return LoginHealth(
             "attention",
             f"the feed has stopped: its access ended at {_time(ends)} and no sync has renewed it. {early_refusal} "
-            f"{captured}To repair it, {NEW_LOGIN_HINT}",
+            f"{sent}{captured}To repair it, {NEW_LOGIN_HINT}",
             early_at,
         )
     if refused:
@@ -183,19 +202,19 @@ def login_health(row: Mapping[str, Any], *, now: datetime, expiry_grace: timedel
             stops = f"the feed stops at {_time(ends)} unless WHOOP renews this login by then"
         else:
             stops = "the feed stops when this login's access ends (time unknown) unless WHOOP renews it"
-        return LoginHealth("attention", f"{stops}. {early_refusal} {captured}To keep it running, {NEW_LOGIN_HINT}", early_at)
+        return LoginHealth("attention", f"{stops}. {early_refusal} {sent}{captured}To keep it running, {NEW_LOGIN_HINT}", early_at)
 
     published, updated = when("published_at"), when("updated_at")
     lasts = f"its access lasts until {_time(ends)}"
     if updated and (published is None or updated > published):
-        return LoginHealth("ok", f"This login was last renewed at {_time(updated)}; {lasts}")
+        return LoginHealth("ok", f"{_request_form(row.get('renewed_form'))}This login was last renewed at {_time(updated)}; {lasts}")
     if early_at is not None and row.get("early_status") in (
         WHOOP_PRIVATE_EARLY_REFRESH_STARTED,
         WHOOP_PRIVATE_EARLY_REFRESH_UNANSWERED,
     ):
         return LoginHealth(
             "ok",
-            f"The early try to renew this login at {_time(early_at)} got no usable answer, "
+            f"{sent}The early try to renew this login at {_time(early_at)} got no usable answer, "
             f"so renewal is unproven; {lasts}" + (f". {captured[:-2]}" if captured else ""),
         )
     return LoginHealth("ok", f"This login was published at {_time(published)} and has not been renewed yet; {lasts}")

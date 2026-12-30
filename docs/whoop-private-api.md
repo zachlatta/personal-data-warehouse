@@ -41,8 +41,8 @@ body: {"AuthFlow": "REFRESH_TOKEN_AUTH",
 ```
 
 This is AWS Cognito's `InitiateAuth`, sent to WHOOP's own proxy: the request WHOOP's
-web login library makes, read from that library's JavaScript. The body matches; PDW's headers
-differ from the web page's. PDW has not yet had a renewal
+web login library makes, read from that library's JavaScript. The body matches, and the headers
+imitate the web page's script as an experiment. PDW has not yet had a renewal
 accepted on v3. There is no `Authorization` header. The client id is in the same
 JavaScript; it is not a secret. The comparison field by field, and how to test a new login:
 [renewing the private WHOOP login](whoop-login-renewal.md).
