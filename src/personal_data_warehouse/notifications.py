@@ -5,7 +5,7 @@ someone again. Installation is inert until the authenticated experiment switch i
 """
 
 TABLES = ("notification_state", "notification_events", "notification_deliveries", "web_push_devices",
-          "notification_mutes")
+          "notification_mutes", "intelligence_watch_state")
 
 
 def ensure_notification_tables(warehouse):
@@ -133,6 +133,20 @@ MUTES_TABLE_SQL = """CREATE TABLE IF NOT EXISTS @notification_mutes (
         muted_until timestamptz NOT NULL,
         reason text NOT NULL DEFAULT '',
         created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )"""
+
+
+# Whether Intelligence answers, and which alert of its outage was sent
+# (docs/agents/mutations-and-app/intelligence-watch.md). The Go app owns the rows and creates the same
+# table (app/internal/intelwatch/store.go, watchStateDDL); a test pins the two.
+WATCH_TABLE_SQL = """CREATE TABLE IF NOT EXISTS @intelligence_watch_state (
+        name text PRIMARY KEY,
+        failing_since timestamptz NOT NULL DEFAULT 'epoch',
+        alerted_since timestamptz NOT NULL DEFAULT 'epoch',
+        recovered_at timestamptz NOT NULL DEFAULT 'epoch',
+        sending_until timestamptz NOT NULL DEFAULT 'epoch',
+        last_checked_at timestamptz NOT NULL DEFAULT 'epoch',
         updated_at timestamptz NOT NULL DEFAULT now()
     )"""
 
@@ -314,6 +328,7 @@ STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS web_push_devices_updated_idx ON @web_push_devices (updated_at)",
     MUTES_TABLE_SQL,
     "CREATE INDEX IF NOT EXISTS notification_mutes_updated_idx ON @notification_mutes (updated_at)",
+    WATCH_TABLE_SQL,
     CAPTURE_FUNCTION_SQL,
     """CREATE OR REPLACE VIEW @marts_notifications AS
         SELECT id, adapter, event_id, source, priority,

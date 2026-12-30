@@ -277,6 +277,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 	// active device. The registry lives in Postgres when the app has it and
 	// in memory otherwise (tests, and local runs without a database).
 	var notifier *push.Notifier
+	var waitForIntelligenceWatch func()
 	{
 		var pushStore push.Store
 		if cfg.PostgresDatabaseURL != "" {
@@ -292,6 +293,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 		}
 		notifier = push.NewNotifier(pushStore, push.NewExpoClient(cfg.ExpoAccessToken), time.Now, logger)
 		push.NewHandler(pushStore, notifier, time.Now, logger).Register(mux, authSvc.RequireStaticBearer())
+		waitForIntelligenceWatch = startIntelligenceWatch(ctx, cfg.IntelligenceWatchURL, pushStore, notifier, logger)
 		if mutationSvc != nil {
 			mutationSvc.SetRequestCreated(func(_ context.Context, request mutations.Request) {
 				// A request a policy approved is not waiting on Zach: it gets
@@ -814,6 +816,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 
 	closeProxy := cleanup
 	return logRequests(logger, mux), func() {
+		waitForIntelligenceWatch()
 		closeProxy()
 		if closeScriptStore != nil {
 			closeScriptStore()

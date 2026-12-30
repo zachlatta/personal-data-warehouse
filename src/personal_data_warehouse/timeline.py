@@ -6854,6 +6854,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "notification_deliveries": _state("per-device notification transport and open telemetry; keyed to the original event"),
     "web_push_devices": _state("private browser push subscriptions"),
     "notification_mutes": _state("per-source notification mutes and when each ends"),
+    "intelligence_watch_state": _state("whether Intelligence answers, and which alert of its outage was sent"),
     "push_devices": _state("iOS app devices registered for push notifications"),
     # Mutation policies: Zach's auto-approval rules and their audit, not events.
     "mutation_policies": _state("versioned mutation auto-approval policies (Zach's rules)"),
@@ -6927,7 +6928,7 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
 # ensure_* method.
 RAW_DDL_TABLES: tuple[str, ...] = (
     "notification_state", "notification_events", "notification_deliveries", "web_push_devices",
-    "notification_mutes",
+    "notification_mutes", "intelligence_watch_state",
     "timeline_gmail_correspondents",
     "claude_desktop_credentials",
     "claude_desktop_conversation_state",

@@ -2707,6 +2707,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "notification_deliveries": _state("timeline_notifications", "updated_at", "notification delivery instrumentation"),
     "web_push_devices": _state("timeline_notifications", "updated_at", "notification delivery instrumentation"),
     "notification_mutes": _state("timeline_notifications", "updated_at", "notification delivery instrumentation"),
+    "intelligence_watch_state": _state("timeline_notifications", "updated_at", "the app's watch on Intelligence; written only while its setting is on"),
     "mcp_connections": _data("mcp_proxy", "updated_at", note="encrypted owner-managed connection configuration; not an event source"),
     "onepassword_connections": _state("mcp_proxy", "updated_at", "encrypted owner-managed 1Password Service Account connections; not an event source"),
     "app_access_tokens": _state("mcp_proxy", "updated_at", "hashed issued bearer tokens and cli_authorize codes, written by the app on issue, use and revoke"),

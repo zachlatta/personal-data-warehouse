@@ -95,6 +95,9 @@ func NewPostgresStore(databaseURL string, timeout time.Duration) (*PostgresStore
 
 func (s *PostgresStore) Close() error { return s.db.Close() }
 
+// DB lets another low-traffic store share this pool.
+func (s *PostgresStore) DB() *sql.DB { return s.db }
+
 var createSchemaSQL = "CREATE SCHEMA IF NOT EXISTS " +
 	warehouse.QuoteIdent(warehouse.SchemaOf("push_devices"))
 

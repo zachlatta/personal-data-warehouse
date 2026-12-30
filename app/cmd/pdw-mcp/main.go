@@ -28,6 +28,14 @@ func main() {
 		logger.Error("configuration failed", "error", err)
 		os.Exit(1)
 	}
+	if len(os.Args) == 2 && os.Args[1] == server.IntelligenceWatchTestCommand {
+		if err := server.SendIntelligenceWatchTest(context.Background(), cfg, logger); err != nil {
+			logger.Error("intelligence watch test failed", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("intelligence watch test: both pushes were sent")
+		return
+	}
 	logger.Info("configuration loaded", "addr", cfg.Addr, "base_url", cfg.BaseURL, "max_rows", cfg.MaxRows, "max_field_chars", cfg.MaxFieldChars, "query_timeout", cfg.QueryTimeout, "git_sha", buildinfo.GitSHA())
 	queryURL := cfg.QueryPostgresDatabaseURL
 	if queryURL == "" {

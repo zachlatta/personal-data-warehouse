@@ -489,6 +489,7 @@ var Objects = []CatalogObject{
 	{ID: "notification_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "notification_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "notification_events", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "notification_events", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "notification_mutes", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "notification_mutes", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
+	{ID: "intelligence_watch_state", Kind: "table", Layer: "ops", Domain: "ops", Schema: "ops", Name: "intelligence_watch_state", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},
 	{ID: "notification_deliveries", Kind: "table", Layer: "private", Domain: "private", Schema: "private", Name: "notification_deliveries", Discoverable: false, QueryAccess: "denied", Secret: true, Comment: ""},
 	{ID: "web_push_devices", Kind: "table", Layer: "private", Domain: "private", Schema: "private", Name: "web_push_devices", Discoverable: false, QueryAccess: "denied", Secret: true, Comment: ""},
 	{ID: "capture_timeline_notification", Kind: "function", Layer: "internal", Domain: "internal", Schema: "internal", Name: "capture_timeline_notification", Discoverable: false, QueryAccess: "denied", Secret: false, Comment: ""},

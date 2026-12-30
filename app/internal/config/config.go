@@ -70,6 +70,9 @@ type Config struct {
 	// Expo accepts unauthenticated sends unless the project enables enhanced
 	// push security, in which case this is required.
 	ExpoAccessToken string
+	// IntelligenceWatchURL is the readiness endpoint the app watches so it can
+	// alert the phone when Intelligence stops answering. Empty turns it off.
+	IntelligenceWatchURL string
 
 	// Object storage (optional). When configured, the app can read blob objects
 	// (Gmail attachments, Apple Notes/Messages attachments, Voice Memo audio,
@@ -226,6 +229,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		// ANDROID_MESSAGES_ACCOUNTS falls back to the Apple Messages setting.
 		AndroidMessagesAccounts: parseCSV(firstNonEmpty(getenv("ANDROID_MESSAGES_ACCOUNTS"), getenv("ANDROID_MESSAGES_ACCOUNT"), getenv("APPLE_MESSAGES_ACCOUNTS"), getenv("APPLE_MESSAGES_ACCOUNT"), getenv("GMAIL_ACCOUNTS"))),
 		ExpoAccessToken:         strings.TrimSpace(getenv("PDW_EXPO_ACCESS_TOKEN")),
+		IntelligenceWatchURL:    strings.TrimSpace(getenv("PDW_INTELLIGENCE_WATCH_URL")),
 	}
 
 	var missing []string

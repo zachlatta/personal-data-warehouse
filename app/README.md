@@ -38,7 +38,11 @@ PDW_INGEST_APPLE_MESSAGES_FOLDER_ID=<optional-source-folder-id>
 PDW_INGEST_WHATSAPP_FOLDER_ID=<optional-source-folder-id>
 PDW_INGEST_VOICE_MEMOS_FOLDER_ID=<optional-source-folder-id>
 PDW_INGEST_APPLE_NOTES_FOLDER_ID=<optional-source-folder-id>
+PDW_INTELLIGENCE_WATCH_URL=https://monitor.example.com/readyz
 ```
+
+`PDW_INTELLIGENCE_WATCH_URL` turns on the
+[phone alert when Intelligence stops answering](../docs/agents/mutations-and-app/intelligence-watch.md).
 
 Every page sends browser security headers, with no setting to take them off. See
 [Page security headers](../docs/agents/mutations-and-app/review-ui-and-mcp-apps.md#page-security-headers).

@@ -5210,6 +5210,17 @@
       "secret": false
     },
     {
+      "id": "intelligence_watch_state",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "intelligence_watch_state",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
       "id": "notification_deliveries",
       "kind": "table",
       "layer": "private",
