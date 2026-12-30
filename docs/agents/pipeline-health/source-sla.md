@@ -157,6 +157,29 @@ tool reads `unknown`, whether or not the uploader reports, with the finish time 
 - An archived, retired, removed or wiped host with any session on the list reads
   `unknown`, never `ended`, a `waiting` one included.
 
+**A copied file missing from PDW.** A copy on a host only completes the first
+part of the trip. The same sync pages through the independent file inventory in
+`base_intelligence.run_agent_transcripts`. It keeps file metadata, including a
+fingerprint of the path as `file_id`. It revisits finished runs because their
+status can change without another copy. A failed page leaves earlier evidence
+intact and makes the account inventory unknown. The same 30-minute expiry
+applies to both reads.
+
+For each nonempty file, allow one hour from the later of run completion and
+the last copy, the usual agent upload tolerance. A run still in progress has
+no deadline yet. After that, `missing_run_transcripts` counts files without
+a nonempty session in `derived_ai_conversations.sessions`. A positive count
+makes the scope `failing` for C11 and C34, including on a retired host.
+`landed` still describes the newest item. The first matching upload clears
+the gap on the next view read. This measures presence. Check event counts
+separately before wiping a device.
+
+Match the account and copying host to the session's account and device,
+including after a move. Claude uses the filename stem as its Claude Code
+session ID. Codex uses `client_session` for a rollout. Antigravity uses the
+Argon ID `intelligence-run-<run_id>-<session_id>`. A renamed host must keep
+the original device label when uploading its older exports.
+
 **Reading the host list.** Intelligence stops a query after 5 seconds. Looking up the first
 output of every transcript was nearly all of the cost, so `hosts_sql` looks only at
 transcripts synced since the last good read (an hour of overlap), and whole at a host PDW

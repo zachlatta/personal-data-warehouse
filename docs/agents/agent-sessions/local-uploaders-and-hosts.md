@@ -323,6 +323,13 @@ named exactly `intelligence-run-<lower UUID>-<lower UUID>` and reads only
 `.system_generated/logs/transcript_full.jsonl` in each. Every other name, file and
 subdirectory is ignored.
 
+For a copy uploaded on another machine, use a private staging directory as
+the process's `HOME`. Keep the exports in `.intelligence/antigravity-sessions`
+under it and set `AGENT_SESSIONS_DEVICE` to the copying host. Point
+`AGENT_SESSIONS_ARGON_SESSIONS_DIR` at its staged native brain or an empty
+directory. Keep other roots isolated and give each device separate state and
+lock files. Never use the uploader host's own home for this pass.
+
 **Opening the files.** At discovery and again at every read, the uploader walks the path
 from `/` one component at a time with `O_NOFOLLOW`. A symlink anywhere refuses the session
 or the whole root: the root, a parent of it, a session directory, `.system_generated`,

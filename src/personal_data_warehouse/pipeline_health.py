@@ -635,6 +635,7 @@ FIRST_AGENT_REPORT = (
     f" The first container copy itself may take {FIRST_CONTAINER_COPY_LIMIT // HOUR} hours from the first"
     " container output, and a container session must have a copy"
     f" {CONTAINER_COPY_SETTLE // MINUTE} minutes after its run finished: past either the host reads unknown."
+    " Each nonempty copy must reach PDW within an hour of the later of run finish and copy."
     " A laptop that sleeps during grace can be away for up to four days."
     " The host list must be readable and at most 30 minutes old"
 )
@@ -2522,6 +2523,7 @@ TABLE_PIPELINES: dict[str, TableFreshness] = {
     "intelligence_bots": _support("intelligence", "ingested_at", note="bot metadata snapshot"),
     "intelligence_devboxes": _support("intelligence", "ingested_at", note="burst dev box lifecycle"),
     "intelligence_hosts": _support("intelligence", "ingested_at", note="host lifecycle and first agent activity"),
+    "intelligence_run_agent_transcripts": _support("intelligence", "ingested_at", note="container transcript inventory"),
     "intelligence_bot_turns": _data("intelligence", "ingested_at", "created_at"),
     "intelligence_bot_messages": _data("intelligence", "ingested_at", "created_at"),
     # Channels can be quiet for weeks: support, so its age never colours the

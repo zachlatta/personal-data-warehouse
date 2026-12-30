@@ -385,6 +385,11 @@ carry `device = host_name`.
 tool, and in `uncopied_sessions` the container sessions with no copy (waiting, lost or unverified).
 Compare `host_name` with the device in `marts_ops.source_upstream_health` (topic `ops`).
 
+`base_intelligence.run_agent_transcripts` lists copied container files. In
+`marts_ai_conversations.sessions`, match the copy's `host` to `device`,
+Claude's filename stem to the Claude Code session ID, Codex's `client_session`
+to its rollout UUID, and Antigravity to the run-qualified Argon ID (topic `agent-sessions`).
+
 Search scope `agent_session` (and `intelligence` for bot thread messages and Channels) with
 priorities `self,background`. Topic `agent-sessions`.
 

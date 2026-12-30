@@ -191,9 +191,10 @@ messages. `tests/test_intelligence_channels.py` runs all of this against a real 
 
 ### How contracts C34 and C35 are graded
 
-`scripts/contract_audit.py` reads two witnesses of what exists. For C34, each uploader's own
-report of its newest transcript (`marts_ops.source_upstream_health`, one scope per agent and
-host), and the hosts and agents bot turns ran on. An agent no host reports, or one whose bot
+`scripts/contract_audit.py` grades C34 from each uploader's newest transcript,
+[each copied run file](../pipeline-health/source-sla.md#devices-that-have-never-reported)
+(`marts_ops.source_upstream_health`, one scope per agent and host), and the
+hosts and agents bot turns ran on. An agent no host reports, or one whose bot
 turns ran on a host without one session arriving, is missing. So is a permanent host no agent
 reports from: the audit reads those hosts from this file (the Macs in the note at the top, and
 the Linux sections' headings), so a new one belongs there. An agent no transcript was ever

@@ -6527,6 +6527,10 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     "intelligence_hosts": _entity(
         "host lifecycle and tool use for marts_ops.source_upstream_health, join sessions by account and device = host_name"
     ),
+    "intelligence_run_agent_transcripts": _entity(
+        "container file inventory for marts_ops.source_upstream_health, join to agent sessions by provider,"
+        " account, host = device and provider-specific session ID"
+    ),
     "intelligence_devboxes": _entity(
         "burst dev box lifecycle, read by marts_ops.source_upstream_health; its sessions reach the timeline"
         " under device = host_name"

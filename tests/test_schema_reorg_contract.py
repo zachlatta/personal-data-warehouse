@@ -223,7 +223,8 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # WHOOP's one-second heart rate and which hours of it were asked for.
         # +1 base: base_mac_screenshots.files, the screenshots taken on the Macs.
         # +1 base: base_intelligence.hosts, lifecycle and first use by provider.
-        "base": 132,
+        # +1 base: base_intelligence.run_agent_transcripts, copied session files.
+        "base": 133,
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter

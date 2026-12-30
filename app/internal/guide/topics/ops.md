@@ -65,6 +65,10 @@ FROM marts_ops.mart_view_health WHERE status <> 'ok' ORDER BY status;
   container session has no copy 15 minutes after its run finished, when the 6 hours passed,
   when its run is gone from Intelligence so the copy cannot be verified, or when its host
   went before the copy. See `uncopied_sessions` in `base_intelligence.hosts`; `waiting` is no fault.
+- A positive `missing_run_transcripts` makes the scope `failing` even with `landed = 1`.
+  These are nonempty files copied to the host without a matching PDW session an hour
+  after both copy and run finish. Check `base_intelligence.run_agent_transcripts` by
+  the run in `status_reason`. The account-only inventory warning covers this read too.
 - `ended` (same columns) is a burst dev box Intelligence wiped or a host it archived, retired or removed, last known
   item in PDW. Its pipeline is judged on its other hosts; one that itself reads `ended` has
   none, so nothing is being observed. A box still alive but silent, or wiped before a last

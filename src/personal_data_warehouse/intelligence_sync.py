@@ -22,6 +22,8 @@ or Bearer token.
   lifecycle, by the host name its agent sessions are uploaded under)
 - ``hosts`` -> ``base_intelligence.hosts`` (including first use by provider, and the
   container sessions that were never copied to a host)
+- ``run_agent_transcripts`` -> ``base_intelligence.run_agent_transcripts`` (file
+  inventory for checking the next hop, from host to warehouse)
 
 All free-text and JSON fields pass through ``card_redaction.redact_row`` so
 secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
@@ -143,7 +145,8 @@ WITH activity AS (
 SELECT n.name, h.name IS NOT NULL AS present, h.last_seen, h.lifecycle, h.archived_at, h.intermittent, h.online_since,
        status.online, CASE WHEN h.name IS NULL THEN d.removed_at END AS removed_at,
        {", ".join(f"e.first_{provider}_at, e.{provider}_available_at" for provider in _HOST_PROVIDERS)},
-       coalesce(w.sessions, '[]') AS sessions
+       coalesce(w.sessions, '[]') AS sessions,
+       (SELECT count(*) FROM run_agent_transcripts) AS copy_count
 FROM hosts h RIGHT JOIN names n ON n.name = h.name
 LEFT JOIN removals d ON d.name = n.name
 LEFT JOIN host_status status ON status.name = h.name
@@ -1125,7 +1128,7 @@ class IntelligenceSyncRunner:
             after = f"({key_sql}) > ({literals})"
 
     def _refuse_empty(self, spec: CommsTable) -> None:
-        if not spec.can_empty and self._warehouse.has_intelligence_comms_rows(spec.table, account=self._account):
+        if not spec.can_empty and self._warehouse.has_intelligence_rows(spec.table, account=self._account):
             raise IntelligenceError("upstream answered with no rows while PDW holds some; nothing was deleted")
 
     def _sync_comms_whole(self, spec: CommsTable, now: datetime, sync_version: int) -> int:
@@ -1209,17 +1212,73 @@ class IntelligenceSyncRunner:
                 [normalize_bot_turn_row(r, account=self._account, now=now, sync_version=sync_version) for r in rows]
             )
 
-    def _read_hosts(self, sql: str) -> tuple[list[dict[str, Any]], bool] | None:
-        """One query of the host list, tried twice: the first try warms what the second reads."""
+    def _read_hosts(self, sql: str, *, limit: int = MAX_SQL_LIMIT) -> tuple[list[dict[str, Any]], bool] | None:
+        """One host or transcript inventory query, tried twice to allow a cold first read."""
         for attempt in (1, 2):
             try:
-                return self._client.query(sql, limit=MAX_SQL_LIMIT)
+                return self._client.query(sql, limit=limit)
             except IntelligenceError as exc:
                 self._logger.warning(
                     "Cannot read Intelligence hosts (try %s of 2): %s: %s",
                     attempt, type(exc).__name__, redact(str(exc))[:500],
                 )
         return None
+
+    def _sync_run_transcripts(self, now: datetime, sync_version: int, *, expected: int) -> str:
+        """Read the file inventory independently of the agent registry.
+
+        Revisit every key because finishing or reopening a run need not change
+        copied_at. Use a path fingerprint to distinguish files without shipping
+        project paths. Publish only after the last page, retaining pruned copies.
+        """
+        copies: list[dict[str, Any]] = []
+        after = ""
+        while True:
+            answer = self._read_hosts(f"""
+                SELECT c.run_id::text AS run_id, c.host, md5(c.path) AS file_id, c.provider,
+                       c.session_id, c.client_session, c.bytes AS size_bytes,
+                       c.first_copied_at, c.copied_at, r.finished_at, r.id IS NOT NULL AS run_known
+                FROM run_agent_transcripts c
+                LEFT JOIN workflow_runs r ON r.id = c.run_id
+                {after}
+                ORDER BY c.run_id, c.host, md5(c.path)
+            """, limit=self._page_size)
+            if answer is None:
+                return "run transcript inventory could not be read"
+            rows, truncated = answer
+            if not rows and (truncated or after):
+                return "run transcript inventory was empty or truncated"
+            for row in rows:
+                host = row.get("host")
+                if not row.pop("run_known", False) and row.get("size_bytes"):
+                    return "run transcript inventory lacked the parent run"
+                if (not isinstance(host, str) or not host or host != host.strip() or "/" in host
+                        or not row.get("file_id") or not row.get("run_id") or row.get("provider") not in _HOST_PROVIDERS
+                        or not isinstance(row.get("size_bytes"), int) or row["size_bytes"] < 0
+                        or "finished_at" not in row or not isinstance(row.get("client_session"), str)):
+                    return "run transcript inventory contained an incomplete record"
+                for field in ("first_copied_at", "copied_at", "finished_at"):
+                    stamp = _parse_ts(row.get(field))
+                    if stamp <= EPOCH and not (field == "finished_at" and row[field] is None):
+                        return "run transcript inventory contained an invalid time"
+                    row[field] = stamp
+                row["session_id"] = _as_str(row.get("session_id"))
+                if row["size_bytes"] and not row["session_id"].strip():
+                    return "run transcript inventory contained an unnamed session"
+                copies.append(dict(redact_row(row), account=self._account, ingested_at=now, sync_version=sync_version))
+            if not truncated:
+                break
+            key = ", ".join(_sql_quote(rows[-1][k]) for k in ("run_id", "host", "file_id"))
+            cursor = f"WHERE (c.run_id, c.host, md5(c.path)) > ({key})"
+            if cursor == after:
+                return "run transcript inventory did not advance"
+            after = cursor
+        if len(copies) < expected:
+            return "run transcript inventory shrank during the read"
+        if not copies and self._warehouse.has_intelligence_rows("intelligence_run_agent_transcripts", account=self._account):
+            return "run transcript inventory was empty after previously listing files"
+        self._warehouse.insert_intelligence_run_transcripts(copies)
+        return ""
 
     def _sync_hosts(self, now: datetime, sync_version: int, *, since: datetime = EPOCH) -> str:
         """Preserve evidence through pruning. Silence never retires a host.
@@ -1312,8 +1371,11 @@ class IntelligenceSyncRunner:
             hosts.append({**redact_row(host), **evidence})
         if not listed:
             return "host list was empty or truncated"
+        expected = _as_int(rows[0].get("copy_count"), default=-1)
+        if expected < 0:
+            return "host list lacked a run transcript count"
         self._warehouse.insert_intelligence_hosts(hosts)
-        return ""
+        return self._sync_run_transcripts(now, sync_version, expected=expected)
 
     def _sync_devboxes(self, now: datetime, sync_version: int) -> None:
         """Copy each burst dev box's lifecycle: how PDW learns that a box was wiped.

@@ -32,7 +32,7 @@ from personal_data_warehouse.postgres import _bot_turn_header_ids_sql
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
 from tests.local_test_runtime import provisions_template
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
-from tests.test_source_sla import _box, _health, _landed, _observe, _provision_everything, _wiped
+from tests.test_source_sla import _box, _health, _landed, _observe, _provision_everything, _verdict, _wiped
 
 ACCOUNT = "owner@example.com"
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -235,8 +235,10 @@ def _seed_fleet(stand_in: Upstream) -> Upstream:
                                        output_tokens bigint DEFAULT 0, generation_kind text DEFAULT 'unrecorded');
         CREATE TABLE run_agent_sessions (host text, provider text, first_seen_at timestamptz,
                                          run_id uuid, session_id text, agent_id text);
-        CREATE TABLE run_agent_transcripts (host text, provider text, run_id uuid, session_id text,
-                                            client_session text, first_copied_at timestamptz);
+        CREATE TABLE run_agent_transcripts (host text, provider text, run_id uuid, session_id text DEFAULT '',
+                                            client_session text DEFAULT '', first_copied_at timestamptz,
+                                            path text DEFAULT gen_random_uuid()::text, bytes bigint DEFAULT 0,
+                                            copied_at timestamptz DEFAULT now());
         CREATE TABLE workflow_runs (id uuid, finished_at timestamptz);
     """)
     for name in ("host-alpha", "host-beta"):
@@ -511,6 +513,135 @@ def judged_fleet(warehouse):  # noqa: F811
 
 
 START = NOW + timedelta(hours=1)
+
+
+def test_copied_run_transcripts_must_reach_their_own_device_and_provider(warehouse, judged_fleet):  # noqa: F811
+    fleet = judged_fleet
+    now = warehouse._query("SELECT now()")[0][0]
+    old = now - timedelta(hours=3)
+    fleet.add("workflow_runs", id=ALPHA, finished_at=old)
+    scope = "a@x.test/host-beta"
+    export = f"intelligence-run-{ALPHA}-{THREAD}"
+    for provider, pipeline, name, client in (
+        ("antigravity", "argon", THREAD, THREAD),
+        ("codex", "codex", f"rollout-2025-05-01T01-02-03-{CHANNEL}", CHANNEL),
+        ("claude", "claude_code", "agent-abc", ""),
+    ):
+        # There need not be a run_agent_sessions row for every copied file.
+        fleet.add("run_agent_transcripts", host="host-beta", run_id=ALPHA, provider=provider, session_id=name,
+                  client_session=client, bytes=123, first_copied_at=old, copied_at=old)
+        _landed(warehouse, pipeline, "newer", now, device="host-beta")
+        _observe(warehouse, pipeline, scope, newest_at=now, newest_id="newer", observed_at=now)
+    _observe(warehouse, "argon", "a@x.test/host-alpha", newest_at=None, observed_at=now)
+    fleet.read(1)
+    warehouse.save_intelligence_sync_state({"account": "a@x.test", "hosts_synced_at": now})
+
+    def session(source, key, device="host-beta", account="a@x.test", count=1):
+        warehouse._command(
+            "INSERT INTO @ai_conversation_session_rollups (source, session_id, device, account, event_count)"
+            " VALUES (%s, %s, %s, %s, %s)", (source, key, device, account, count))
+
+    session("codex", CHANNEL)
+    session("claude_code", "agent-abc")
+    session("argon", THREAD)
+    session("argon", f"intelligence-run-{BETA}-{THREAD}")
+    session("codex", export)
+    session("argon", export, device="host-alpha")
+    rows = _health(warehouse)
+    assert rows["argon", "a@x.test/host-alpha"]["status"] == "ok"
+    assert rows["codex", scope]["status"] == rows["claude_code", scope]["status"] == "ok"
+    gap = rows["argon", scope]
+    assert gap["status"] == "failing" and gap["landed"] == 1
+    assert gap["missing_run_transcripts"] == 1 and ALPHA in gap["status_reason"]
+    assert _verdict(warehouse, "argon")[0] == "failing"
+    warehouse._command("UPDATE @source_upstream_observations SET upstream_newest_id='absent', upstream_newest_at=%s"
+                       " WHERE scope=%s AND pipeline='argon'", (old, scope))
+    both = _health(warehouse)["argon", scope]
+    assert both["landed"] == 0 and both["missing_seconds"] >= 3 * 3600 and both["missing_run_transcripts"] == 1
+    _landed(warehouse, "argon", "absent", old, device="host-beta")
+    # Inventory pruning must not erase the gap. A delayed upload clears it without another sync.
+    fleet.run("DELETE FROM run_agent_transcripts WHERE provider='antigravity'")
+    fleet.read(2)
+    for device, account, count, status in (
+        ("host-beta", "other@example.com", 1, "failing"), ("host-beta", "a@x.test", 0, "failing"),
+        ("host-beta", "a@x.test", 2, "ok"),
+    ):
+        warehouse._command("UPDATE @ai_conversation_session_rollups SET device=%s, account=%s, event_count=%s"
+                           " WHERE source='argon' AND session_id=%s", (device, account, count, export))
+        assert _health(warehouse)["argon", scope]["status"] == status
+    warehouse._command("DELETE FROM @ai_conversation_session_rollups WHERE source='codex'")
+    assert _health(warehouse)["codex", scope]["status"] == "failing"
+
+
+def test_run_inventory_pages_grace_reopen_and_bad_reads(warehouse, judged_fleet):  # noqa: F811
+    fleet = judged_fleet
+    runner = IntelligenceSyncRunner(warehouse=warehouse, client=fleet, account="a@x.test", page_size=10)
+    now = warehouse._query("SELECT now()")[0][0]
+    old = now - timedelta(hours=3)
+    fleet.add("workflow_runs", id=ALPHA)
+    for i in range(22):
+        fleet.add("run_agent_transcripts", host="former", run_id=ALPHA, provider="claude", session_id=f"agent-{i}",
+                  client_session="", bytes=i, first_copied_at=old, copied_at=now if i == 1 else old)
+
+    def read(version):
+        assert runner._sync_hosts(now, version) == ""
+        return _health(warehouse).get(("claude_code", "a@x.test/former"))
+
+    assert read(1) is None
+    fleet.run("UPDATE workflow_runs SET finished_at = %s", (now,))
+    assert read(2) is None
+    fleet.run("UPDATE workflow_runs SET finished_at = %s", (old,))
+    gap = read(3)
+    assert (gap["status"], gap["missing_run_transcripts"]) == ("failing", 20)
+    # Freeze now() at transaction start to exercise the exact deadline.
+    warehouse._command("BEGIN")
+    try:
+        warehouse._command("UPDATE @intelligence_run_agent_transcripts SET copied_at=now()-interval '1 hour'")
+        assert ("claude_code", "a@x.test/former") not in _health(warehouse)
+        warehouse._command("UPDATE @intelligence_run_agent_transcripts SET copied_at=copied_at-interval '1 us'")
+        assert _health(warehouse)["claude_code", "a@x.test/former"]["missing_run_transcripts"] == 21
+    finally:
+        warehouse._command("ROLLBACK")
+    assert "shrank" in runner._sync_run_transcripts(now, 4, expected=23)
+    fleet.broken = r"run_agent_transcripts c\s+LEFT JOIN workflow_runs"
+    assert "transcript" in runner._sync_hosts(now, 4)
+    assert _health(warehouse)["claude_code", "a@x.test/former"]["missing_run_transcripts"] == 20
+    fleet.broken = ""
+    # An invisible run is not evidence that a previously finished run reopened.
+    fleet.run("DELETE FROM workflow_runs")
+    assert "transcript" in runner._sync_hosts(now, 4)
+    assert _health(warehouse)["claude_code", "a@x.test/former"]["missing_run_transcripts"] == 20
+    fleet.add("workflow_runs", id=ALPHA, finished_at=old)
+    fleet.run("UPDATE workflow_runs SET finished_at = NULL")
+    assert read(5) is None
+    for change in ("host = ''", "provider = 'unexpected'", "session_id = NULL", "bytes = NULL", "copied_at = NULL",
+                   "client_session = NULL", "host = ' former '"):
+        fleet.run(f"UPDATE run_agent_transcripts SET {change} WHERE bytes = 21")
+        assert "transcript" in runner._sync_hosts(now, 6)
+        fleet.run("UPDATE run_agent_transcripts SET host='former', provider='claude', session_id='agent-21',"
+                  " client_session='', bytes=21, copied_at=%s WHERE bytes=21 OR bytes IS NULL", (old,))
+
+
+def test_a_bad_copy_page_marks_inventory_unknown_without_losing_prior_evidence(warehouse, fleet):  # noqa: F811
+    fleet.add("workflow_runs", id=ALPHA, finished_at=NOW)
+    fleet.add("run_agent_transcripts", run_id=ALPHA, host="host-alpha", provider="claude", session_id=THREAD,
+              bytes=123, first_copied_at=NOW, copied_at=NOW)
+    _sync(warehouse, fleet)
+    saved = _rows(warehouse, "intelligence_run_agent_transcripts")
+    assert len(saved) == 1
+    fleet.run("UPDATE run_agent_transcripts SET host = NULL")
+    _sync(warehouse, fleet, minutes=5)
+    assert "transcript" in _state(warehouse)["hosts_error"]
+    assert _state(warehouse)["hosts_synced_at"] == START
+    assert _rows(warehouse, "intelligence_run_agent_transcripts") == saved
+    fleet.run("UPDATE run_agent_transcripts SET host = 'host-alpha'")
+    _sync(warehouse, fleet, minutes=10)
+    assert not _state(warehouse)["hosts_error"]
+    assert _rows(warehouse, "intelligence_run_agent_transcripts") == saved
+    fleet.run("DELETE FROM run_agent_transcripts")
+    _sync(warehouse, fleet, minutes=15)
+    assert "empty" in _state(warehouse)["hosts_error"]
+    assert _rows(warehouse, "intelligence_run_agent_transcripts") == saved
 
 
 def _codex(warehouse, host: str = "host-beta") -> dict | None:  # noqa: F811

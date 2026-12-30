@@ -3214,7 +3214,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Source vs PDW. C11: per (pipeline, scope), the source's own newest item against the newest in base_*; status ok, late, failing, unknown (never or not lately observed, or a container session never copied out), away (laptop asleep), ended (host gone, all landed); status_reason says why."
+      "comment": "Source vs PDW. C11 compares the newest item per pipeline and scope. C34 also checks missing_run_transcripts. Status is ok, late, failing, unknown, away (sleeping laptop) or ended (host gone, all landed). See status_reason."
     },
     {
       "id": "marts_ops_voice_memo_landing_health",
@@ -4451,6 +4451,17 @@
       "domain": "intelligence",
       "schema": "base_intelligence",
       "name": "hosts",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false
+    },
+    {
+      "id": "intelligence_run_agent_transcripts",
+      "kind": "table",
+      "layer": "base",
+      "domain": "intelligence",
+      "schema": "base_intelligence",
+      "name": "run_agent_transcripts",
       "discoverable": true,
       "query_access": "public",
       "secret": false

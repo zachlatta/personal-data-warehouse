@@ -113,6 +113,7 @@ from personal_data_warehouse.schema import (
     INTELLIGENCE_COMMS_TOPIC_COLUMNS,
     INTELLIGENCE_DEVBOX_COLUMNS,
     INTELLIGENCE_HOST_COLUMNS,
+    INTELLIGENCE_RUN_TRANSCRIPT_COLUMNS,
     INTELLIGENCE_SYNC_STATE_COLUMNS,
     HACKER_NEWS_ITEM_COLUMNS,
     BROWSER_HISTORY_VISIT_COLUMNS,
@@ -1420,6 +1421,9 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     # host_name is unique in Intelligence, and it is the device a box uploads as.
     "intelligence_devboxes": TableSpec(INTELLIGENCE_DEVBOX_COLUMNS, ("account", "host_name")),
     "intelligence_hosts": TableSpec(INTELLIGENCE_HOST_COLUMNS, ("account", "host_name")),
+    "intelligence_run_agent_transcripts": TableSpec(
+        INTELLIGENCE_RUN_TRANSCRIPT_COLUMNS, ("account", "run_id", "host", "file_id")
+    ),
     "intelligence_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     "intelligence_sync_state": TableSpec(INTELLIGENCE_SYNC_STATE_COLUMNS, ("account",), "updated_at"),
     # Owner-managed gateway configuration, encrypted by the Go app.
@@ -2649,6 +2653,12 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "intelligence_bots_slug_idx",
         "intelligence_bots",
         "CREATE INDEX IF NOT EXISTS intelligence_bots_slug_idx ON @intelligence_bots (slug)",
+    ),
+    IndexSpec(
+        "intelligence_run_transcripts_ingested_idx",
+        "intelligence_run_agent_transcripts",
+        "CREATE INDEX IF NOT EXISTS intelligence_run_transcripts_ingested_idx "
+        "ON @intelligence_run_agent_transcripts (ingested_at DESC)",
     ),
     IndexSpec(
         "intelligence_devboxes_ingested_idx",
@@ -3938,27 +3948,13 @@ TIMESTAMP_COLUMNS = {
     "opening_prompt_occurred_at",
     "refreshed_at",
     # base_intelligence.* and ops.intelligence_sync_state
-    "running_at",
-    "finished_at",
-    "settled_at",
-    "steered_at",
-    "bots_updated_at",
-    "turns_updated_at",
-    "messages_repaired_at",
-    "transcripts_synced_at",
-    "comms_synced_at",
-    "hosts_synced_at",
-    "offline_observed_at",
-    "retired_at",
-    "first_claude_at",
-    "first_codex_at",
-    "first_antigravity_at",
-    "claude_available_at",
-    "codex_available_at",
-    "antigravity_available_at",
-    "claude_grace_at",
-    "codex_grace_at",
-    "antigravity_grace_at",
+    "running_at", "finished_at", "settled_at", "steered_at",
+    "first_copied_at", "copied_at",
+    "bots_updated_at", "turns_updated_at", "messages_repaired_at", "transcripts_synced_at", "comms_synced_at",
+    "hosts_synced_at", "offline_observed_at", "retired_at",
+    "first_claude_at", "first_codex_at", "first_antigravity_at",
+    "claude_available_at", "codex_available_at", "antigravity_available_at",
+    "claude_grace_at", "codex_grace_at", "antigravity_grace_at",
     "archived_at",
     "waiting_since",
     "resolved_at",
@@ -5257,6 +5253,7 @@ _INTELLIGENCE_TABLES = (
     "intelligence_bot_comms_settings",
     "intelligence_devboxes",
     "intelligence_hosts",
+    "intelligence_run_agent_transcripts",
     "intelligence_events",
     "intelligence_sync_state",
 )
@@ -14295,6 +14292,9 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
     def insert_intelligence_hosts(self, rows: Sequence[Mapping[str, Any]]) -> None:
         self._insert_rows("intelligence_hosts", [dict(r) for r in rows], INTELLIGENCE_HOST_COLUMNS)
 
+    def insert_intelligence_run_transcripts(self, rows: list[dict[str, Any]]) -> None:
+        self._insert_rows("intelligence_run_agent_transcripts", rows, INTELLIGENCE_RUN_TRANSCRIPT_COLUMNS)
+
     def insert_intelligence_devboxes(self, rows: Sequence[Mapping[str, Any]]) -> None:
         self._insert_rows("intelligence_devboxes", [dict(r) for r in rows], INTELLIGENCE_DEVBOX_COLUMNS)
 
@@ -14375,7 +14375,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
             )
             return changed + cursor.rowcount
 
-    def has_intelligence_comms_rows(self, table: str, *, account: str) -> bool:
+    def has_intelligence_rows(self, table: str, *, account: str) -> bool:
         return bool(
             self._query(
                 f"SELECT EXISTS (SELECT 1 FROM {self.sql_relation(table)} WHERE account = %s)",
@@ -23393,6 +23393,7 @@ NOOP_UPSERT_GUARD_EXCLUDED_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
     "intelligence_comms_reads": ("ingested_at", "sync_version"),
     "intelligence_bot_comms_settings": ("ingested_at", "sync_version"),
     "intelligence_devboxes": ("ingested_at", "sync_version"),
+    "intelligence_run_agent_transcripts": ("ingested_at", "sync_version"),
     "slack_messages": ("synced_at", "sync_version"),
     "slack_files": ("synced_at", "sync_version"),
     # Every Drive run re-snapshots all folders (mutation destinations); an

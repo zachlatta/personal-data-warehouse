@@ -25,6 +25,8 @@ lookup: the view runs live, on the ten-minute ``pipeline_health`` collection
 and on every ``/pipelines`` load. What it cannot see is a hole behind a newest
 item that landed, so a source with a second witness of the same days also
 compares day by day over a bounded window (``UpstreamCheck.missing_days_sql``).
+For container runs, Intelligence supplies a file inventory. Each finished
+run's copies are also checked against the indexed session roll-up.
 """
 
 from __future__ import annotations
@@ -600,6 +602,8 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "whoop_private_unserved_days",
     "github_events",
     "intelligence_bot_turns",
+    "intelligence_run_agent_transcripts",
+    "ai_conversation_session_rollups",
     "chatgpt_conversation_sync",
     "claude_desktop_events",
     "alice_voice_recordings",
@@ -803,7 +807,60 @@ def _expected_scopes_sql(epoch: str) -> str:
         )"""
 
 
+def missing_run_transcripts_sql() -> str:
+    """Each overdue file with no session on the copying host, including former hosts.
+
+    The roll-up's primary key is (source, session_id). Do not scan event
+    streams or let a bot transcript from a different source stand in for it.
+    """
+    return """
+        SELECT pipeline, account || '/' || host AS scope, run_id, expected_id
+        FROM (
+            SELECT account, host, run_id,
+                   CASE provider WHEN 'claude' THEN 'claude_code'
+                                 WHEN 'antigravity' THEN 'argon' ELSE provider END AS pipeline,
+                   CASE provider WHEN 'antigravity' THEN 'intelligence-run-' || run_id || '-' || session_id
+                                 WHEN 'codex' THEN coalesce(nullif(client_session, ''), session_id)
+                                 ELSE session_id END AS expected_id
+            FROM @intelligence_run_agent_transcripts
+            WHERE size_bytes > 0 AND finished_at > to_timestamp(0)
+              AND greatest(finished_at, copied_at) < now() - interval '1 hour'
+        ) c
+        WHERE NOT EXISTS (
+            SELECT 1 FROM @ai_conversation_session_rollups s
+            WHERE s.source = c.pipeline AND s.session_id = c.expected_id
+              AND s.account = c.account AND s.device = c.host AND s.event_count > 0
+        )
+    """
+
+
 def source_upstream_health_view_sql() -> str:
+    """Combine uploader freshness with independent evidence of missing sessions."""
+    return f"""
+        CREATE OR REPLACE VIEW @marts_ops_source_upstream_health AS
+        WITH freshness AS ({_source_freshness_sql()}),
+        gaps AS (
+            SELECT pipeline, scope, count(*) AS missing_run_transcripts, min(run_id) AS example_run
+            FROM ({missing_run_transcripts_sql()}) absent
+            GROUP BY pipeline, scope
+        )
+        SELECT pipeline, scope,
+               CASE WHEN g.missing_run_transcripts > 0 THEN 'failing' ELSE f.status END AS status,
+               coalesce(f.landed, 0) AS landed,
+               upstream_newest_at, upstream_newest_id, pdw_newest_at, pending_since, missing_seconds,
+               tolerance_seconds, observed_at, observation_age_seconds, expected_observation_seconds, detail,
+               CASE WHEN g.missing_run_transcripts IS NULL THEN away_since END AS away_since,
+               nullif(concat_ws('; ', f.status_reason,
+                   g.missing_run_transcripts || ' copied run transcript'
+                   || CASE WHEN g.missing_run_transcripts = 1 THEN '' ELSE 's' END
+                   || ' missing from PDW, including run ' || g.example_run), '') AS status_reason,
+               CASE WHEN g.missing_run_transcripts IS NULL THEN ended_at END AS ended_at,
+               uncopied_since, coalesce(g.missing_run_transcripts, 0) AS missing_run_transcripts
+        FROM freshness f FULL JOIN gaps g USING (pipeline, scope)
+    """
+
+
+def _source_freshness_sql() -> str:
     """Compare observations with base_* and include missing first reports."""
     epoch = "'1970-01-01 00:00:00+00'::timestamptz"
     branches = []
@@ -837,7 +894,6 @@ def source_upstream_health_view_sql() -> str:
     max_away = f"make_interval(secs => {_seconds(LAPTOP_MAX_AWAY)})"
     max_away_words = f"{LAPTOP_MAX_AWAY.days} days"
     return f"""
-        CREATE OR REPLACE VIEW @marts_ops_source_upstream_health AS
         WITH {_expected_scopes_sql(epoch)},
         observed AS ({union}
         ),

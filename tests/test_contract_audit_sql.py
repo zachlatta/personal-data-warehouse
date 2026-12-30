@@ -425,6 +425,12 @@ BOX = "example-box-20260102-0a1b2c"
                  _insert(wh, "intelligence_hosts", account="a@example.com", host_name=BOX, first_codex_at=_ago("4 days"),
                          uncopied_sessions=("sql", """'[{"provider": "codex", "state": "lost", "finished_at": "2025-01-01T00:00:00Z"}]'"""))),
      "yellow", f"codex on {BOX}=unknown"),
+    # A file reached the box but never made it into the archive.
+    (lambda wh: (_transcript_report(wh, "argon", BOX, seen="3 days"),
+                 _insert(wh, "intelligence_run_agent_transcripts", account="a@example.com", host=BOX,
+                         provider="antigravity", session_id="session", run_id="run", size_bytes=123,
+                         copied_at=_ago("4 days"), finished_at=_ago("4 days"))),
+     "red", f"argon on {BOX}=failing (1 missing run transcript)"),
     # Any other host that stops reporting is missing until it is explained.
     (lambda wh: _transcript_report(wh, "codex", "host-c", seen="3 days"), "yellow", "codex on host-c=unknown"),
     (lambda wh: _transcript_report(wh, "codex", "host-c", landed=False), "red", "codex on host-c=failing"),

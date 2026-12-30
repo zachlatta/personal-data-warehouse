@@ -4055,6 +4055,12 @@ INTELLIGENCE_HOST_COLUMNS = (
     "ingested_at", "sync_version",
 )
 
+# File identity and copy metadata only. The uploader supplies the events.
+INTELLIGENCE_RUN_TRANSCRIPT_COLUMNS = (
+    "account", "run_id", "host", "file_id", "provider", "session_id", "client_session",
+    "size_bytes", "first_copied_at", "copied_at", "finished_at", "ingested_at", "sync_version",
+)
+
 INTELLIGENCE_BOT_TURN_COLUMNS = (
     "account",
     "turn_id",

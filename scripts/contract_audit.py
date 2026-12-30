@@ -1655,7 +1655,7 @@ def c34_agent_sessions() -> Verdict:
     listed = ", ".join(f"'{provider}'" for provider in (*AGENT_PROVIDERS, "muse_code"))
     uploads = pdw_sql("agent transcripts per host", f"""
         SELECT pipeline, substr(scope, length(split_part(scope, '/', 1)) + 2) AS device, status, landed,
-               observed_at IS NOT NULL AS observed, uncopied_since IS NOT NULL AS uncopied
+               observed_at IS NOT NULL AS observed, uncopied_since IS NOT NULL AS uncopied, missing_run_transcripts
         FROM marts_ops.source_upstream_health WHERE pipeline IN ({listed}) ORDER BY pipeline, scope""")
     # A second witness of what exists: where Intelligence says its bots ran.
     turns = pdw_sql("agents that ran per host", """
@@ -1709,7 +1709,9 @@ def c34_agent_sessions() -> Verdict:
             grade = {"ok": GREEN, "away": GREEN, "ended": GREEN, "failing": RED}.get(status, YELLOW)
         statuses.append(grade)
         if grade != GREEN:
-            bad.append(f"{r['pipeline']} on {r['device']}={status}")
+            missing = _n(r, "missing_run_transcripts")
+            detail = f" ({missing} missing run transcript{'s' if missing != 1 else ''})" if missing else ""
+            bad.append(f"{r['pipeline']} on {r['device']}={status}{detail}")
     for r in turns:
         if not _n(r, "arrived"):
             statuses.append(RED)

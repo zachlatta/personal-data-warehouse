@@ -145,6 +145,32 @@ func TestRunUploadsThroughTheAppAndResumesFromState(t *testing.T) {
 	}
 }
 
+func TestCopiedRunExportUsesIsolatedHomeAndExplicitDevice(t *testing.T) {
+	env, root := cliEnv(t)
+	env["AGENT_SESSIONS_DEVICE"] = "devbox-a"
+	env["AGENT_SESSIONS_CLAUDE_PROJECTS_DIR"] = filepath.Join(root, "none")
+	exports := exportRoot(t)
+	t.Setenv("HOME", filepath.Dir(filepath.Dir(exports)))
+	name := runDir(testRunA, testSession)
+	writeExport(t, exports, name, "{\"step_index\":0}\n")
+	app := testfixtures.NewFakeApp(t)
+	cfg := ingestclient.Config{BaseURL: app.URL(), Token: "fixture"}
+	code, out, errOut := runCLI(t, stateArgs(root), env, cfg)
+	var records []map[string]any
+	for i, path := range app.Paths() {
+		if path == "/ingest/agent-sessions/batch" {
+			records = append(records, testfixtures.DecodeGzipJSONL(app.Calls()[i].Body)...)
+		}
+	}
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%q out=%q", code, errOut, out)
+	}
+	if len(records) != 1 || records[0]["device"] != "devbox-a" ||
+		records[0]["record"].(map[string]any)["session_id"] != name {
+		t.Fatalf("records = %v", records)
+	}
+}
+
 func TestRunHonorsLimitAndDefers(t *testing.T) {
 	env, root := cliEnv(t)
 	app := testfixtures.NewFakeApp(t)
