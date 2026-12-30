@@ -97,7 +97,8 @@ code against a local server, with a made-up token, sent these header names, in t
 | `priority`, HTTP/2 weight | `u=1, i`, 220 | inferred: local Chrome gives a script's request these, and a page visit `u=0, i` and 256 |
 
 No cookie is sent: the renewal has its own HTTP session, so a cookie from a data answer
-cannot go with it. The JSON body has no spaces, as in the SDK (read).
+cannot go with it, and that session discards the cookies of renewal answers, so a second
+renewal in the same run has none either. The JSON body has no spaces, as in the SDK (read).
 
 Still different from the web page: a browser first asks permission with an `OPTIONS`
 request, which PDW does not send; `content-length` comes last; the browser is not the one that signed

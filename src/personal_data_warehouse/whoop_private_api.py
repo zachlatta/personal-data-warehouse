@@ -268,14 +268,16 @@ class WhoopPrivateClient:
     def _renewal_http() -> Any:
         """Chrome's TLS without the page-visit headers curl_cffi adds to it.
 
-        Its own session, because a cookie from a data answer must not go with a
-        renewal: the web page's script sends none.
+        No renewal sends a cookie, because the web page's script sends none. Its own
+        session keeps out those of data answers, and ``discard_cookies`` those of
+        earlier renewal answers.
         """
         from curl_cffi import CurlOpt, requests as cffi_requests
 
         return cffi_requests.Session(
             impersonate="chrome131",
             default_headers=False,
+            discard_cookies=True,
             # Not ``extra_fp``, which also resets parts of Chrome's TLS hello.
             curl_options={CurlOpt.STREAM_WEIGHT: _SCRIPT_STREAM_WEIGHT},
         )

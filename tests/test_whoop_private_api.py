@@ -502,7 +502,7 @@ def test_healthspan_labs_and_coach_use_their_discovered_paths(call, path, params
 
 
 class EchoServer(HTTPServer):
-    """Keeps every request's headers as sent and gives every caller a cookie."""
+    """Keeps every request's headers as sent; its data and renewal answers each set a cookie."""
 
     def __init__(self) -> None:
         self.received: list[tuple[str, dict[str, str]]] = []
@@ -518,7 +518,8 @@ class EchoHandler(BaseHTTPRequestHandler):
         body = json.dumps({**REFRESH_PAYLOAD, "profile": {"user_id": 1}}).encode()
         self.send_response(200)
         self.send_header("content-length", str(len(body)))
-        self.send_header("set-cookie", "edge=made-up; Path=/")
+        cookie = "renewal" if self.command == "POST" else "edge"
+        self.send_header("set-cookie", f"{cookie}=made-up; Path=/")
         self.end_headers()
         self.wfile.write(body)
 
@@ -569,11 +570,12 @@ def sent():
 
 
 def test_a_renewal_is_sent_as_the_web_pages_script_sends_it(sent) -> None:
-    renewal, again = sent[1], sent[2]
-    invocation = renewal.pop("amz-sdk-invocation-id")
+    renewals = sent[1:3]
+    invocations = [renewal.pop("amz-sdk-invocation-id") for renewal in renewals]
 
-    # The whole list: a page-visit header or a cookie that comes back fails here.
-    assert renewal == {
+    # The whole list of both: a page-visit header fails here, and so does a cookie
+    # from the data answer before them or from the first renewal's own answer.
+    script = {
         **CHROME_131,
         "x-amz-user-agent": (
             "aws-sdk-js/3.848.0 ua/2.1 os/macOS#10.15.7 lang/js md/browser#Chrome_131.0.0.0 "
@@ -590,8 +592,10 @@ def test_a_renewal_is_sent_as_the_web_pages_script_sends_it(sent) -> None:
         "sec-fetch-dest": "empty",
         "priority": "u=1, i",
     }
-    assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", invocation)
-    assert again["amz-sdk-invocation-id"] != invocation
+    assert renewals == [script, script]
+    for invocation in invocations:
+        assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", invocation)
+    assert invocations[0] != invocations[1]
 
 
 def test_a_data_request_is_sent_as_it_always_was(sent) -> None:
