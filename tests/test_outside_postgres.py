@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 import re
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 import psycopg2
 import pytest
 
-from tests import test_agent_runner_live
+from tests import local_test_runtime, test_agent_runner_live
 from tests.local_test_runtime import (
     DEFAULT_PERSISTENT_LOCK_DIR,
     DOCKER_TESTS_ENV,
@@ -23,6 +24,9 @@ from tests.local_test_runtime import (
     TEMPLATE_GC_LOCK_KEY,
     LocalTestStartupError,
     PostgresTestRuntime,
+    active_database,
+    callable_requires_postgres,
+    collect_stale_templates,
     docker_tests_enabled,
     refuse_live_server,
     run_is_alive,
@@ -36,10 +40,17 @@ LOCK_DIR = Path(os.environ.get("PDW_TEST_PG_LOCK_DIR", DEFAULT_PERSISTENT_LOCK_D
 
 
 def _postgres_url() -> str:
-    """The skip is how the suite knows a caller needs Postgres (--unit-only skips it)."""
+    """This test's database, on a server the run owns or was given to throw away.
+
+    The callers start a run there as an outside server's, which creates and drops
+    databases and changes every role's settings. A POSTGRES_DATABASE_URL somebody
+    configured is theirs, so it is never used for that.
+    """
     url = os.environ.get("POSTGRES_DATABASE_URL")
     if not url:
         pytest.skip("POSTGRES_DATABASE_URL is not set")
+    if active_database() is None:
+        pytest.skip("a configured POSTGRES_DATABASE_URL is not a throwaway server")
     return url
 
 
@@ -59,6 +70,37 @@ def _run_databases(url: str, run_id: str) -> set[str]:
             return {row[0] for row in cursor.fetchall()}
     finally:
         connection.close()
+
+
+def test_a_configured_server_is_never_used_as_a_throwaway_one(monkeypatch) -> None:
+    used = []
+
+    def refuse(*args, **_kwargs):
+        used.append(args)  # a run's start swallows the error
+        raise AssertionError("a configured server was used")
+
+    module = sys.modules[__name__]
+    monkeypatch.setenv("POSTGRES_DATABASE_URL", SERVER_URL)
+    monkeypatch.setattr(module, "active_database", lambda: None)
+    monkeypatch.setattr(psycopg2, "connect", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    needing_a_server = {
+        name: test
+        for name, test in vars(module).items()
+        if name.startswith("test_") and callable_requires_postgres(test)
+    }
+    assert "test_starting_on_an_outside_server_collects_what_a_crashed_run_left" in needing_a_server
+    for test in needing_a_server.values():
+        with pytest.raises(pytest.skip.Exception, match="not a throwaway server"):
+            test(**dict.fromkeys(inspect.signature(test).parameters))
+
+    # Nor does a run on it change its settings: it opens no session of its own.
+    env = {"POSTGRES_DATABASE_URL": SERVER_URL}
+    runtime = _runtime(env, connect=refuse, probe_configured_url=lambda _url: None)
+    assert runtime.start() == SERVER_URL
+    runtime.close()
+    assert env == {"POSTGRES_DATABASE_URL": SERVER_URL}
+    assert used == []
 
 
 def test_two_runs_on_one_outside_server_are_named_locked_and_clean_up_only_their_own() -> None:
@@ -91,20 +133,27 @@ def test_two_runs_on_one_outside_server_are_named_locked_and_clean_up_only_their
     assert _run_databases(url, ids[1]) == set()
 
 
-def test_starting_on_an_outside_server_collects_what_a_crashed_run_left() -> None:
+# The start opens sessions of its own in the server's `postgres` database, and in
+# the URL's: a server named by its `postgres` database gets them all in one.
+@pytest.mark.parametrize("database", [None, "postgres"], ids=["own-database", "postgres-database"])
+def test_starting_on_an_outside_server_collects_what_a_crashed_run_left(monkeypatch, database) -> None:
     url = _postgres_url()
+    if database is not None:
+        url = urlunsplit(urlsplit(url)._replace(path=f"/{database}"))
     crashed = os.urandom(4).hex()
     # A start skips its round while a template build holds the collector's lock,
-    # and on a busy host some worker is always building. So the start's own
-    # session gets the lock first, behind the builds in progress. Holding it also
-    # keeps another run's collector away from the database this start must drop.
+    # and on a busy host some worker is always building. So its collection runs in
+    # a session that got the lock first, behind the builds in progress. Holding it
+    # also keeps another run's collector away from the database this one must drop.
     collector = psycopg2.connect(urlunsplit(urlsplit(url)._replace(path="/postgres")))
     collector.autocommit = True
 
-    def connect(target: str, **kwargs):
-        return collector if urlsplit(target).path == "/postgres" else psycopg2.connect(target, **kwargs)
+    def collect(_cursor, **kwargs):
+        with collector.cursor() as cursor:
+            return collect_stale_templates(cursor, **kwargs)
 
-    runtime = _runtime({OUTSIDE_SERVER_URL_ENV: url}, lock_dir=LOCK_DIR, connect=connect)
+    monkeypatch.setattr(local_test_runtime, "collect_stale_templates", collect)
+    runtime = _runtime({OUTSIDE_SERVER_URL_ENV: url}, lock_dir=LOCK_DIR)
     try:
         with collector.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_lock(%s)", (TEMPLATE_GC_LOCK_KEY,))
