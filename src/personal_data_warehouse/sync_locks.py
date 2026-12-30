@@ -66,8 +66,9 @@ def exclusive_postgres_advisory_lock(
 ) -> Iterator[bool]:
     import psycopg2
     from personal_data_warehouse.postgres import default_postgres_application_name
+    from personal_data_warehouse.postgres_connections import connect_postgres
 
-    connection = psycopg2.connect(
+    connection = connect_postgres(
         postgres_url,
         application_name=default_postgres_application_name("sync-lock"),
     )

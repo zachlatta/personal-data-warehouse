@@ -9,9 +9,8 @@ from contextlib import contextmanager
 import random
 import threading
 
-import psycopg2
-
 from personal_data_warehouse.postgres import default_postgres_application_name
+from personal_data_warehouse.postgres_connections import connect_postgres
 
 # Heap plus TOAST read by one range: a few seconds of work for one connection.
 RANGE_BLOCKS = 12000
@@ -24,7 +23,7 @@ KEEPALIVE_SECONDS = 60
 def block_ranges(warehouse, tables, *, name):
     """Yield (snapshot, [(table, first block, end block)]); the snapshot is held
     open until exit. Ranges are shuffled so tables finish together."""
-    connection = psycopg2.connect(warehouse._database_url, application_name=default_postgres_application_name(name))
+    connection = connect_postgres(warehouse._database_url, application_name=default_postgres_application_name(name))
     try:
         connection.set_session(readonly=True, isolation_level='REPEATABLE READ')
         with connection.cursor() as cursor:
@@ -61,7 +60,7 @@ def _keep_alive(connection, done):
 @contextmanager
 def range_reader(database_url, snapshot, *, name):
     """One worker's read-only connection inside the shared snapshot."""
-    connection = psycopg2.connect(database_url, application_name=default_postgres_application_name(name))
+    connection = connect_postgres(database_url, application_name=default_postgres_application_name(name))
     try:
         connection.set_session(readonly=True, isolation_level='REPEATABLE READ')
         with connection.cursor() as cursor:

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import select
 
-import psycopg2
+from personal_data_warehouse.postgres_connections import connect_postgres
 
 
 MUTATION_NOTIFICATION_CHANNEL = "pdw_upstream_mutations"
@@ -24,7 +24,7 @@ class PostgresMutationNotificationListener:
     def __init__(self, database_url: str, channel: str = MUTATION_NOTIFICATION_CHANNEL) -> None:
         from personal_data_warehouse.postgres import default_postgres_application_name
 
-        self._connection = psycopg2.connect(
+        self._connection = connect_postgres(
             database_url,
             application_name=default_postgres_application_name("mutation-listen"),
         )

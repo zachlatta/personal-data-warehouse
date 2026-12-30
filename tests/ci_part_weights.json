@@ -426,7 +426,6 @@
 "tests/test_pipeline_health.py::test_whatsapp_session_status_colours_the_pipeline_row": 3.7,
 "tests/test_postgres_warehouse.py::test_an_index_pass_reads_index_state_once_not_twice_per_index": 0.3,
 "tests/test_postgres_warehouse.py::test_ensure_call_during_a_concurrent_index_build_under_the_search_lock_does_not_deadlock": 4.0,
-"tests/test_postgres_warehouse.py::test_every_python_postgres_connect_sets_application_name": 1.1,
 "tests/test_postgres_warehouse.py::test_files_attachments_mart_conforms_every_attachment_source": 0.6,
 "tests/test_postgres_warehouse.py::test_index_pass_drops_a_leftover_invalid_bm25_index_and_rebuilds_it": 0.4,
 "tests/test_postgres_warehouse.py::test_postgres_contacts_tables_use_jsonb_without_changing_existing_raw_json": 0.4,

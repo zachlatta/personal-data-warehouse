@@ -493,15 +493,14 @@ def main(argv: list[str] | None = None) -> int:
             print(_object_signature(obj))
         return 0
 
-    import psycopg2
-
     url = normalize_postgres_url(os.environ.get("POSTGRES_DATABASE_URL", ""))
     if not url:
         print("POSTGRES_DATABASE_URL must be set", file=sys.stderr)
         return 2
     from personal_data_warehouse.postgres import default_postgres_application_name
+    from personal_data_warehouse.postgres_connections import connect_postgres
 
-    connection = psycopg2.connect(
+    connection = connect_postgres(
         url,
         application_name=default_postgres_application_name("schema-upgrade"),
     )

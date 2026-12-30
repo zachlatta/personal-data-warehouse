@@ -47,7 +47,6 @@ import logging
 import time
 from typing import Any
 
-import psycopg2
 from psycopg2.errors import QueryCanceled
 from psycopg2.extras import execute_values
 
@@ -66,6 +65,7 @@ from personal_data_warehouse.email_delivery import (
     mentions_gmail_message,
     opens_with_delivery,
 )
+from personal_data_warehouse.postgres_connections import connect_postgres
 from personal_data_warehouse.relations import expand_relations, physical_schema_names
 from personal_data_warehouse.warehouse_catalog import CATALOG
 
@@ -7114,7 +7114,7 @@ class TimelineSyncEngine:
         from personal_data_warehouse.postgres import PostgresWarehouse, default_postgres_application_name
 
         if self._source_conn is None:
-            self._source_conn = psycopg2.connect(
+            self._source_conn = connect_postgres(
                 self._source_url,
                 application_name=default_postgres_application_name("timeline-src"),
             )
@@ -7132,7 +7132,7 @@ class TimelineSyncEngine:
     def _connect_provisioned_destination(self) -> None:
         from personal_data_warehouse.postgres import default_postgres_application_name
 
-        self._dest_conn = psycopg2.connect(
+        self._dest_conn = connect_postgres(
             self._dest_url,
             application_name=default_postgres_application_name("timeline-dst"),
         )

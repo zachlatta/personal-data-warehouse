@@ -25,9 +25,8 @@ import os
 import sys
 from datetime import UTC, datetime
 
-import psycopg2
-
 from .postgres import PostgresWarehouse, default_postgres_application_name
+from .postgres_connections import connect_postgres
 from .relations import expand_relations
 
 RESTORED_ROW_COUNT_SQL = "SELECT count(*) FROM @timeline_events"
@@ -35,7 +34,7 @@ RESTORED_ROW_COUNT_SQL = "SELECT count(*) FROM @timeline_events"
 
 def count_restored_rows(restored_url: str) -> int:
     """Count timeline.events in the restored cluster. Raises if unreachable."""
-    with psycopg2.connect(
+    with connect_postgres(
         restored_url,
         application_name=default_postgres_application_name("restore-drill"),
     ) as connection:

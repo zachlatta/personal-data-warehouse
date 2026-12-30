@@ -21,7 +21,7 @@ from psycopg2.extras import Json, execute_values
 from personal_data_warehouse.agent_delivery import delivery_call_predicate
 from personal_data_warehouse.browser_change_health import browser_calls_sql
 from personal_data_warehouse.email_delivery import email_delivery_index_sql, email_starter_index_sql
-
+from personal_data_warehouse.postgres_connections import connect_postgres
 from personal_data_warehouse.source_sla import (
     landed_slack_seconds_sql,
     SOURCE_UPSTREAM_INPUT_TABLES,
@@ -5693,7 +5693,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         self._schema = _validate_identifier(schema)
         self._query_role = _validate_identifier(os.getenv("PDW_QUERY_POSTGRES_ROLE", "pdw_query"))
         self._application_name = default_postgres_application_name()
-        self._connection = psycopg2.connect(normalized, application_name=self._application_name)
+        self._connection = connect_postgres(normalized, application_name=self._application_name)
         self._connection.autocommit = True
         self._ensured_index_names: set[str] = set()
         self._pg_trgm_ensured = False
@@ -5747,7 +5747,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         """Replace a connection the server dropped; everything holding this warehouse keeps working."""
         with suppress(psycopg2.Error):
             self._connection.close()
-        self._connection = psycopg2.connect(
+        self._connection = connect_postgres(
             self._database_url, application_name=self._application_name, connect_timeout=10
         )
         self._connection.autocommit = True
@@ -5839,7 +5839,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
             if config is None:
                 raise ValueError("PDW_QUERY_POSTGRES_URL or provisioned query login credentials are required for untrusted reads")
             query_url = psycopg2.extensions.make_dsn(self._database_url, user=config[0], password=config[1])
-        connection = psycopg2.connect(
+        connection = connect_postgres(
             query_url,
             options="-c default_transaction_read_only=on -c statement_timeout=30000",
             application_name=default_postgres_application_name("readonly"),
@@ -12344,7 +12344,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         """
 
         relation = self.sql_relation("whoop_oauth_tokens")
-        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
+        connection = connect_postgres(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -12389,7 +12389,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
 
         installed = _canonical_whoop_token_json(token_json)
         relation = self.sql_relation("whoop_oauth_tokens")
-        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
+        connection = connect_postgres(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -12429,7 +12429,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
 
         expected_canonical = _canonical_whoop_token_json(expected_token_json)
         relation = self.sql_relation("whoop_oauth_tokens")
-        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
+        connection = connect_postgres(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -13751,7 +13751,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         """
 
         relation = self.sql_relation("resideo_oauth_tokens")
-        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
+        connection = connect_postgres(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(f"SELECT token_json FROM {relation} WHERE account = %s FOR UPDATE", (account,))
@@ -14749,7 +14749,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         if not refresh_token:
             raise ValueError("WHOOP private session needs a refresh token")
         relation = self.sql_relation("whoop_private_sessions")
-        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
+        connection = connect_postgres(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -14840,7 +14840,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         columns = WHOOP_PRIVATE_SESSION_COLUMNS
         select_list = ", ".join(_identifier(column) for column in columns)
         relation = self.sql_relation("whoop_private_sessions")
-        connection = psycopg2.connect(self._database_url, application_name=self._application_name)
+        connection = connect_postgres(self._database_url, application_name=self._application_name)
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
