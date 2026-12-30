@@ -17,6 +17,7 @@ import sys
 import pytest
 
 from tests.conftest import PRINTED_LINE
+from tests.local_test_runtime import container_cpu_limit
 
 APP = Path(__file__).resolve().parents[1] / "app"
 
@@ -119,11 +120,17 @@ def _go() -> str:
 
 
 def _go_test_parallelism() -> int:
-    """Per-share `go test -p` parallelism: 4 on CI, scaled with CPUs locally."""
+    """Per-share `go test -p` parallelism: 4 on CI, scaled with CPUs locally.
+
+    os.cpu_count() is the host's, so a container's own limit caps it: packages
+    that share one CPU slow each other past their tests' time limits.
+    """
     if os.environ.get("CI"):
         return 4
     cpus = os.cpu_count() or 4
-    return max(2, min(8, cpus // 4))
+    parallelism = max(2, min(8, cpus // 4))
+    limit = container_cpu_limit()
+    return parallelism if limit is None else min(parallelism, max(1, int(limit)))
 
 
 def packages_of_share(packages: list[str], share: int) -> list[str]:
@@ -299,13 +306,39 @@ def test_the_whole_report_is_bounded_however_much_fails(stderr: str) -> None:
     assert "a_test.go:0: x" in report
     assert len(go_failure_report("", stderr)) <= MAX_REPORT_CHARS
 
+def _set_cpus(monkeypatch, *, host: int | None, limit: float | None) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: host)
+    monkeypatch.setattr(sys.modules[__name__], "container_cpu_limit", lambda: limit)
+
+
 def test_go_test_parallelism_scales_locally_and_pins_ci(monkeypatch) -> None:
     monkeypatch.setenv("CI", "true")
-    monkeypatch.setattr(os, "cpu_count", lambda: 48)
-    assert _go_test_parallelism() == 4
+    for limit in (None, 1.0, 8.0):
+        _set_cpus(monkeypatch, host=48, limit=limit)
+        assert _go_test_parallelism() == 4
 
     monkeypatch.delenv("CI", raising=False)
     for cpus, want in [(2, 2), (4, 2), (8, 2), (16, 4), (32, 8), (48, 8), (None, 2)]:
-        monkeypatch.setattr(os, "cpu_count", lambda c=cpus: c)
+        _set_cpus(monkeypatch, host=cpus, limit=None)
         assert _go_test_parallelism() == want
+
+
+@pytest.mark.parametrize(
+    ("host", "limit", "want"),
+    [
+        (48, 0.5, 1),
+        (48, 1.0, 1),
+        (48, 1.5, 1),
+        (48, 2.0, 2),
+        (48, 8.0, 8),
+        (48, 24.0, 8),
+        # A limit never raises what the host alone would get.
+        (16, 8.0, 4),
+        (4, 8.0, 2),
+    ],
+)
+def test_go_test_parallelism_stays_within_the_containers_cpus(monkeypatch, host, limit, want) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    _set_cpus(monkeypatch, host=host, limit=limit)
+    assert _go_test_parallelism() == want
 
