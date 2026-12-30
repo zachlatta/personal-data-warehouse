@@ -491,3 +491,47 @@ def test_pg_textsearch_is_built_from_a_pinned_commit_with_the_read_ahead_checked
         'test "$cached" -le "$((serial + 8))"',
     ):
         assert step in check, step
+
+
+def test_a_full_shared_memory_area_fails_the_statement_and_not_the_server() -> None:
+    """pg_textsearch 1.5.1 crashed the whole server when it could not grow its
+    cache in /dev/shm. The image backports upstream's fix, and the build fills
+    /dev/shm to prove it: one search gets an error, the session goes on."""
+
+    directory = REPO_ROOT / "docker/postgres-pgbackrest"
+    dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8")
+    build, _final = dockerfile.split("\nFROM ${POSTGRES_IMAGE}\n")
+    # The backport is made on top of the read-ahead patch.
+    order = [
+        "git apply /tmp/pg_textsearch-heap-read-ahead.patch",
+        "git apply /tmp/pg_textsearch-shared-memory-failure.patch",
+        "make -j",
+        "bash /tmp/check-shared-memory-failure.sh",
+    ]
+    assert [build.index(step) for step in order] == sorted(build.index(step) for step in order)
+    copied = next(line for line in build.splitlines() if line.startswith("COPY "))
+    assert "pg_textsearch-shared-memory-failure.patch" in copied
+    assert "check-shared-memory-failure.sh" in copied
+
+    patch = (directory / "pg_textsearch-shared-memory-failure.patch").read_text(encoding="utf-8")
+    added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+"))
+    # Upstream 688: no error leaves without the caller's resource owner.
+    for wrapper in ("tp_dsa_allocate", "tp_dshash_create", "tp_dshash_find_or_insert"):
+        assert f"{wrapper}(" in added, wrapper
+    # Upstream 615, which 688 needs: without it the same failure hangs the
+    # session, and every writer of the index, on a lock it holds itself.
+    assert "cache_unusable(" in added
+    assert "pending_term_dp" in added
+    # The fix is code only: rolling the image back needs no reindex.
+    changed = re.findall(r"^diff --git a/(\S+)", patch, re.MULTILINE)
+    assert changed and all(path.startswith("src/") for path in changed), changed
+    assert "src/segment/format.h" not in changed
+
+    check = (directory / "check-shared-memory-failure.sh").read_text(encoding="utf-8")
+    for step in (
+        "fallocate",
+        "could not resize shared memory segment",
+        "still connected",
+        "terminated by signal",
+    ):
+        assert step in check, step

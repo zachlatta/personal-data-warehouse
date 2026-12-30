@@ -90,8 +90,11 @@ and refused if it already holds the warehouse.
   at `>=64 GiB`), and `max_connections` defaulting to `300` (`600` on `>=32` CPUs and `>=64 GiB`;
   overridable via `PDW_TEST_PG_MAX_CONNECTIONS`; GitHub CI sets `400` for the concurrent
   child-token test), reused by every later run. Its cgroup cap is the tmpfs size plus 1 GiB
-  (`+2 GiB` on `>=6g` tmpfs), because tmpfs pages count against the cgroup. Concurrent suites
-  per host (`PDW_TEST_MAX_SUITES`) default to `3` (`4` on `>=32c/64 GiB`, `6` on `>=48c/96 GiB`).
+  (`+2 GiB` on `>=6g` tmpfs), because tmpfs pages count against the cgroup. `/dev/shm` is a
+  quarter of that headroom, `256m` or `512m` (`256m` on the ephemeral container): Docker's 64 MB
+  cannot hold the growth of `pg_textsearch`'s cache, which all databases share (`_shm_size` has
+  the arithmetic). Concurrent suites per host (`PDW_TEST_MAX_SUITES`) default to `3` (`4` on
+  `>=32c/64 GiB`, `6` on `>=48c/96 GiB`).
   This disposable cluster uses minimal WAL and no replication senders.
   A container whose image or flags differ (its `pdw.test.config_hash` label) is replaced,
   but only when no live run is using it; otherwise the new run falls back to its own

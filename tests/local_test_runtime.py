@@ -2053,11 +2053,28 @@ def _persistent_memory_limit(env: Mapping[str, str], tmpfs_size: str | None) -> 
     override = env.get("PDW_TEST_PG_MEMORY", "").strip().lower()
     if override:
         return override
-    if not tmpfs_size:
-        return "1024m"
-    tmpfs_bytes = _env_bytes({"size": tmpfs_size}, "size", 0)
-    headroom_mb = 2048 if tmpfs_bytes >= 6 * _GIB else 1024
-    return f"{tmpfs_bytes // (1024 * 1024) + headroom_mb}m"
+    tmpfs_mb = _env_bytes({"size": tmpfs_size}, "size", 0) // (1024 * 1024) if tmpfs_size else 0
+    return f"{tmpfs_mb + _postgres_headroom_mb(tmpfs_size)}m"
+
+
+def _postgres_headroom_mb(tmpfs_size: str | None) -> int:
+    """The memory the container has beside its tmpfs, for Postgres itself."""
+    large = tmpfs_size and _env_bytes({"size": tmpfs_size}, "size", 0) >= 6 * _GIB
+    return 2048 if large else 1024
+
+
+def _shm_size(tmpfs_size: str | None) -> str:
+    """The container's /dev/shm: a quarter of the headroom, 256m or 512m.
+
+    Every database on the server shares one pg_textsearch cache area there.
+    Its segments grow in pairs (1, 1, 2, 2, 4, 4, ... MB), so Docker's 64 MB
+    ends at the 16 MB pair, once 30 MB are in use. 256 MB holds every pair up
+    to 32 MB (126 MB), and as much again for parallel queries and index
+    builds. It is a limit and not a reservation, but what is written counts
+    against the container's memory cap: a full /dev/shm fails one statement,
+    a full cap kills the server, so most of the headroom stays with Postgres.
+    """
+    return f"{_postgres_headroom_mb(tmpfs_size) // 4}m"
 
 
 DEFAULT_PERSISTENT_MAX_CONNECTIONS = 300
@@ -2331,6 +2348,7 @@ class PostgresTestRuntime:
                 f"digest={self._image_digest(image)}",
                 f"tmpfs={tmpfs_size or 'none'}",
                 f"memory={memory}",
+                f"shm={_shm_size(tmpfs_size)}",
                 f"port={self._env.get('PDW_TEST_PG_PORT', '').strip()}",
                 f"args={' '.join(_persistent_postgres_args(persistent=True, env=self._env))}",
                 f"ext={','.join(sorted(POSTGRES_EXTENSIONS))}",
@@ -2487,6 +2505,8 @@ class PostgresTestRuntime:
             container,
             "--memory",
             memory_limit,
+            "--shm-size",
+            _shm_size(tmpfs_size),
         ]
         if persistent and tmpfs_size:
             command += ["--tmpfs", f"/var/lib/postgresql:rw,size={tmpfs_size}"]

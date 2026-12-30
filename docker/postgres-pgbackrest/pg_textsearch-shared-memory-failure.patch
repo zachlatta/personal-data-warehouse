@@ -1,0 +1,849 @@
+A shared memory segment that cannot be created fails one statement, not the server.
+
+Backport to pg_textsearch 1.5.1 of the source changes of two upstream fixes,
+made on top of pg_textsearch-heap-read-ahead.patch:
+
+- https://github.com/timescale/pg_textsearch/pull/688 (6563d892), not in any
+  release up to 1.7.0. When dsm_create() raises, dsa.c leaves
+  CurrentResourceOwner NULL, and the extension's own clean-up then crashed.
+- https://github.com/timescale/pg_textsearch/pull/615 (653014d4), in 1.6.0.
+  688 is written on top of it and needs it: with 688 alone the clean-up gets
+  further, waits for a lock its own session holds, and hangs there.
+
+Left out: upstream's tests and their injection points, and what other releases
+changed around these lines (multi-field indexes). No on-disk format, SQL or
+score changes. Drop this file when the pinned version contains both.
+
+diff --git a/src/index/registry.c b/src/index/registry.c
+index e07ba83..2a51fb0 100644
+--- a/src/index/registry.c
++++ b/src/index/registry.c
+@@ -21,6 +21,7 @@
+ #include <storage/shmem.h>
+ #include <utils/dsa.h>
+ #include <utils/memutils.h>
++#include <utils/resowner.h>
+ 
+ #include "access/am.h"
+ #include "index/metapage.h"
+@@ -184,6 +185,66 @@ get_registry_params(dshash_parameters *params)
+ 	params->tranche_id		 = tp_tranche_id(TP_REGISTRY_HASH_TRANCHE_ID);
+ }
+ 
++dsa_pointer
++tp_dsa_allocate(dsa_area *area, size_t size)
++{
++	ResourceOwner owner = CurrentResourceOwner;
++	dsa_pointer	  dp;
++
++	PG_TRY();
++	{
++		dp = dsa_allocate(area, size);
++	}
++	PG_CATCH();
++	{
++		CurrentResourceOwner = owner;
++		PG_RE_THROW();
++	}
++	PG_END_TRY();
++
++	return dp;
++}
++
++dshash_table *
++tp_dshash_create(dsa_area *area, const dshash_parameters *params, void *arg)
++{
++	ResourceOwner owner = CurrentResourceOwner;
++	dshash_table *table;
++
++	PG_TRY();
++	{
++		table = dshash_create(area, params, arg);
++	}
++	PG_CATCH();
++	{
++		CurrentResourceOwner = owner;
++		PG_RE_THROW();
++	}
++	PG_END_TRY();
++
++	return table;
++}
++
++void *
++tp_dshash_find_or_insert(dshash_table *table, const void *key, bool *found)
++{
++	ResourceOwner owner = CurrentResourceOwner;
++	void		 *entry;
++
++	PG_TRY();
++	{
++		entry = dshash_find_or_insert(table, key, found);
++	}
++	PG_CATCH();
++	{
++		CurrentResourceOwner = owner;
++		PG_RE_THROW();
++	}
++	PG_END_TRY();
++
++	return entry;
++}
++
+ /*
+  * Create the registry dshash table
+  */
+@@ -193,7 +254,7 @@ registry_create(dsa_area *area)
+ 	dshash_parameters params;
+ 
+ 	get_registry_params(&params);
+-	return dshash_create(area, &params, NULL);
++	return tp_dshash_create(area, &params, NULL);
+ }
+ 
+ /*
+@@ -293,8 +354,13 @@ tp_registry_shmem_startup(void)
+ dsa_area *
+ tp_registry_get_dsa(void)
+ {
+-	/* Quick check if already attached in this backend */
+-	if (tapir_dsa != NULL)
++	/*
++	 * Quick check if already attached in this backend.  The registry
++	 * handle is published once, under the lock, after the area; a stale
++	 * read only sends us down the locked path.
++	 */
++	if (tapir_dsa != NULL && tapir_registry != NULL &&
++		tapir_registry->registry_handle != DSHASH_HANDLE_INVALID)
+ 		return tapir_dsa;
+ 
+ 	/* Registry must be initialized via shared_preload_libraries */
+@@ -303,14 +369,12 @@ tp_registry_get_dsa(void)
+ 			 "Tapir registry not initialized. "
+ 			 "Is pg_textsearch in shared_preload_libraries?");
+ 
+-	/* Check if DSA exists, create if needed */
+ 	LWLockAcquire(&tapir_registry->lock, LW_EXCLUSIVE);
+ 
+ 	if (tapir_registry->dsa_handle == DSA_HANDLE_INVALID)
+ 	{
+ 		/* First backend - create the DSA */
+ 		MemoryContext oldcontext;
+-		dshash_table *registry_hash;
+ 
+ 		oldcontext = MemoryContextSwitchTo(TopMemoryContext);
+ 
+@@ -336,14 +400,8 @@ tp_registry_get_dsa(void)
+ 
+ 		/* Store handle for other backends */
+ 		tapir_registry->dsa_handle = dsa_get_handle(tapir_dsa);
+-
+-		/* Create the registry dshash */
+-		registry_hash					= registry_create(tapir_dsa);
+-		tapir_registry->registry_handle = dshash_get_hash_table_handle(
+-				registry_hash);
+-		dshash_detach(registry_hash);
+ 	}
+-	else
++	else if (tapir_dsa == NULL)
+ 	{
+ 		/* DSA exists - attach to it */
+ 		MemoryContext oldcontext;
+@@ -364,6 +422,20 @@ tp_registry_get_dsa(void)
+ 		dsa_pin_mapping(tapir_dsa);
+ 	}
+ 
++	/*
++	 * Create the registry dshash separately from the area, so that a
++	 * backend failing here leaves the next caller to retry instead of
++	 * every backend finding an area without a registry.
++	 */
++	if (tapir_registry->registry_handle == DSHASH_HANDLE_INVALID)
++	{
++		dshash_table *registry_hash = registry_create(tapir_dsa);
++
++		tapir_registry->registry_handle = dshash_get_hash_table_handle(
++				registry_hash);
++		dshash_detach(registry_hash);
++	}
++
+ 	LWLockRelease(&tapir_registry->lock);
+ 
+ 	return tapir_dsa;
+@@ -404,7 +476,7 @@ tp_registry_register(
+ 
+ 	/* Insert or update the entry */
+ 	entry = (TpRegistryEntry *)
+-			dshash_find_or_insert(registry_hash, &key, &found);
++			tp_dshash_find_or_insert(registry_hash, &key, &found);
+ 	entry->key			   = key;
+ 	entry->shared_state_dp = shared_dp;
+ 	dshash_release_lock(registry_hash, entry);
+@@ -445,7 +517,7 @@ tp_registry_register_if_absent(
+ 		elog(ERROR, "Failed to attach to registry hash table");
+ 
+ 	entry = (TpRegistryEntry *)
+-			dshash_find_or_insert(registry_hash, &key, &found);
++			tp_dshash_find_or_insert(registry_hash, &key, &found);
+ 	if (found)
+ 	{
+ 		if (existing_dp)
+diff --git a/src/index/registry.h b/src/index/registry.h
+index 2abae41..8841862 100644
+--- a/src/index/registry.h
++++ b/src/index/registry.h
+@@ -96,6 +96,19 @@ extern void tp_registry_shmem_startup(void);
+ /* DSA management */
+ extern dsa_area *tp_registry_get_dsa(void);
+ 
++/*
++ * Use these for every DSA call that can create a segment.  When creation
++ * fails, dsa.c raises with CurrentResourceOwner still set to the area's
++ * owner, which is NULL because our mapping is pinned.  A PG_CATCH or
++ * PG_FINALLY that then releases a relation, buffer, or lock would crash.
++ * The wrappers restore the caller's owner before the error propagates.
++ */
++extern dsa_pointer tp_dsa_allocate(dsa_area *area, size_t size);
++extern dshash_table *
++tp_dshash_create(dsa_area *area, const dshash_parameters *params, void *arg);
++extern void *
++tp_dshash_find_or_insert(dshash_table *table, const void *key, bool *found);
++
+ /* Registry operations */
+ extern bool tp_registry_register(
+ 		TpRegistryKey		key,
+diff --git a/src/index/state.c b/src/index/state.c
+index cc91005..1db4949 100644
+--- a/src/index/state.c
++++ b/src/index/state.c
+@@ -72,7 +72,8 @@ static bool shutdown_hook_registered = false;
+ static void
+ tp_shutdown_spill_one(LocalStateCacheEntry *entry)
+ {
+-	Relation index_rel = NULL;
++	Relation	  index_rel = NULL;
++	ResourceOwner owner		= CurrentResourceOwner;
+ 
+ 	if (entry->local_state == NULL)
+ 		return;
+@@ -93,6 +94,8 @@ tp_shutdown_spill_one(LocalStateCacheEntry *entry)
+ 	}
+ 	PG_CATCH();
+ 	{
++		/* A failed DSA segment create or map leaves it NULL. */
++		CurrentResourceOwner = owner;
+ 		/* Don't leak the per-index LWLock to racing shutdown hooks */
+ 		if (entry->local_state->lock_held)
+ 			tp_release_index_lock(entry->local_state);
+@@ -195,13 +198,15 @@ init_memtable(TpMemtable *memtable)
+ 	memset(&memtable->cursor_locator, 0, sizeof(memtable->cursor_locator));
+ 	memtable->cursor_locator_valid = false;
+ 	pg_atomic_init_u64(&memtable->cursor_seq, 0);
++	memtable->pending_term_dp	 = InvalidDsaPointer;
++	memtable->pending_posting_dp = InvalidDsaPointer;
+ 	pg_atomic_init_u64(&memtable->estimated_bytes, 0);
+ }
+ 
+ static dsa_pointer
+ allocate_memtable(dsa_area *dsa)
+ {
+-	dsa_pointer memtable_dp = dsa_allocate(dsa, sizeof(TpMemtable));
++	dsa_pointer memtable_dp = tp_dsa_allocate(dsa, sizeof(TpMemtable));
+ 	TpMemtable *memtable;
+ 
+ 	if (!DsaPointerIsValid(memtable_dp))
+@@ -360,7 +365,7 @@ create_or_attach_index_state(
+ 
+ 	dsa = tp_registry_get_dsa();
+ 
+-	shared_dp = dsa_allocate(dsa, sizeof(TpSharedIndexState));
++	shared_dp = tp_dsa_allocate(dsa, sizeof(TpSharedIndexState));
+ 	if (!DsaPointerIsValid(shared_dp))
+ 		elog(ERROR,
+ 			 "Failed to allocate DSA memory for shared state (index OID: %u, "
+@@ -539,13 +544,10 @@ tp_cleanup_build_mode_on_abort(void)
+ {
+ 	HASH_SEQ_STATUS		  status;
+ 	LocalStateCacheEntry *entry;
+-	dsa_area			 *global_dsa;
+ 
+ 	if (local_state_cache == NULL)
+ 		return;
+ 
+-	global_dsa = tp_registry_get_dsa();
+-
+ 	hash_seq_init(&status, local_state_cache);
+ 	while ((entry = hash_seq_search(&status)) != NULL)
+ 	{
+@@ -557,7 +559,12 @@ tp_cleanup_build_mode_on_abort(void)
+ 		if (!local_state->build_created_shared_state)
+ 			continue;
+ 
+-		cleanup_owned_build_state(entry, global_dsa);
++		/*
++		 * Owning build state means this backend already attached to the
++		 * area.  Fetching it unconditionally would retry a failed first
++		 * attach from inside abort, which errors again and recurses.
++		 */
++		cleanup_owned_build_state(entry, tp_registry_get_dsa());
+ 	}
+ }
+ 
+@@ -621,13 +628,10 @@ tp_cleanup_subxact_abort(SubTransactionId mySubid)
+ {
+ 	HASH_SEQ_STATUS		  status;
+ 	LocalStateCacheEntry *entry;
+-	dsa_area			 *global_dsa;
+ 
+ 	if (local_state_cache == NULL)
+ 		return;
+ 
+-	global_dsa = tp_registry_get_dsa();
+-
+ 	hash_seq_init(&status, local_state_cache);
+ 	while ((entry = hash_seq_search(&status)) != NULL)
+ 	{
+@@ -651,7 +655,8 @@ tp_cleanup_subxact_abort(SubTransactionId mySubid)
+ 		if (ls->build_created_shared_state)
+ 		{
+ 			ls->terms_added_this_xact = 0;
+-			cleanup_owned_build_state(entry, global_dsa);
++			/* Attached already; see tp_cleanup_build_mode_on_abort(). */
++			cleanup_owned_build_state(entry, tp_registry_get_dsa());
+ 		}
+ 		else
+ 		{
+diff --git a/src/index/state.h b/src/index/state.h
+index 0c1f48b..668c584 100644
+--- a/src/index/state.h
++++ b/src/index/state.h
+@@ -107,7 +107,9 @@ typedef struct TpMemtable
+ 	 * (cursor_next_blkno, cursor_next_off) is the logical position of
+ 	 * the next chain record to apply; InvalidBlockNumber means "no
+ 	 * cache yet, cold_build is required before any catchup can
+-	 * advance the cursor".
++	 * advance the cursor".  Appliers keep it invalid while walking,
++	 * so an error leaves partial state for the next cold build to
++	 * discard.
+ 	 *
+ 	 * cursor_seq is a monotonic apply counter for cheap "did anything
+ 	 * change" checks; read lock-free.
+@@ -119,6 +121,14 @@ typedef struct TpMemtable
+ 	bool			 cursor_locator_valid;
+ 	pg_atomic_uint64 cursor_seq;
+ 
++	/*
++	 * Allocations for a string-table entry not yet inserted.  An error
++	 * before insertion leaves them for the next tp_cache_clear to free.
++	 * Mutated only under apply_lock EXCL.
++	 */
++	dsa_pointer pending_term_dp;
++	dsa_pointer pending_posting_dp;
++
+ 	/*
+ 	 * Cache footprint, updated by apply paths under apply_lock;
+ 	 * read lock-free for the 3-tier memory cap.
+diff --git a/src/memtable/cache.c b/src/memtable/cache.c
+index ddb164e..7c8eecb 100644
+--- a/src/memtable/cache.c
++++ b/src/memtable/cache.c
+@@ -107,12 +107,28 @@ cache_locator_set(TpMemtable *memtable, Relation rel)
+ }
+ 
+ /*
+- * Drop cache contents built from a different relation file before
+- * admission checks can reject work and leave those stale bytes charged.
+- * The caller already holds the per-index lock.
++ * Cache contents that cannot be served: built from a different relation
++ * file, or tables left without a cursor by a build or catchup that failed
++ * partway, whose CTID gate would skip a partially applied record.
+  */
+ static bool
+-cache_drop_locator_mismatch(
++cache_unusable(const TpMemtable *memtable, Relation rel)
++{
++	if (memtable->cursor_locator_valid &&
++		!cache_locator_matches(memtable, rel))
++		return true;
++	return memtable->cursor_next_blkno == InvalidBlockNumber &&
++		   (memtable->string_hash_handle != DSHASH_HANDLE_INVALID ||
++			memtable->doc_lengths_handle != DSHASH_HANDLE_INVALID);
++}
++
++/*
++ * Drop unusable cache contents before admission checks can reject work
++ * and leave those bytes charged.  The caller already holds the per-index
++ * lock.
++ */
++static bool
++cache_drop_unusable(
+ 		TpLocalIndexState *local_state, Relation rel, TpMemtable *memtable)
+ {
+ 	bool dropped = false;
+@@ -120,13 +136,11 @@ cache_drop_locator_mismatch(
+ 	LWLockAcquire(&memtable->apply_lock, LW_EXCLUSIVE);
+ 	LWLockAcquire(&memtable->lock, LW_SHARED);
+ 
+-	if (memtable->cursor_locator_valid &&
+-		!cache_locator_matches(memtable, rel))
++	if (cache_unusable(memtable, rel))
+ 	{
+ 		LWLockRelease(&memtable->lock);
+ 		LWLockAcquire(&memtable->lock, LW_EXCLUSIVE);
+-		if (memtable->cursor_locator_valid &&
+-			!cache_locator_matches(memtable, rel))
++		if (cache_unusable(memtable, rel))
+ 		{
+ 			tp_cache_clear(local_state->dsa, memtable);
+ 			dropped = true;
+@@ -255,6 +269,13 @@ tp_cache_clear(dsa_area *dsa, TpMemtable *memtable)
+ 		memtable->doc_lengths_handle = DSHASH_HANDLE_INVALID;
+ 	}
+ 
++	if (DsaPointerIsValid(memtable->pending_term_dp))
++		dsa_free(dsa, memtable->pending_term_dp);
++	if (DsaPointerIsValid(memtable->pending_posting_dp))
++		tp_free_posting_list(dsa, memtable->pending_posting_dp);
++	memtable->pending_term_dp	 = InvalidDsaPointer;
++	memtable->pending_posting_dp = InvalidDsaPointer;
++
+ 	memtable->cursor_gen_spill_count = 0;
+ 	memtable->cursor_next_blkno		 = InvalidBlockNumber;
+ 	memtable->cursor_next_off		 = 0;
+@@ -642,9 +663,9 @@ tp_cache_apply_to_tail(TpLocalIndexState *local_state, Relation rel)
+ 	TpMemtable		   *memtable;
+ 	uint64				cur_gen;
+ 	uint64				soft_cap;
+-	BlockNumber			seed_blkno;
+-	uint16				seed_off;
+-	TpChainWalker	   *walker = NULL;
++	BlockNumber			next_blkno;
++	uint16				next_off;
++	TpChainWalker	   *walker;
+ 	TpChainWalkerRecord rec;
+ 	MemoryContext		decode_cxt;
+ 	MemoryContext		walker_cxt;
+@@ -662,7 +683,7 @@ tp_cache_apply_to_tail(TpLocalIndexState *local_state, Relation rel)
+ 			 "index oid=%u",
+ 			 local_state->shared->index_oid);
+ 
+-	if (cache_drop_locator_mismatch(local_state, rel, memtable))
++	if (cache_drop_unusable(local_state, rel, memtable))
+ 		return TP_CACHE_APPLY_DROPPED;
+ 
+ 	/*
+@@ -728,7 +749,15 @@ tp_cache_apply_to_tail(TpLocalIndexState *local_state, Relation rel)
+ 
+ 	soft_cap = tp_cache_per_index_soft_cap_bytes();
+ 
+-	cursor_to_walker_seed(memtable, &seed_blkno, &seed_off);
++	cursor_to_walker_seed(memtable, &next_blkno, &next_off);
++
++	/*
++	 * An error can leave DSA or dshash locks held until abort, so it
++	 * must not clean up the cache while unwinding.  Invalidate the
++	 * cursor until the walk completes instead; the next cold build
++	 * discards a partially applied record.
++	 */
++	memtable->cursor_next_blkno = InvalidBlockNumber;
+ 
+ 	walker_cxt = AllocSetContextCreate(
+ 			CurrentMemoryContext,
+@@ -739,54 +768,43 @@ tp_cache_apply_to_tail(TpLocalIndexState *local_state, Relation rel)
+ 			"pg_textsearch cache apply decode",
+ 			ALLOCSET_SMALL_SIZES);
+ 
+-	walker = tp_chain_walker_open(rel, seed_blkno, seed_off, walker_cxt);
++	walker = tp_chain_walker_open(rel, next_blkno, next_off, walker_cxt);
+ 
+-	PG_TRY();
++	while (tp_chain_walker_next(walker, &rec))
+ 	{
+-		while (tp_chain_walker_next(walker, &rec))
++		DecodedDoc doc;
++
++		MemoryContextReset(decode_cxt);
++		oldcxt = MemoryContextSwitchTo(decode_cxt);
++		decode_record(rec.vector_bytes, rec.vector_len, &doc);
++		MemoryContextSwitchTo(oldcxt);
++
++		if (!apply_one_record(
++					local_state,
++					memtable,
++					&rec.ctid,
++					rec.doc_length,
++					&doc,
++					soft_cap))
+ 		{
+-			DecodedDoc doc;
+-
+-			MemoryContextReset(decode_cxt);
+-			oldcxt = MemoryContextSwitchTo(decode_cxt);
+-			decode_record(rec.vector_bytes, rec.vector_len, &doc);
+-			MemoryContextSwitchTo(oldcxt);
+-
+-			if (!apply_one_record(
+-						local_state,
+-						memtable,
+-						&rec.ctid,
+-						rec.doc_length,
+-						&doc,
+-						soft_cap))
+-			{
+-				budget_ok = false;
+-				break;
+-			}
+-
+-			memtable->cursor_next_blkno = rec.next_blkno;
+-			memtable->cursor_next_off	= rec.next_off;
+-			pg_atomic_fetch_add_u64(&memtable->cursor_seq, 1);
+-
+-			CHECK_FOR_INTERRUPTS();
++			budget_ok = false;
++			break;
+ 		}
++
++		next_blkno = rec.next_blkno;
++		next_off   = rec.next_off;
++		pg_atomic_fetch_add_u64(&memtable->cursor_seq, 1);
++
++		CHECK_FOR_INTERRUPTS();
+ 	}
+-	PG_CATCH();
+-	{
+-		if (walker)
+-			tp_chain_walker_close(walker);
+-		MemoryContextDelete(decode_cxt);
+-		MemoryContextDelete(walker_cxt);
+-		LWLockRelease(&memtable->lock);
+-		LWLockRelease(&memtable->apply_lock);
+-		PG_RE_THROW();
+-	}
+-	PG_END_TRY();
+ 
+ 	tp_chain_walker_close(walker);
+ 	MemoryContextDelete(decode_cxt);
+ 	MemoryContextDelete(walker_cxt);
+ 
++	memtable->cursor_next_blkno = next_blkno;
++	memtable->cursor_next_off	= next_off;
++
+ 	LWLockRelease(&memtable->lock);
+ 	LWLockRelease(&memtable->apply_lock);
+ 
+@@ -801,9 +819,11 @@ tp_cache_cold_build(TpLocalIndexState *local_state, Relation rel)
+ 	TpMemtable			  *memtable;
+ 	TpIndexMetaPage		   metap;
+ 	BlockNumber			   head;
++	BlockNumber			   next_blkno;
++	uint16				   next_off;
+ 	uint64				   gen;
+ 	uint64				   soft_cap;
+-	TpChainWalker		  *walker = NULL;
++	TpChainWalker		  *walker;
+ 	TpChainWalkerRecord	   rec;
+ 	MemoryContext		   decode_cxt;
+ 	MemoryContext		   walker_cxt;
+@@ -821,7 +841,7 @@ tp_cache_cold_build(TpLocalIndexState *local_state, Relation rel)
+ 			 "index oid=%u",
+ 			 local_state->shared->index_oid);
+ 
+-	(void)cache_drop_locator_mismatch(local_state, rel, memtable);
++	(void)cache_drop_unusable(local_state, rel, memtable);
+ 
+ 	/*
+ 	 * Apply-protocol-entry hook: enforce the global cap before
+@@ -836,8 +856,7 @@ tp_cache_cold_build(TpLocalIndexState *local_state, Relation rel)
+ 	LWLockAcquire(&memtable->apply_lock, LW_EXCLUSIVE);
+ 	LWLockAcquire(&memtable->lock, LW_EXCLUSIVE);
+ 
+-	if (memtable->cursor_locator_valid &&
+-		!cache_locator_matches(memtable, rel))
++	if (cache_unusable(memtable, rel))
+ 		tp_cache_clear(local_state->dsa, memtable);
+ 
+ 	/*
+@@ -912,60 +931,43 @@ tp_cache_cold_build(TpLocalIndexState *local_state, Relation rel)
+ 			ALLOCSET_SMALL_SIZES);
+ 
+ 	/*
+-	 * Seed the cursor.  We commit the generation token now so the
+-	 * apply loop's cursor advance produces a coherent (gen, blkno,
+-	 * off) tuple if we hit BUDGET_EXCEEDED partway through
+-	 * (cleared by tp_cache_clear in the abort branch below).
++	 * Keep the cursor invalid until the walk completes.  An error can
++	 * leave DSA or dshash locks held until abort, so it must not clean
++	 * up the cache while unwinding; the next cold build discards the
++	 * partial tables instead.
+ 	 */
+-	memtable->cursor_gen_spill_count = gen;
+-	memtable->cursor_next_blkno		 = head;
+-	memtable->cursor_next_off		 = 0;
+ 	pg_atomic_write_u64(&memtable->cursor_seq, 0);
++	next_blkno = head;
++	next_off   = 0;
++	walker	   = tp_chain_walker_open(rel, head, 0, walker_cxt);
+ 
+-	walker = tp_chain_walker_open(rel, head, 0, walker_cxt);
+-
+-	PG_TRY();
++	while (tp_chain_walker_next(walker, &rec))
+ 	{
+-		while (tp_chain_walker_next(walker, &rec))
++		DecodedDoc doc;
++
++		MemoryContextReset(decode_cxt);
++		oldcxt = MemoryContextSwitchTo(decode_cxt);
++		decode_record(rec.vector_bytes, rec.vector_len, &doc);
++		MemoryContextSwitchTo(oldcxt);
++
++		if (!apply_one_record(
++					local_state,
++					memtable,
++					&rec.ctid,
++					rec.doc_length,
++					&doc,
++					soft_cap))
+ 		{
+-			DecodedDoc doc;
+-
+-			MemoryContextReset(decode_cxt);
+-			oldcxt = MemoryContextSwitchTo(decode_cxt);
+-			decode_record(rec.vector_bytes, rec.vector_len, &doc);
+-			MemoryContextSwitchTo(oldcxt);
+-
+-			if (!apply_one_record(
+-						local_state,
+-						memtable,
+-						&rec.ctid,
+-						rec.doc_length,
+-						&doc,
+-						soft_cap))
+-			{
+-				result = TP_CACHE_COLD_ABORT;
+-				break;
+-			}
+-
+-			memtable->cursor_next_blkno = rec.next_blkno;
+-			memtable->cursor_next_off	= rec.next_off;
+-			pg_atomic_fetch_add_u64(&memtable->cursor_seq, 1);
+-
+-			CHECK_FOR_INTERRUPTS();
++			result = TP_CACHE_COLD_ABORT;
++			break;
+ 		}
++
++		next_blkno = rec.next_blkno;
++		next_off   = rec.next_off;
++		pg_atomic_fetch_add_u64(&memtable->cursor_seq, 1);
++
++		CHECK_FOR_INTERRUPTS();
+ 	}
+-	PG_CATCH();
+-	{
+-		if (walker)
+-			tp_chain_walker_close(walker);
+-		MemoryContextDelete(decode_cxt);
+-		MemoryContextDelete(walker_cxt);
+-		tp_cache_clear(local_state->dsa, memtable);
+-		LWLockRelease(&memtable->lock);
+-		LWLockRelease(&memtable->apply_lock);
+-		PG_RE_THROW();
+-	}
+-	PG_END_TRY();
+ 
+ 	tp_chain_walker_close(walker);
+ 	MemoryContextDelete(decode_cxt);
+@@ -985,7 +987,12 @@ tp_cache_cold_build(TpLocalIndexState *local_state, Relation rel)
+ 		tp_cache_clear(local_state->dsa, memtable);
+ 	}
+ 	else
++	{
++		memtable->cursor_gen_spill_count = gen;
++		memtable->cursor_next_blkno		 = next_blkno;
++		memtable->cursor_next_off		 = next_off;
+ 		cache_locator_set(memtable, rel);
++	}
+ 
+ 	LWLockRelease(&memtable->lock);
+ 	LWLockRelease(&memtable->apply_lock);
+diff --git a/src/memtable/cache.h b/src/memtable/cache.h
+index 6108da5..22e15eb 100644
+--- a/src/memtable/cache.h
++++ b/src/memtable/cache.h
+@@ -63,10 +63,11 @@
+  *
+  *   DROPPED         the cursor's captured spill_generation or
+  *                   RelFileLocator disagreed with the current
+- *                   index state; the cache has been cleared and
+- *                   locks released.  Caller (read path) decides
+- *                   whether to cold_build or fall back to
+- *                   chain_source.
++ *                   index state, or a failed build or catchup
++ *                   left partial state; the cache has been
++ *                   cleared and locks released.  Caller (read
++ *                   path) decides whether to cold_build or fall
++ *                   back to chain_source.
+  *
+  *   BUDGET_EXCEEDED applying the next chain record would push
+  *                   the cache footprint over the per-index soft
+@@ -189,10 +190,10 @@ extern void tp_cache_account_bytes_drain(TpMemtable *memtable);
+ /*
+  * Drop the in-memory cache state.  Frees the dshash inverted index
+  * and doc-length table (returning their DSA memory to the arena),
+- * resets the apply cursor, source locator, and estimated_bytes to
+- * their post-init values, and trims the DSA.  Safe to call when the
+- * cache is already empty (handles == DSHASH_HANDLE_INVALID): a no-op
+- * then.
++ * along with allocations stranded by a failed term insert, resets the
++ * apply cursor, source locator, and estimated_bytes to their post-init
++ * values, and trims the DSA.  Safe to call when the cache is already
++ * empty (handles == DSHASH_HANDLE_INVALID): a no-op then.
+  *
+  * Does NOT touch:
+  *   - apply_lock / lock: these LWLocks live inside the TpMemtable
+diff --git a/src/memtable/posting.c b/src/memtable/posting.c
+index 760946b..a6f5e24 100644
+--- a/src/memtable/posting.c
++++ b/src/memtable/posting.c
+@@ -96,7 +96,7 @@ tp_alloc_posting_list(dsa_area *dsa)
+ 
+ 	Assert(dsa != NULL);
+ 
+-	posting_list_dp = dsa_allocate(dsa, sizeof(TpPostingList));
++	posting_list_dp = tp_dsa_allocate(dsa, sizeof(TpPostingList));
+ 	if (!DsaPointerIsValid(posting_list_dp))
+ 		elog(ERROR, "Failed to allocate posting list in DSA");
+ 
+@@ -157,7 +157,7 @@ tp_add_document_to_posting_list(
+ 		}
+ 		new_size = (Size)new_capacity * sizeof(TpPostingEntry);
+ 
+-		new_entries_dp = dsa_allocate(local_state->dsa, new_size);
++		new_entries_dp = tp_dsa_allocate(local_state->dsa, new_size);
+ 		if (!DsaPointerIsValid(new_entries_dp))
+ 			elog(ERROR, "Failed to allocate posting entries in DSA");
+ 
+@@ -255,7 +255,7 @@ tp_doclength_table_create(dsa_area *area)
+ 	params.copy_function	= tp_doclength_copy_function;
+ 	params.tranche_id		= tp_tranche_id(TP_DOCLENGTH_HASH_TRANCHE_ID);
+ 
+-	return dshash_create(area, &params, area);
++	return tp_dshash_create(area, &params, area);
+ }
+ 
+ /*
+@@ -318,7 +318,7 @@ tp_store_document_length(
+ 	}
+ 
+ 	entry = (TpDocLengthEntry *)
+-			dshash_find_or_insert(doclength_table, ctid, &found);
++			tp_dshash_find_or_insert(doclength_table, ctid, &found);
+ 	if (!found)
+ 	{
+ 		entry->ctid		  = *ctid;
+diff --git a/src/memtable/stringtable.c b/src/memtable/stringtable.c
+index fc551ab..84a999e 100644
+--- a/src/memtable/stringtable.c
++++ b/src/memtable/stringtable.c
+@@ -18,6 +18,7 @@
+ 
+ #include "common/hashfn.h"
+ #include "common/hashfn_unstable.h"
++#include "index/registry.h"
+ #include "index/state.h"
+ #include "memtable/posting.h"
+ #include "memtable/stringtable.h"
+@@ -135,7 +136,7 @@ tp_string_table_create(dsa_area *area)
+ 	params.tranche_id		= tp_tranche_id(TP_STRING_HASH_TRANCHE_ID);
+ 
+ 	/* Create the dshash table */
+-	return dshash_create(area, &params, area);
++	return tp_dshash_create(area, &params, area);
+ }
+ 
+ /*
+@@ -170,7 +171,7 @@ tp_alloc_string_dsa(dsa_area *area, const char *str, size_t len)
+ 	dsa_pointer string_dp;
+ 	char	   *string_data;
+ 
+-	string_dp = dsa_allocate(area, len + 1);
++	string_dp = tp_dsa_allocate(area, len + 1);
+ 	if (!DsaPointerIsValid(string_dp))
+ 		elog(ERROR, "Failed to allocate string in DSA");
+ 
+@@ -299,9 +300,11 @@ tp_ensure_string_table_initialized(TpLocalIndexState *local_state)
+ /*
+  * Get or create a posting list for a term.
+  *
+- * Uses a single dshash_find_or_insert call to atomically find or
+- * create the entry, eliminating the lookup-then-insert race that
+- * exists when two backends see "not found" for the same term.
++ * A new term's string and posting list are allocated before its entry
++ * is inserted, so an allocation error cannot publish an entry whose key
++ * other backends would misread.  Allocations not yet inserted are
++ * recorded in the memtable for tp_cache_clear to reclaim after such an
++ * error.  Callers hold cache.apply_lock EXCL, which serializes inserts.
+  *
+  * Caller must have ensured the string hash table is initialized
+  * (via tp_ensure_string_table_initialized under LW_EXCLUSIVE).
+@@ -352,16 +355,27 @@ tp_get_or_create_posting_list(TpLocalIndexState *local_state, const char *term)
+ 	lookup_key.posting_list = InvalidDsaPointer;
+ 	lookup_key.len			= term_len;
+ 
+-	/* Atomic find-or-insert: holds exclusive partition lock */
+-	entry = (TpStringHashEntry *)
+-			dshash_find_or_insert(string_table, &lookup_key, &found);
+-
+-	if (!found)
++	entry = (TpStringHashEntry *)dshash_find(string_table, &lookup_key, false);
++	if (entry == NULL)
+ 	{
+-		/* New term -- initialize under partition lock */
+-		entry->key.term.dp =
++		TpStringKey stored_key;
++
++		memtable->pending_term_dp =
+ 				tp_alloc_string_dsa(local_state->dsa, term, term_len);
+-		entry->key.posting_list = tp_alloc_posting_list(local_state->dsa);
++		memtable->pending_posting_dp = tp_alloc_posting_list(local_state->dsa);
++
++		stored_key.term.dp		= memtable->pending_term_dp;
++		stored_key.posting_list = memtable->pending_posting_dp;
++		stored_key.len			= term_len;
++		entry = (TpStringHashEntry *)
++				tp_dshash_find_or_insert(string_table, &stored_key, &found);
++		memtable->pending_term_dp	 = InvalidDsaPointer;
++		memtable->pending_posting_dp = InvalidDsaPointer;
++		if (found)
++		{
++			dsa_free(local_state->dsa, stored_key.term.dp);
++			tp_free_posting_list(local_state->dsa, stored_key.posting_list);
++		}
+ 	}
+ 
+ 	posting_list = dsa_get_address(local_state->dsa, entry->key.posting_list);
+diff --git a/src/types/query.c b/src/types/query.c
+index a3a4c57..63d5fb6 100644
+--- a/src/types/query.c
++++ b/src/types/query.c
+@@ -788,6 +788,7 @@ bm25_text_bm25query_score(PG_FUNCTION_ARGS)
+ 	TpQuery *query		= (TpQuery *)PG_DETOAST_DATUM(PG_GETARG_DATUM(1));
+ 	char	*query_text = get_tpquery_text(query);
+ 	Oid		 index_oid;
++	ResourceOwner owner = CurrentResourceOwner;
+ 
+ 	/*
+ 	 * Reassigned inside PG_TRY and read by PG_CATCH, so they must survive
+@@ -1082,6 +1083,11 @@ bm25_text_bm25query_score(PG_FUNCTION_ARGS)
+ 	}
+ 	PG_CATCH();
+ 	{
++		/*
++		 * dsa.c leaves CurrentResourceOwner NULL when it fails to create
++		 * or map a segment of our pinned area.
++		 */
++		CurrentResourceOwner = owner;
+ 		if (memtable_src != NULL)
+ 			tp_source_close(memtable_src);
+ 		if (index_rel)

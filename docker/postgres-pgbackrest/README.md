@@ -17,13 +17,18 @@ Beyond the contrib modules that ship with the official image (`pg_trgm`,
 
 - [`pg_textsearch`](https://github.com/timescale/pg_textsearch) (BM25 full-text
   search), built from source at the commit pinned in the Dockerfile, with
-  `pg_textsearch-heap-read-ahead.patch` applied. The patch reads the table
+  `pg_textsearch-heap-read-ahead.patch` and
+  `pg_textsearch-shared-memory-failure.patch` applied. The first reads the table
   pages of a BM25 result ahead of the executor instead of one at a time
   (`docs/agents/search.md`, "BM25 heap read-ahead"). The build runs
   `check-heap-read-ahead.sh`, which fails if any query returns other rows or
   another order with it on, if a waiting scan keeps the pages it read ahead
   pinned, or if a scan reads further ahead than its share of the cache or while
   its reads count as cached. `pg_textsearch.heap_read_ahead = off` turns it off.
+  The second backports two upstream fixes (pull requests 688 and 615): stock
+  1.5.1 crashes the server when `/dev/shm` is too full for its cache to grow.
+  `check-shared-memory-failure.sh` fills `/dev/shm` during the build and fails
+  unless only the one statement does.
   The on-disk format and the extension's SQL are those of the stock release, so
   going back to an older image needs no reindex.
 

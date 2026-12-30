@@ -318,6 +318,8 @@ def test_default_start_launches_extension_complete_postgres_on_a_dynamic_port() 
         "pdw-tests-owned-123",
         "--memory",
         "1024m",
+        "--shm-size",
+        "256m",
         "--env",
         "POSTGRES_PASSWORD=postgres",
         "--env",
@@ -1276,6 +1278,7 @@ def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_
     assert "/var/lib/postgresql:rw,size=3g" in run_cmd
     # tmpfs pages are charged to the cgroup: the cap covers them plus Postgres.
     assert run_cmd[run_cmd.index("--memory") + 1] == "4096m"
+    assert run_cmd[run_cmd.index("--shm-size") + 1] == "256m"
     assert "autovacuum=off" in run_cmd
     assert "wal_level=minimal" in run_cmd
     assert "max_wal_senders=0" in run_cmd
@@ -1672,6 +1675,31 @@ def test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster() -> None
             for name in names:
                 cursor.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         conn.close()
+
+
+def test_shared_memory_holds_the_bm25_cache_inside_the_containers_memory_cap(monkeypatch) -> None:
+    """Docker's own 64 MB held one pg_textsearch cache's segments only up to
+    30 MB of them: the next two are 16 MB each."""
+    from tests import local_test_runtime
+    from tests.local_test_runtime import _persistent_memory_limit, _shm_size
+
+    def megabytes(size: str) -> int:
+        return int(size.removesuffix("m"))
+
+    assert _shm_size(None) == "256m"
+    assert _shm_size("3g") == "256m"
+    assert _shm_size("12g") == "512m"
+    for tmpfs, tmpfs_mb in ((None, 0), ("1536m", 1536), ("3g", 3072), ("6g", 6144), ("12g", 12288)):
+        # /dev/shm is charged to the same cgroup: a full one must leave room.
+        room = megabytes(_persistent_memory_limit({}, tmpfs)) - tmpfs_mb
+        assert megabytes(_shm_size(tmpfs)) * 4 == room
+
+    # A container made with another size is replaced once no run uses it.
+    postgres = runtime({}, FakeDocker())
+    monkeypatch.setattr(postgres, "_image_digest", lambda image: image)
+    before = postgres._persistent_config_hash("image", "3g")
+    monkeypatch.setattr(local_test_runtime, "_shm_size", lambda _tmpfs: "64m")
+    assert postgres._persistent_config_hash("image", "3g") != before
 
 
 def test_the_persistent_cgroup_cap_covers_the_tmpfs_plus_postgres_itself() -> None:

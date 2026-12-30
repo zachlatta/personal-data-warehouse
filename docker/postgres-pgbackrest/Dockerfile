@@ -8,7 +8,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential ca-certificates git libkrb5-dev postgresql-server-dev-18 \
     && rm -rf /var/lib/apt/lists/*
-COPY pg_textsearch-heap-read-ahead.patch check-heap-read-ahead.sh /tmp/
+COPY pg_textsearch-heap-read-ahead.patch check-heap-read-ahead.sh pg_textsearch-shared-memory-failure.patch check-shared-memory-failure.sh /tmp/
 # The flags are the ones upstream's own release workflow uses.
 RUN set -eu; \
     git init -q /src; \
@@ -19,10 +19,13 @@ RUN set -eu; \
     grep -qx "default_version = '${PG_TEXTSEARCH_VERSION}'" pg_textsearch.control; \
     git apply --check /tmp/pg_textsearch-heap-read-ahead.patch; \
     git apply /tmp/pg_textsearch-heap-read-ahead.patch; \
+    git apply --check /tmp/pg_textsearch-shared-memory-failure.patch; \
+    git apply /tmp/pg_textsearch-shared-memory-failure.patch; \
     CFLAGS="-O3 -DNDEBUG" make -j"$(nproc)" with_llvm=no; \
     make install with_llvm=no; \
     make install with_llvm=no DESTDIR=/out; \
-    bash /tmp/check-heap-read-ahead.sh
+    bash /tmp/check-heap-read-ahead.sh; \
+    bash /tmp/check-shared-memory-failure.sh
 
 FROM ${POSTGRES_IMAGE}
 
@@ -68,14 +71,17 @@ RUN apt-get update \
 # After bumping, the warehouse runs ALTER EXTENSION pg_textsearch UPDATE on
 # its own; already-damaged indexes still need a REINDEX.
 #
-# Built from source, with one patch, so the release .deb cannot be used. A BM25
+# Built from source, with two patches, so the release .deb cannot be used. A BM25
 # scan knows its whole ordered result before it returns the first row, but
 # PostgreSQL then fetches those heap rows one at a time, so a cold search waited
-# on one chain of random reads on an idle host. The patch reads the pages ahead
+# on one chain of random reads on an idle host. The first patch reads the pages ahead
 # (docs/agents/search.md, "BM25 heap read-ahead"); upstream has no equivalent as
 # of 1.6.1. `pg_textsearch.heap_read_ahead = off` turns it off without a new
-# image. To bump: change the version and commit, and rebase the patch; the
-# build fails if it does not apply or if it changes any result.
+# image. The second one backports upstream #688 and #615: 1.5.1 crashed the whole
+# server when its cache could not grow because /dev/shm was full. Drop it at the
+# first release that has both (1.7.0 has only #615). To bump: change the version
+# and commit, and rebase the patches; the build fails if one does not apply, if
+# read-ahead changes any result, or if a full /dev/shm fails more than a statement.
 COPY --from=pg-textsearch /out/ /
 
 COPY entrypoint.sh /usr/local/bin/pdw-postgres-pgbackrest-entrypoint
