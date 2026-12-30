@@ -6,7 +6,8 @@ infrastructure and must never become part of the warehouse runtime.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import fcntl
 import functools
@@ -909,6 +910,56 @@ TEMPLATE_TOUCH_INTERVAL_SECONDS = 60
 _RUN_DATABASE = re.compile(r"pdw_r([0-9a-f]{4,16})_")
 
 
+# Every session in the cluster takes parallel workers from one pool, and a plan
+# that finds it empty runs in its own process without a word. Of the pool's 8
+# (max_worker_processes, one of them the replication launcher's) every session
+# may together use 4, which leaves 3 for reserved_parallel_workers().
+RESERVED_PARALLEL_WORKERS = 3
+SHARED_PARALLEL_WORKERS = 4
+_PARALLEL_RESERVE_LOCK_KEY = int.from_bytes(
+    hashlib.sha256(b"pdw_parallel_reserve").digest()[:8], "big", signed=True
+)
+
+
+def hold_back_parallel_workers(cursor) -> None:
+    """Cap what the cluster's sessions may use of the pool by default. Its new
+    sessions, whatever their role, start with the cap; so did ``cursor``'s, if
+    an earlier run set it."""
+    cursor.execute("SELECT current_setting('max_parallel_workers')::int")
+    if cursor.fetchone()[0] != SHARED_PARALLEL_WORKERS:
+        cursor.execute(f"ALTER ROLE ALL SET max_parallel_workers = {SHARED_PARALLEL_WORKERS}")
+
+
+@contextmanager
+def reserved_parallel_workers(session) -> Iterator[None]:
+    """Give ``session`` (a cursor) the workers the cluster holds back, for a
+    test that must see a plan run on parallel workers.
+
+    One test in the cluster has them at a time; another waits its turn. On a
+    configured POSTGRES_DATABASE_URL nothing is held back, so nothing is changed.
+    """
+    if active_database() is None:
+        yield
+        return
+    turn = psycopg2.connect(urlunsplit(urlsplit(os.environ["POSTGRES_DATABASE_URL"])._replace(path="/postgres")))
+    turn.autocommit = True
+    try:
+        with turn.cursor() as cursor:
+            cursor.execute("SELECT current_setting('max_parallel_workers')::int")
+            if cursor.fetchone()[0] > SHARED_PARALLEL_WORKERS:
+                raise LocalTestStartupError("this cluster holds no parallel workers back for a test that needs them")
+            cursor.execute("SELECT pg_advisory_lock(%s)", (_PARALLEL_RESERVE_LOCK_KEY,))
+            session.execute(
+                f"SET max_parallel_workers = {SHARED_PARALLEL_WORKERS + RESERVED_PARALLEL_WORKERS}"
+            )
+            try:
+                yield
+            finally:
+                session.execute("RESET max_parallel_workers")
+    finally:
+        turn.close()
+
+
 def _env_seconds(env: Mapping[str, str], name: str, default: int) -> int:
     raw = env.get(name, "").strip()
     if not raw:
@@ -1396,6 +1447,19 @@ def _slot_catalog_is_clean(cursor, slot: "_WarmSlot", *, prepared: bool = False)
     )
 
 
+def _end_other_sessions(cursor) -> bool:
+    """End every other session in this database and wait for each to exit; False if one is still there."""
+    others = "FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+    cursor.execute(f"SELECT bool_and(pg_terminate_backend(pid, 10000)) {others}")
+    if cursor.fetchone()[0] is not False:
+        return True
+    # False also means "no such session": one that was closing when it was
+    # listed had gone before its signal, which a busy host makes likely. Only a
+    # session that is still listed kept the slot from being cleaned.
+    cursor.execute(f"SELECT count(*) {others}")
+    return cursor.fetchone()[0] == 0
+
+
 def _reset_warm_slot(slot: "_WarmSlot") -> bool:
     """Reset a warm slot in place to its template's contents.
 
@@ -1417,11 +1481,7 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
         # holds (locks, prepared state, LISTEN) survives into the next test.
         try:
             with conn.cursor() as cursor:
-                cursor.execute(
-                    "SELECT bool_and(pg_terminate_backend(pid, 10000)) FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
-                )
-                terminated = cursor.fetchone()[0]
+                ended = _end_other_sessions(cursor)
         except (psycopg2.OperationalError, psycopg2.InterfaceError):
             if not reused_conn:
                 raise
@@ -1430,12 +1490,8 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
             conn = _open_slot_connection(slot.url)
             slot.conn = conn
             with conn.cursor() as cursor:
-                cursor.execute(
-                    "SELECT bool_and(pg_terminate_backend(pid, 10000)) FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
-                )
-                terminated = cursor.fetchone()[0]
-        if terminated is False:
+                ended = _end_other_sessions(cursor)
+        if not ended:
             _close_slot_connection(slot)
             return False
 
@@ -2171,6 +2227,9 @@ def _persistent_postgres_args(
             "-c",
             f"max_connections={_persistent_max_connections(env, cpus=cpus, total_bytes=total_bytes)}",
         ]
+    else:
+        # The persistent cluster gets this from hold_back_parallel_workers().
+        args += ["-c", f"max_parallel_workers={SHARED_PARALLEL_WORKERS}"]
     return args
 
 
@@ -2479,6 +2538,7 @@ class PostgresTestRuntime:
         try:
             admin.autocommit = True
             with admin.cursor() as cursor:
+                hold_back_parallel_workers(cursor)
                 self._collected = collect_stale_templates(cursor, lock_dir=self._lock_dir, env=self._env)
         except psycopg2.Error:
             pass

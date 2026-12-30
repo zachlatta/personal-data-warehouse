@@ -16,7 +16,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.local_test_runtime import provisions_template, reserved_parallel_workers
 
 import personal_data_warehouse.postgres as postgres_module
 from personal_data_warehouse import search_functions
@@ -4860,10 +4860,11 @@ def test_search_text_runs_its_pool_partitions_on_parallel_workers(
     warehouse._command("SET client_min_messages = log")
     del connection.notices[:]
     try:
-        rows = warehouse._query(
-            "SELECT ref FROM @search_text('quokka', 10, NULL, NULL, %s::text[])",
-            (priorities,),
-        )
+        with connection.cursor() as session, reserved_parallel_workers(session):
+            rows = warehouse._query(
+                "SELECT ref FROM @search_text('quokka', 10, NULL, NULL, %s::text[])",
+                (priorities,),
+            )
         plans = "".join(connection.notices)
     finally:
         warehouse._command("RESET client_min_messages")
@@ -4874,8 +4875,8 @@ def test_search_text_runs_its_pool_partitions_on_parallel_workers(
     children = search_functions.SEARCH_TEXT_POOL_SHARDS + 1
     assert "Parallel Append" in plans, plans
     assert plans.count("Function Scan on search_text_pool_partition") == children, plans
-    # Planned is the plan's promise (one process per child, with the leader);
-    # Launched can be lower when a busy test cluster is out of workers.
+    # One process per child, with the leader. The workers are this test's own,
+    # so other tests cannot leave it with none.
     planned = [int(n) for n in re.findall(r"Workers Planned: (\d+)", plans)]
     assert planned and max(planned) >= children - 1, plans
     launched = [int(n) for n in re.findall(r"Workers Launched: (\d+)", plans)]

@@ -104,6 +104,11 @@ and refused if it already holds the warehouse.
   or `PDW_TEST_PG_PERSISTENT=0`: a fresh container per run on disk, removed at the end (the
   behaviour before 2026-11-30). A persistent start that fails falls back to this.
 
+Parallel workers come from one pool for the whole server, and a plan that finds it empty runs
+without them. Sessions may use 4 of its 8 by default (`ALTER ROLE ALL`, set at a run's start). A
+test that must see a plan run on workers takes 3 of its own with `reserved_parallel_workers`, one
+test at a time.
+
 Each run gets a run id (`PDW_TEST_RUN_ID`). Its worker databases are `pdw_r<run>_gwN`, and
 it holds an flock on `/tmp/pdw-test-pg-locks/run-<run>.lock` while alive. At close it drops
 every `pdw_r<run>_*` database.

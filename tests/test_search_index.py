@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.lock_waits import waits_for_a_lock
-from tests.local_test_runtime import provisions_template
+from tests.local_test_runtime import provisions_template, reserved_parallel_workers
 
 from personal_data_warehouse.pipeline_health_views import TIMELINE_HEAP_RESIDENCY_FLOOR
 from personal_data_warehouse.postgres import PostgresWarehouse
@@ -1728,11 +1728,12 @@ def test_the_semantic_leg_walks_its_partition_graphs_on_parallel_workers(
     warehouse._command("SET client_min_messages = log")
     del connection.notices[:]
     try:
-        rows = warehouse._query(
-            "SELECT ref, best FROM @search_hybrid_semantic(%s, 'fake-model', 10, NULL, NULL)"
-            " ORDER BY best",
-            (query,),
-        )
+        with connection.cursor() as session, reserved_parallel_workers(session):
+            rows = warehouse._query(
+                "SELECT ref, best FROM @search_hybrid_semantic(%s, 'fake-model', 10, NULL, NULL)"
+                " ORDER BY best",
+                (query,),
+            )
         plans = "".join(connection.notices)
     finally:
         warehouse._command("RESET client_min_messages")

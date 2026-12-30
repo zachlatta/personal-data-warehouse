@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urlsplit, urlunsplit
 
 import psycopg2
 import pytest
@@ -19,6 +20,7 @@ from tests.local_test_runtime import (
     OUTSIDE_SERVER_URL_ENV,
     OWNED_POSTGRES_URL_ENV,
     RUN_ID_ENV,
+    TEMPLATE_GC_LOCK_KEY,
     LocalTestStartupError,
     PostgresTestRuntime,
     docker_tests_enabled,
@@ -92,21 +94,29 @@ def test_two_runs_on_one_outside_server_are_named_locked_and_clean_up_only_their
 def test_starting_on_an_outside_server_collects_what_a_crashed_run_left() -> None:
     url = _postgres_url()
     crashed = os.urandom(4).hex()
-    admin = psycopg2.connect(url)
-    admin.autocommit = True
+    # A start skips its round while a template build holds the collector's lock,
+    # and on a busy host some worker is always building. So the start's own
+    # session gets the lock first, behind the builds in progress. Holding it also
+    # keeps another run's collector away from the database this start must drop.
+    collector = psycopg2.connect(urlunsplit(urlsplit(url)._replace(path="/postgres")))
+    collector.autocommit = True
+
+    def connect(target: str, **kwargs):
+        return collector if urlsplit(target).path == "/postgres" else psycopg2.connect(target, **kwargs)
+
+    runtime = _runtime({OUTSIDE_SERVER_URL_ENV: url}, lock_dir=LOCK_DIR, connect=connect)
     try:
-        with admin.cursor() as cursor:
+        with collector.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(%s)", (TEMPLATE_GC_LOCK_KEY,))
             cursor.execute(f"CREATE DATABASE pdw_r{crashed}_gw0 TEMPLATE template0")
-            # A start skips its round while a template build holds the collector's lock.
-            for _ in range(20):
-                runtime = _runtime({OUTSIDE_SERVER_URL_ENV: url}, lock_dir=LOCK_DIR)
-                runtime.start()
-                runtime.close()
-                if not _run_databases(url, crashed):
-                    return
-                cursor.execute("SELECT pg_sleep(0.5)")
-        pytest.fail("the crashed run's database was never collected")
+        assert _run_databases(url, crashed) == {f"pdw_r{crashed}_gw0"}
+        runtime.start()
+        assert _run_databases(url, crashed) == set(), "the crashed run's database was not collected"
     finally:
+        runtime.close()
+        collector.close()
+        admin = psycopg2.connect(url)
+        admin.autocommit = True
         with admin.cursor() as cursor:
             cursor.execute(f"DROP DATABASE IF EXISTS pdw_r{crashed}_gw0 WITH (FORCE)")
         admin.close()

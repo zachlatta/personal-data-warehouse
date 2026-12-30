@@ -350,6 +350,8 @@ def test_default_start_launches_extension_complete_postgres_on_a_dynamic_port() 
         "maintenance_work_mem=32MB",
         "-c",
         "max_wal_size=256MB",
+        "-c",
+        "max_parallel_workers=4",
     ]
     assert ["docker", "port", "pdw-tests-owned-123", "5432/tcp"] in docker.calls
     assert docker.ready_calls == 2
@@ -1563,6 +1565,52 @@ def test_a_warm_slot_restores_seeded_sequences_and_keeps_plain_dml_warm() -> Non
         databases.release_slot(third)
     finally:
         databases.close()
+
+
+@pytest.mark.parametrize("terminated,still_listed,ended", [(True, 0, True), (None, 0, True), (False, 0, True), (False, 1, False)])
+def test_a_session_that_ended_before_its_signal_does_not_cost_the_slot(terminated, still_listed, ended) -> None:
+    # pg_terminate_backend says false for a session that is already gone and
+    # for one that would not go; only the second leaves the slot unclean.
+    class Cursor:
+        answers = [(terminated,), (still_listed,)]
+
+        def execute(self, _sql) -> None:
+            pass
+
+        def fetchone(self):
+            return self.answers.pop(0)
+
+    assert local_test_runtime._end_other_sessions(Cursor()) is ended
+
+
+def test_other_sessions_cannot_take_the_parallel_workers_a_test_reserves() -> None:
+    import psycopg2
+
+    if local_test_runtime.active_database() is None:
+        pytest.skip("a configured POSTGRES_DATABASE_URL holds no workers back")
+    connection = psycopg2.connect(_owned_postgres_url())
+    connection.autocommit = True
+
+    def workers(cursor) -> tuple[int, int]:
+        cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM shared_out")
+        gather = cursor.fetchone()[0][0]["Plan"]["Plans"][0]
+        return gather["Workers Planned"], gather["Workers Launched"]
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "CREATE TABLE shared_out AS SELECT generate_series(1, 1000) AS n;"
+                " ALTER TABLE shared_out SET (parallel_workers = 8);"
+                " SET max_parallel_workers_per_gather = 8; SET parallel_setup_cost = 0;"
+                " SET parallel_tuple_cost = 0"
+            )
+            planned, launched = workers(cursor)
+            assert planned > local_test_runtime.SHARED_PARALLEL_WORKERS >= launched
+            with local_test_runtime.reserved_parallel_workers(cursor):
+                assert workers(cursor)[1] >= local_test_runtime.RESERVED_PARALLEL_WORKERS
+            assert workers(cursor)[1] <= local_test_runtime.SHARED_PARALLEL_WORKERS
+    finally:
+        connection.close()
 
 
 def test_the_collector_drops_old_templates_staging_and_dead_runs_and_keeps_the_rest() -> None:
