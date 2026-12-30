@@ -119,6 +119,9 @@ func newestDeviceEvents(files []SessionFile, missed unread) map[string]newestEve
 	latestMod := map[string]time.Time{}
 	mods := make([]time.Time, len(files))
 	for i, file := range files {
+		if file.Device != "" {
+			continue
+		}
 		mods[i] = time.Unix(0, file.sig.modTime)
 		if mods[i].After(latestMod[file.Tool]) {
 			latestMod[file.Tool] = mods[i]
@@ -126,6 +129,9 @@ func newestDeviceEvents(files []SessionFile, missed unread) map[string]newestEve
 	}
 	newest := map[string]newestEvent{}
 	for i, file := range files {
+		if file.Device != "" {
+			continue
+		}
 		if latestMod[file.Tool].Sub(mods[i]) > observeRecentSpan {
 			continue
 		}

@@ -47,6 +47,9 @@ type SessionFile struct {
 	Tool      string
 	SessionID string
 	Path      string
+	// Device overrides Runner.Device when non-empty (relayed burst devbox
+	// sessions collected onto a permanent host).
+	Device string
 	// Session is per-transcript metadata no single line carries, shipped on
 	// every line's record. Muse and Muse Code discovery set it; Argon's is
 	// looked up only for a transcript with new lines (argonMetaCache).
@@ -73,6 +76,14 @@ func (f SessionFile) key() string {
 		return f.progressKey
 	}
 	return f.Path
+}
+
+// device returns the transcript's originating device, falling back to host.
+func (f SessionFile) device(fallback string) string {
+	if f.Device != "" {
+		return f.Device
+	}
+	return fallback
 }
 
 // Dirs names each tool's transcript root; an empty root disables that tool.
@@ -267,7 +278,9 @@ func discoverClaudeCode(root string, failed func(error)) []SessionFile {
 		if name == "journal.jsonl" {
 			return
 		}
-		files = append(files, sessionFileWithInfo(ClaudeCodeTool, ClaudeSessionID(name), path, info))
+		file := sessionFileWithInfo(ClaudeCodeTool, ClaudeSessionID(name), path, info)
+		file.Device = burstDeviceForPath(root, path)
+		files = append(files, file)
 	})
 	return files
 }
@@ -310,6 +323,7 @@ func discoverCodex(sessionsRoot, archivedRoot string, failed func(error)) []Sess
 		}
 		liveName := strings.TrimSuffix(name, ".zst")
 		file := sessionFileWithInfo(CodexTool, CodexSessionID(liveName), path, info)
+		file.Device = burstDeviceForPath(sessionsRoot, path)
 		file.compressed = strings.HasSuffix(name, codexCompressedSuffix)
 		if title := names[file.SessionID]; title != "" {
 			file.Session = map[string]any{"title": title}
@@ -362,7 +376,9 @@ func discoverOpenClaw(root string, failed func(error)) []SessionFile {
 func discoverPi(root string, failed func(error)) []SessionFile {
 	var files []SessionFile
 	walkJSONL(root, failed, func(path, name string, info fs.FileInfo) {
-		files = append(files, sessionFileWithInfo(PiTool, PiSessionID(name), path, info))
+		file := sessionFileWithInfo(PiTool, PiSessionID(name), path, info)
+		file.Device = burstDeviceForPath(root, path)
+		files = append(files, file)
 	})
 	return files
 }

@@ -594,7 +594,7 @@ func (r *Runner) envelope(file SessionFile, seq int64, line map[string]any) map[
 		"schema_version": int64(1),
 		"source":         "agent_sessions",
 		"account":        r.Account,
-		"device":         r.Device,
+		"device":         file.device(r.Device),
 		"exported_at":    common.ISOFormat(r.Now()),
 		"record_type":    file.Tool + "_event",
 		"record":         r.record(file, seq, line),

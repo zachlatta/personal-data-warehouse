@@ -96,6 +96,7 @@ func discoverArgonRunExports(root string, failed func(error)) []SessionFile {
 		}
 		path := filepath.Join(append(append([]string{rootPath, name}, argonRunExportLogs...), argonTranscriptName)...)
 		file := sessionFileWithInfo(ArgonTool, name, path, info)
+		file.Device = readArgonBurstDeviceAt(int(rootFile.Fd()), name)
 		file.runExportRoot = rootPath
 		file.Session = map[string]any{
 			"origin":              ArgonRunOrigin,
