@@ -269,18 +269,25 @@ def test_interrupted_event_page_resumes_at_committed_cursor(warehouse):
     assert warehouse._query("SELECT count(*) FROM @claude_duet_events") == [(7,)]
 
 
-def test_missing_login_surfaces_as_attention(warehouse):
+def test_missing_login_surfaces_as_attention_like_desktop(warehouse):
     from personal_data_warehouse.pipeline_health import PipelineHealthCollector
 
     _ensure_all_source_tables(warehouse)
+    warehouse._command("""
+        INSERT INTO @claude_desktop_credentials (account,session_key,status,error)
+        VALUES ('test@example.com','synthetic','action_required','desktop sign-in required')
+    """)
     with pytest.raises(LoginRequired):
         poll(warehouse)
     PipelineHealthCollector(warehouse).run_all()
-    status, error = warehouse._query(
-        "SELECT status,last_error FROM @marts_pipeline_health WHERE pipeline='claude_duet'"
-    )[0]
-    assert status == "attention"
-    assert "pdw ingest claude-duet" in error
+    desktop, duet = warehouse._query("""
+        SELECT status,state_attention_rows,state_error_rows,expected_run_interval_seconds,last_error
+        FROM @marts_pipeline_health
+        WHERE pipeline IN ('claude_desktop','claude_duet') ORDER BY pipeline
+    """)
+    assert desktop[:4] == duet[:4] == ("attention", 1, 0, 3 * 3600)
+    assert desktop[4] == "desktop sign-in required"
+    assert "pdw ingest claude-duet --stdin" in duet[4]
 
 
 def test_invalid_page_cannot_complete_a_channel(warehouse):

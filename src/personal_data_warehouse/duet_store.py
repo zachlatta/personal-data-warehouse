@@ -34,7 +34,7 @@ DUET_TABLES = {
         ("org_id", "channel_id", "slug"),
     ),
 }
-HINT = "Run pdw ingest claude-duet with a current Duet login."
+HINT = "Supply a current Duet login through pdw ingest claude-duet --stdin."
 
 
 def ensure_duet(wh):

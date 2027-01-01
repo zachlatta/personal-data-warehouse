@@ -19,7 +19,8 @@ to the configured PDW HTTPS app updates only `private.claude_duet_credentials`.
 The server checks access during polling. Missing or rejected logins set
 `action_required`, shown as `attention` with a repair hint in
 `marts_ops.pipeline_health`. A changed key is eligible immediately. An unchanged
-rejected login waits an hour. Throttling ends a poll without an inline retry.
+rejected login waits an hour. The run heartbeat allows three hours, matching
+Claude Desktop. Throttling ends a poll without an inline retry.
 
 ## History and freshness
 

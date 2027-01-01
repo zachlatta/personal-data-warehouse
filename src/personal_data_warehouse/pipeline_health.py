@@ -1473,10 +1473,11 @@ PIPELINES: tuple[Pipeline, ...] = (
     _source(
         "claude_duet", "Claude Duet", cadence="poll every 5 min",
         transport="Dagster reads Duet channels and sessions from claude.ai",
-        data=7 * DAY, run=HOUR,
+        data=7 * DAY, run=3 * HOUR,
         basis="Usage-driven conversations can be quiet. Compare provider activity with completed imports.",
         state=StateSource(table="claude_duet_credentials", updated_column="updated_at",
                           status_column="status", error_column="error"),
+        note="action_required means the Duet login is missing or rejected. The poller retries hourly.",
         detector=SOURCE_UPSTREAM_HEALTH_VIEW,
     ),
     _source(
