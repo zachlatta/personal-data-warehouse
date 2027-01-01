@@ -163,8 +163,9 @@ account in that Mac's browser. The next run publishes the new login.
   runtime script is removed. Older versions have no manifest to check. Files of
   a shared viewer are skipped.
 - `base_claude_duet.files` keeps attachments, agent outputs and artifact pages
-  in object storage. Project files are listed only (`listing_only`), because
-  opening one is a write request. `claude_duet_file_text` and
+  in object storage. Opening a project file is a write request, so only one that
+  a channel message also offers as an output is stored, a version per change. Any
+  other has `not_stored_reason = 'listing_only'`. `claude_duet_file_text` and
   `claude_duet_file_enrichment` read them through `marts_files.attachments`.
 - Ordinary claude.ai chats on the Duet account have entrypoint `claude_chat`.
   They use the Duet login and never touch Claude Desktop's.
@@ -186,6 +187,7 @@ Nothing else needs a command: the poll finds whatever is not stored yet.
 ## Limits
 
 A channel edit that leaves its listing revision unchanged can be missed.
+Half an emoji, where Duet cut a long output, is stored as U+FFFD.
 A truncated response without a continuation fails the import. This client uses
 an unofficial interface, so check the response shape before treating missing
 history as a login failure.
