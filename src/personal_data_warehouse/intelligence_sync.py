@@ -25,6 +25,9 @@ or Bearer token.
 - ``run_agent_transcripts`` -> ``base_intelligence.run_agent_transcripts`` (file
   inventory for checking the next hop, from host to warehouse)
 
+Intelligence is moving some of these tables into others. They have their old
+names here, and ``intelligence_shapes`` finds where each one is.
+
 All free-text and JSON fields pass through ``card_redaction.redact_row`` so
 secrets become ``[REDACTED:<kind>:<hash6>]`` before hitting Postgres.
 """
@@ -41,6 +44,7 @@ from typing import Any
 import requests
 
 from personal_data_warehouse.card_redaction import redact, redact_row
+from personal_data_warehouse.intelligence_shapes import UpstreamShape
 from personal_data_warehouse.source_sla import (
     CONTAINER_COPY_SETTLE,
     FIRST_REPORT_GRACE,
@@ -71,7 +75,9 @@ HOST_ACTIVITY_OVERLAP = timedelta(hours=1)
 MAX_UNCOPIED_ASKED = 400
 
 
-def hosts_sql(known: Iterable[str], since: datetime, uncopied: Iterable[tuple[str, str, str]] = ()) -> str:
+def hosts_sql(
+    known: Iterable[str], since: datetime, uncopied: Iterable[tuple[str, str, str]], shape: UpstreamShape
+) -> str:
     """Every host, its first use of each tool, and its container sessions with no copy.
 
     PDW keeps the earliest evidence of the hosts it knows, so of those only the
@@ -87,6 +93,8 @@ def hosts_sql(known: Iterable[str], since: datetime, uncopied: Iterable[tuple[st
     ``uncopied``, which PDW already holds, are always answered, copied or not: one
     of them that is missing from the answer has been pruned.
     """
+    transcripts, receipts, requests = (
+        shape.source(name) or name for name in ("transcripts", "run_agent_transcripts", "gateway_requests"))
     names = ", ".join(_sql_quote(name) for name in sorted(known))
     recent = f"(t.host NOT IN ({names}) OR t.synced_at >= {_sql_quote(since.isoformat())}) AND " if names else ""
     held = ", ".join(f"({', '.join(_sql_quote(part) for part in key)})" for key in sorted(uncopied))
@@ -94,7 +102,7 @@ def hosts_sql(known: Iterable[str], since: datetime, uncopied: Iterable[tuple[st
     return f"""
 WITH activity AS (
     SELECT t.host, entry.provider, entry.started_at, entry.started_at AS available_at
-    FROM transcripts t
+    FROM {transcripts} t
     CROSS JOIN LATERAL (
         SELECT e.provider, coalesce(e.at, e.received_at) AS started_at
         FROM transcript_entries e
@@ -108,7 +116,7 @@ WITH activity AS (
     SELECT c.host, s.provider, CASE WHEN c.host = s.host THEN s.first_seen_at ELSE c.first_copied_at END,
            c.first_copied_at
     FROM run_agent_sessions s
-    JOIN run_agent_transcripts c ON c.run_id = s.run_id AND c.provider = s.provider
+    JOIN {receipts} c ON c.run_id = s.run_id AND c.provider = s.provider
         AND (c.client_session = s.session_id OR c.session_id = s.session_id)
 ), evidence AS (
     SELECT a.host,
@@ -121,16 +129,16 @@ WITH activity AS (
     FROM run_agent_sessions s
     LEFT JOIN workflow_runs r ON r.id = s.run_id
     CROSS JOIN LATERAL (
-        SELECT EXISTS (SELECT 1 FROM run_agent_transcripts c
+        SELECT EXISTS (SELECT 1 FROM {receipts} c
                        WHERE c.run_id = s.run_id AND c.provider = s.provider
                          AND (c.client_session = s.session_id OR c.session_id = s.session_id)) AS anywhere
     ) copied
     WHERE {is_held} OR NOT copied.anywhere AND (
         r.id IS NULL
-        OR EXISTS (SELECT 1 FROM gateway_requests g
+        OR EXISTS (SELECT 1 FROM {requests} g
                    WHERE g.run_id = s.run_id AND g.provider = s.provider
                      AND g.client_session <> '' AND g.client_session = s.session_id)
-        OR EXISTS (SELECT 1 FROM gateway_requests g
+        OR EXISTS (SELECT 1 FROM {requests} g
                    WHERE g.run_id = s.run_id AND g.provider = s.provider AND g.client_session = ''
                      AND g.output_tokens > 0 AND g.generation_kind <> 'checkpoint'))
     GROUP BY s.host
@@ -146,7 +154,7 @@ SELECT n.name, h.name IS NOT NULL AS present, h.last_seen, h.lifecycle, h.archiv
        status.online, CASE WHEN h.name IS NULL THEN d.removed_at END AS removed_at,
        {", ".join(f"e.first_{provider}_at, e.{provider}_available_at" for provider in _HOST_PROVIDERS)},
        coalesce(w.sessions, '[]') AS sessions,
-       (SELECT count(*) FROM run_agent_transcripts) AS copy_count
+       (SELECT count(*) FROM {receipts} c) AS copy_count
 FROM hosts h RIGHT JOIN names n ON n.name = h.name
 LEFT JOIN removals d ON d.name = n.name
 LEFT JOIN host_status status ON status.name = h.name
@@ -188,14 +196,14 @@ COMMS_FULL_READ_WARN_ROWS = 20_000
 #: block that differs is read again.
 COMMS_MESSAGE_BLOCK_IDS = 500
 
+#: Those that every Intelligence has. ``UpstreamShape.turn_columns`` adds the rest.
 _BOT_TURN_SELECT_COLUMNS = """
     id::text AS id, bot_id::text AS bot_id, thread_id::text AS thread_id,
     kind, model_class, trigger_message_id, routine_id::text AS routine_id,
-    status, outcome, replied, notify_count, host, agent_id, workspace_id,
-    runtime, provider, model, thinking, isolated_session, reused_agent,
-    transcript_seq, container_id, summary, error, gate_summary,
-    created_by, created_at, started_at, running_at, finished_at, settled_at
-"""
+    status, outcome, replied, notify_count, host, agent_id,
+    runtime, provider, model, thinking, isolated_session,
+    transcript_seq, container_id, summary, error,
+    created_by, created_at, started_at, running_at, finished_at, settled_at"""
 
 
 class IntelligenceError(RuntimeError):
@@ -586,6 +594,9 @@ def _comms_channel_values(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _comms_topic_values(row: Mapping[str, Any]) -> dict[str, Any]:
+    if not row.get("channel_id"):
+        # Every topic has one. Since topics are in ``threads`` no key upstream says so.
+        raise IntelligenceError("a topic came without its channel")
     return {
         "topic_id": _as_str(row.get("id")),
         "channel_id": _as_str(row.get("channel_id")),
@@ -893,8 +904,7 @@ class IntelligenceSyncRunner:
         self._page_size = max(10, min(int(page_size), MAX_SQL_LIMIT))
         self._paseo_fallback_grace_seconds = max(0, int(paseo_fallback_grace_seconds))
         self._logger = logger or logging.getLogger(__name__)
-        #: What upstream has of Channels (table -> columns), read once per sync.
-        self._upstream_columns: dict[str, set[str]] = {}
+        self._shape: UpstreamShape | None = None
 
     def sync(self, *, now: datetime | None = None) -> IntelligenceSyncSummary:
         self._warehouse.ensure_intelligence_tables()
@@ -905,12 +915,12 @@ class IntelligenceSyncRunner:
         hosts_error = "host list could not be read"
 
         try:
+            # Anew in each sync: a release upstream can come between two.
+            self._shape = self._look_at_upstream()
             hosts_error = self._sync_hosts(run_now, sync_version, since=hosts_synced_at)
             if not hosts_error:
                 hosts_synced_at = run_now
             upstream_newest = self._record_upstream_observation(run_now)
-            comms_errors: dict[str, str] = {}
-            self._upstream_columns = self._load_upstream_columns(comms_errors)
             self._sync_devboxes(run_now, sync_version)
             bots_rows = self._sync_bots(run_now, sync_version)
             bot_slugs = {r["bot_id"]: r["slug"] for r in bots_rows if r.get("bot_id")}
@@ -931,6 +941,7 @@ class IntelligenceSyncRunner:
                 run_one_time_repair=needs_message_repair,
             )
 
+            comms_errors: dict[str, str] = {}
             comms_changed = self._sync_comms(run_now, sync_version, comms_errors)
 
             events_written, container_synced, paseo_synced = self._sync_missing_transcripts(
@@ -1038,37 +1049,36 @@ class IntelligenceSyncRunner:
         )
         return newest_at
 
-    def _load_upstream_columns(self, errors: dict[str, str]) -> dict[str, set[str]]:
-        """What this Intelligence has of Channels: table -> columns.
+    def _look_at_upstream(self) -> UpstreamShape:
+        """Which tables and columns this Intelligence has, asked once per sync.
 
-        An image from before Channels (after a rollback) has none of it, and a
-        SELECT that names a missing column would fail the bots and turns too.
+        One that is moving has the old or the new ones, and an image from before
+        Channels (after a rollback) has none of Channels. A SELECT that names a
+        missing column would fail the bots and turns too.
+
+        Tried twice, as the hosts are. Then the sync stops: without an answer it
+        would store turns and bots with blanks for what they have, and read hosts
+        from tables that may have stood still.
         """
-        names = ", ".join(_sql_quote(name) for name in ("bots", "bot_turns", *(t.name for t in COMMS_TABLES)))
+        names = ", ".join(_sql_quote(name) for name in UpstreamShape.ASKED)
+        sql = ("SELECT table_name, column_name FROM information_schema.columns "
+               f"WHERE table_schema = current_schema() AND table_name IN ({names})")
         try:
-            rows, _ = self._client.query(
-                "SELECT table_name, column_name FROM information_schema.columns "
-                f"WHERE table_schema = current_schema() AND table_name IN ({names})",
-                limit=MAX_SQL_LIMIT,
-            )
-        except Exception as exc:  # noqa: BLE001 - Channels must not stop the bot sync
-            self._comms_failed(errors, "information_schema.columns", exc)
-            return {}
-        found: dict[str, set[str]] = {}
-        for row in rows:
-            found.setdefault(_as_str(row.get("table_name")), set()).add(_as_str(row.get("column_name")))
-        return found
+            rows, _ = self._client.query(sql, limit=MAX_SQL_LIMIT)
+        except IntelligenceError as exc:
+            self._logger.warning("Cannot read which tables Intelligence has, trying once more: %s: %s",
+                                 type(exc).__name__, redact(str(exc))[:500])
+            rows, _ = self._client.query(sql, limit=MAX_SQL_LIMIT)
+        return UpstreamShape.of(rows)
 
-    def _optional_column(self, table: str, column: str, sql: str = "") -> str:
-        """``, <column>`` for a SELECT list, or nothing when upstream has no such column."""
-        if column not in self._upstream_columns.get(table, set()):
-            return ""
-        return f", {sql or column}"
+    @property
+    def _upstream(self) -> UpstreamShape:
+        if self._shape is None:
+            self._shape = self._look_at_upstream()
+        return self._shape
 
     def _bot_turn_columns(self) -> str:
-        return _BOT_TURN_SELECT_COLUMNS + self._optional_column(
-            "bot_turns", "topic_id", "topic_id::text AS topic_id"
-        )
+        return _BOT_TURN_SELECT_COLUMNS + self._upstream.turn_columns()
 
     def _comms_failed(self, errors: dict[str, str], name: str, exc: Exception) -> None:
         errors[name] = f"{type(exc).__name__}: {exc}"[:300]
@@ -1093,7 +1103,7 @@ class IntelligenceSyncRunner:
         changed: dict[str, int] = {}
         for spec in COMMS_TABLES:
             try:
-                if spec.name not in self._upstream_columns:
+                if not self._upstream.source(spec.name):
                     raise IntelligenceError("this Intelligence has no such table (an image from before Channels?)")
                 if spec is COMMS_MESSAGES:
                     changed[spec.name] = self._sync_comms_messages(now, sync_version)
@@ -1116,7 +1126,8 @@ class IntelligenceSyncRunner:
         while True:
             where = " AND ".join(part for part in (condition, after) if part)
             rows, truncated = self._client.query(
-                f"SELECT {spec.select} FROM {spec.name} {f'WHERE {where}' if where else ''} ORDER BY {key_sql}",
+                f"SELECT {spec.select} FROM {self._upstream.source(spec.name)} AS {spec.name} "
+                f"{f'WHERE {where}' if where else ''} ORDER BY {key_sql}",
                 limit=self._page_size,
             )
             out.extend(
@@ -1198,14 +1209,15 @@ class IntelligenceSyncRunner:
         A finished turn is not read again, so one stored before PDW read
         ``topic_id`` would never get it.
         """
-        if "topic_id" not in self._upstream_columns.get("bot_turns", set()):
+        topic = self._upstream.turn_topic()
+        if not topic:
             return
         turn_ids = self._warehouse.load_intelligence_comms_turns_without_topic(account=self._account)
         for start in range(0, len(turn_ids), _CHANGED_TURN_ID_CHUNK_SIZE):
             chunk = turn_ids[start : start + _CHANGED_TURN_ID_CHUNK_SIZE]
             rows, _ = self._client.query(
                 f"SELECT {self._bot_turn_columns()} FROM bot_turns "
-                f"WHERE topic_id IS NOT NULL AND id::text IN ({', '.join(_sql_quote(t) for t in chunk)})",
+                f"WHERE {topic} IS NOT NULL AND id::text IN ({', '.join(_sql_quote(t) for t in chunk)})",
                 limit=len(chunk),
             )
             self._warehouse.insert_intelligence_bot_turns(
@@ -1233,12 +1245,13 @@ class IntelligenceSyncRunner:
         """
         copies: list[dict[str, Any]] = []
         after = ""
+        receipts = self._upstream.source("run_agent_transcripts") or "run_agent_transcripts"
         while True:
             answer = self._read_hosts(f"""
                 SELECT c.run_id::text AS run_id, c.host, md5(c.path) AS file_id, c.provider,
                        c.session_id, c.client_session, c.bytes AS size_bytes,
                        c.first_copied_at, c.copied_at, r.finished_at, r.id IS NOT NULL AS run_known
-                FROM run_agent_transcripts c
+                FROM {receipts} c
                 LEFT JOIN workflow_runs r ON r.id = c.run_id
                 {after}
                 ORDER BY c.run_id, c.host, md5(c.path)
@@ -1298,7 +1311,7 @@ class IntelligenceSyncRunner:
                                  MAX_UNCOPIED_ASKED, len(held))
             held = sorted(held, key=lambda session: _parse_ts(session["started_at"]), reverse=True)[:MAX_UNCOPIED_ASKED]
         asked = [_session_key(session) for session in held]
-        answer = self._read_hosts(hosts_sql(known, max(EPOCH, since - HOST_ACTIVITY_OVERLAP), asked))
+        answer = self._read_hosts(hosts_sql(known, max(EPOCH, since - HOST_ACTIVITY_OVERLAP), asked, self._upstream))
         if answer is None:
             return "host list could not be read"
         rows, truncated = answer
@@ -1411,7 +1424,7 @@ class IntelligenceSyncRunner:
             SELECT id::text AS id, slug, name, role, is_primary, template, status, runtime,
                    host, repo, repo_url, provider, model, thinking, bg_provider, bg_model,
                    bg_thinking, notify_policy, created_by, created_at, updated_at, deleted_at
-                   {self._optional_column("bots", "comms_wakes_enabled")}
+                   {", comms_wakes_enabled" if self._upstream.has("bots", "comms_wakes_enabled") else ""}
             FROM bots
             ORDER BY updated_at ASC, id ASC
             """,

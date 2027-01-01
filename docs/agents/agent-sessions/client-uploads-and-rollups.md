@@ -161,8 +161,9 @@ migration; its `comms_*_status` and `comms_message_refs` views are not copied. R
 - `marts_ai_conversations.bot_channel_topics`: a topic's state, owner bot, decision and unread
   count. `status = 'waiting_owner'` is a topic that waits on the owner; nothing alerts on it.
 
-A turn of kind `comms` hangs on a hidden thread: what it said is a Channels message with that
-`turn_id`, not a row of `base_intelligence.bot_messages`.
+What a turn of kind `comms` said is a Channels message with that `turn_id`, not a row of
+`base_intelligence.bot_messages`. Its `thread_id` names a hidden thread with no message in it, or
+the topic itself once Intelligence [keeps topics as threads](#intelligences-two-shapes).
 
 **How a change is caught.** Upstream keeps no change time and no tombstone.
 
@@ -188,6 +189,37 @@ On the timeline each message is one `channel_message` row (adapter `intelligence
 the owner's posts `self`, bots' and system posts `background`. Its context names the channel and
 topic, `timeline.context()` reads the topic by id, and a renamed topic or channel re-emits its
 messages. `tests/test_intelligence_channels.py` runs all of this against a real Postgres upstream.
+
+### Intelligence's two shapes
+
+From January 2027 Intelligence merges and renames tables, a family a release. The tables here keep
+their names, keys and values. `intelligence_shapes.py` has, for each table or column that moves, the
+new place read under the old names; each sync asks `information_schema.columns` once and takes the
+new place as soon as it is there.
+
+| read until then | after |
+| --- | --- |
+| `bot_comms_settings` | `settings`, scope `channels`, key `bot_wakes` |
+| `comms_channels` | `settings`, scope `channel` |
+| `comms_topics`; the owner's `comms_reads` | `threads` of kind `topic` |
+| bots' `comms_reads` | `cursors`, worker `topic_reader` |
+| `comms_reactions` | `comms_messages.reactions` |
+| `reused_agent`, `gate_summary`, `topic_id`, `workspace_id` of `bot_turns` | its `state`, `thread_id`, and `workspace_id` of `agents` |
+| `transcripts` | `agents.transcript_synced_at` |
+| `run_agent_transcripts` | `blobs` of kind `session_file` |
+| `client_session`, `generation_kind` of `gateway_requests` | `session_id`, `session_state` |
+
+- **The new place wins while both are there.** Intelligence leaves an old table for one release more,
+  frozen: reading it would miss all new rows, with no error.
+- A sync that cannot read `information_schema`, tried twice, stores nothing: a turn read without the
+  answer would lose what moves. It ends with `status = 'error'`, Dagster tries it again a minute later,
+  and that one goes on from where the last good one stopped.
+- Two things cannot stay. A topic's new turn has its topic as `thread_id`. A container turn read after
+  the move has no `workspace_id`, because nothing keeps the one inside its container.
+
+`tests/test_intelligence_both_shapes.py` moves each family on its own, with the old tables there and
+gone, and the other Intelligence tests run on both shapes. How to remove the old one, once no
+Intelligence has it, is at the top of the module.
 
 ### How contracts C34 and C35 are graded
 

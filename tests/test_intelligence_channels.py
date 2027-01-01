@@ -4,12 +4,18 @@ Upstream here is real Postgres: the Channels tables as Intelligence's
 ``bot_comms.sql`` migration declares them, in a schema of their own beside the
 test warehouse, read through a stand-in for ``POST /api/sql``. So the SQL the
 sync sends is really run, and its row shapes are the ones the API answers with.
+
+Most tests run twice. Intelligence moves these tables into fewer ones (see
+``intelligence_shapes``): "new" answers the same writes from the new places, as
+views over the old tables, and shows no old one. What happens while a move is
+on its way is in ``test_intelligence_both_shapes.py``.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 import json
+import math
 import re
 import secrets
 import uuid
@@ -18,8 +24,9 @@ import psycopg2
 from psycopg2.extras import Json
 import pytest
 
-from personal_data_warehouse import intelligence_sync
+from personal_data_warehouse import intelligence_shapes, intelligence_sync
 from personal_data_warehouse.defs import intelligence_sync as intelligence_defs
+from personal_data_warehouse.intelligence_shapes import UpstreamShape
 from personal_data_warehouse.intelligence_sync import (
     COMMS_MESSAGE_BLOCK_IDS,
     IntelligenceError,
@@ -71,6 +78,8 @@ CREATE TABLE transcript_entries (
     host text, agent_id text, seq_start bigint, seq_end bigint, turn_id text, provider text, at timestamptz,
     item jsonb, kind text, tool text, status text, text text, received_at timestamptz
 );
+CREATE TABLE agents (host text, id text, workspace_id text NOT NULL);
+CREATE TABLE bot_turn_agents (host text, agent_id text, workspace_id text NOT NULL);
 """
 _CHANNELS_DDL = """
 CREATE TABLE comms_channels (
@@ -108,16 +117,111 @@ ALTER TABLE bot_turns ADD COLUMN topic_id uuid REFERENCES comms_topics(id) ON DE
 """
 
 
-class Upstream:
-    """Intelligence: a schema of real tables, and ``query`` as ``/api/sql`` answers it."""
+#: What each of Intelligence's releases leaves behind, frozen, until the one after it.
+LEFT_BEHIND = {
+    "settings": ("bot_comms_settings",),
+    "topics": ("comms_channels", "comms_topics", "comms_reactions", "comms_reads"),
+    "turns": (),
+    "transcripts": ("transcripts", "bot_turn_agents"),
+    "receipts": ("run_agent_transcripts",),
+    "requests": (),
+}
+MOVES = tuple(LEFT_BEHIND)
+#: Of "turns": columns, for as long.
+TURN_COLUMNS_THAT_GO = {
+    "workspace_id": "text NOT NULL DEFAULT ''", "reused_agent": "boolean NOT NULL DEFAULT false",
+    "gate_summary": "text NOT NULL DEFAULT ''", "topic_id": "uuid",
+}
+#: A file that is no receipt, as ``blobs`` has them from before the receipts are in it.
+OTHER_BLOBS = f"SELECT 'session_copy', '{ALPHA}'::uuid, 'host-alpha', 'claude/one', 5::bigint, now(), now(), '{{}}'::jsonb"
 
-    def __init__(self, url: str) -> None:
+
+def new_tables(tables: dict[str, set[str]], moved: tuple[str, ...]) -> dict[str, str]:
+    """The tables that ``moved`` makes or changes, each as a SELECT over those of before (``OLD.``).
+
+    As Intelligence's migrations copy them. Each also gets a row that is nothing to the sync.
+    """
+    moved = tuple(move for move in moved if all(table in tables for table in LEFT_BEHIND[move]))
+    new: dict[str, str] = {}
+    chosen = ["SELECT NULL::bigint AS account_id, 'provider' AS scope, 'muse' AS key, '{\"id\": \"none\"}'::jsonb AS value,"
+              " ''::text AS updated_by, now() AS updated_at", "SELECT 1, 'owner', 'time_zone', '{}', '', now()"]
+    if "settings" in moved:
+        chosen.append("SELECT 1, 'channels', 'bot_wakes', jsonb_build_object('paused', bot_comms_paused), updated_by,"
+                      " updated_at FROM OLD.bot_comms_settings")
+    if "topics" in moved:
+        chosen.append("""SELECT 1, 'channel', slug, jsonb_strip_nulls(jsonb_build_object('id', id, 'name', name,
+            'description', description, 'created_at', created_at, 'archived_at', archived_at)), created_by, created_at
+            FROM OLD.comms_channels""")
+        new["threads"] = f"""
+            SELECT t.id, NULL::uuid AS bot_id, 'topic' AS kind, c.slug AS channel, 1::bigint AS account_id, t.title,
+                   t.status, t.owner_bot_id, t.decision_summary, t.bot_turns_used, t.max_bot_turns, t.waiting_since,
+                   coalesce(r.last_read_message_id, 0) AS owner_read_id, r.updated_at AS owner_read_at, t.created_by,
+                   t.created_at, t.last_message_at, t.resolved_at AS closed_at
+            FROM OLD.comms_topics t JOIN OLD.comms_channels c ON c.id = t.channel_id
+            LEFT JOIN OLD.comms_reads r ON r.topic_id = t.id AND r.reader_type = 'owner'
+            UNION ALL SELECT '{THREAD}', '{ALPHA}', 'main', NULL, 1, 'Alpha', 'open', NULL, '', 0, 0, NULL, 7, now(),
+                   'owner', now(), now(), NULL"""
+        new["cursors"] = """
+            SELECT 1::bigint AS account_id, 'topic_reader' AS worker, topic_id || '/' || reader_bot_id AS key,
+                   updated_at AS seen_at, jsonb_build_object('read', last_read_message_id) AS state
+            FROM OLD.comms_reads WHERE reader_type = 'bot'
+            UNION ALL SELECT 1, 'gmail', '', now(), '{"retries": 2}'"""
+        new["comms_messages"] = """
+            SELECT m.*, coalesce((SELECT jsonb_agg(jsonb_build_object(
+                'by', CASE r.actor_type WHEN 'owner' THEN 'owner' ELSE coalesce(r.actor_bot_id::text, 'bot') END,
+                'emoji', r.emoji, 'at', r.created_at) ORDER BY r.created_at)
+                FROM OLD.comms_reactions r WHERE r.message_id = m.id), '[]') AS reactions
+            FROM OLD.comms_messages m"""
+    if len(chosen) > 2:
+        new["settings"] = " UNION ALL ".join(chosen)
+    if "topics" in moved or "turns" in moved:
+        kept = ", ".join(sorted(tables["bot_turns"] - {"thread_id", *TURN_COLUMNS_THAT_GO}))
+        topic = "topic_id" if "topic_id" in tables["bot_turns"] else "NULL::uuid"
+        gone = """jsonb_strip_nulls(jsonb_build_object('gate_summary', nullif(gate_summary, ''), 'goal_round', 3,
+            'reused_agent', nullif(reused_agent, false))) AS state""" if "turns" in moved else ", ".join(
+            sorted(tables["bot_turns"] & TURN_COLUMNS_THAT_GO.keys()))
+        new["bot_turns"] = f"SELECT {kept}, coalesce({topic}, thread_id) AS thread_id, {gone} FROM OLD.bot_turns"
+    if "transcripts" in moved:
+        new["agents"] = """
+            SELECT coalesce(a.host, t.host) AS host, coalesce(a.id, t.agent_id) AS id,
+                   coalesce(a.workspace_id, '') AS workspace_id, t.synced_at AS transcript_synced_at,
+                   CASE WHEN t.host IS NULL THEN '' ELSE 'one' END AS transcript_epoch
+            FROM (TABLE OLD.agents UNION TABLE OLD.bot_turn_agents) a
+            FULL JOIN OLD.transcripts t ON t.host = a.host AND t.agent_id = a.id
+            UNION ALL SELECT 'host-alpha', 'quiet', 'there', NULL, ''"""
+    if "receipts" in moved:
+        new["blobs"] = f"""
+            SELECT 'session_file' AS kind, run_id, host, path AS name, bytes, first_copied_at AS created_at,
+                   copied_at AS stored_at, jsonb_strip_nulls(jsonb_build_object('provider', provider,
+                   'session_id', session_id, 'client_session', client_session)) AS data
+            FROM OLD.run_agent_transcripts
+            UNION ALL {OTHER_BLOBS}"""
+    if "requests" in moved and "gateway_requests" in tables:
+        new["gateway_requests"] = """
+            SELECT run_id, provider, output_tokens, client_session AS session_id, CASE
+                WHEN generation_kind IN ('checkpoint', 'unclassified') THEN generation_kind
+                WHEN client_session = '' THEN 'absent' ELSE 'uuid' END AS session_state
+            FROM OLD.gateway_requests
+            UNION ALL SELECT run_id, 'tunnel', 0, '', 'unrecorded' FROM OLD.gateway_requests"""
+    return new
+
+
+class Upstream:
+    """Intelligence: a schema of real tables, and ``query`` as ``/api/sql`` answers it.
+
+    Of the new shape when ``new``: what a test writes to the old tables is then read from the new places alone.
+    """
+
+    def __init__(self, url: str, *, new: bool = False) -> None:
         self.connection = psycopg2.connect(url)
         self.connection.autocommit = True
+        self.new = new
         self.schema = f"upstream_{uuid.uuid4().hex[:12]}"
         self.queries: list[str] = []
         #: A table whose reads fail, as a timeout or a refused permission would.
         self.broken: str = ""
+        #: How many of those reads fail before they answer again, as after a dropped connection.
+        self.failures: float = math.inf
         self.run(f"CREATE SCHEMA {self.schema}")
         self.run(f"SET search_path TO {self.schema}")
         self.run(_BOTS_DDL)
@@ -127,13 +231,65 @@ class Upstream:
             cursor.execute(sql, params)
 
     def close(self) -> None:
-        self.run(f"DROP SCHEMA {self.schema} CASCADE")
+        schema = self.schema.removesuffix("_released")
+        for name in (f"{schema}_new", f"{schema}_released", schema):
+            self.run(f"DROP SCHEMA IF EXISTS {name} CASCADE")
         self.connection.close()
+
+    def _tables(self) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        with self.connection.cursor() as cursor:
+            cursor.execute("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = %s",
+                           (self.schema,))
+            for table, column in cursor.fetchall():
+                found.setdefault(table, set()).add(column)
+        return found
+
+    def _shape(self, schema: str, what: str, moved: tuple[str, ...]) -> set[str]:
+        """Make ``schema``: what ``moved`` puts in new places, and the rest as it is. Returns what it left out."""
+        tables = self._tables()
+        new = new_tables(tables, moved)
+        left = {table for move in moved for table in LEFT_BEHIND[move] if table in tables}
+        self.run(f"DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")
+        for table in (tables.keys() | new.keys()) - left:
+            select = new.get(table, f"SELECT * FROM OLD.{table}").replace("OLD.", f"{self.schema}.")
+            self.run(f"CREATE {what} {schema}.{table} AS {select}")
+        return left
+
+    def release(self, *moved: str) -> None:
+        """Intelligence's releases: each copies its rows to their new place and leaves the old ones, frozen."""
+        schema = f"{self.schema}_released"
+        for table in self._shape(schema, "TABLE", moved):
+            self.run(f"CREATE TABLE {schema}.{table} AS TABLE {self.schema}.{table}")
+        self.schema = schema
+        self.run(f"SET search_path TO {schema}")
+        if "turns" in moved:
+            # No new server writes them, and nothing may read them: so not even the values of before are there.
+            self.run("ALTER TABLE bot_turns " + ", ".join(
+                f"ADD COLUMN {name} {kind}" for name, kind in TURN_COLUMNS_THAT_GO.items()))
+
+    def drop_what_was_left(self, *moved: str) -> None:
+        for table in (table for move in moved for table in LEFT_BEHIND[move]):
+            self.run(f"DROP TABLE {table}")
+        if "turns" in moved:
+            self.run("ALTER TABLE bot_turns " + ", ".join(f"DROP COLUMN {name}" for name in TURN_COLUMNS_THAT_GO))
 
     def query(self, sql: str, *, limit: int = 1000) -> tuple[list[dict], bool]:
         self.queries.append(" ".join(sql.split()))
-        if self.broken and re.search(rf"\bFROM {self.broken}\b", sql):
+        if self.new and "information_schema.columns" in sql:
+            self._shape(f"{self.schema}_new", "VIEW", MOVES)
+        if self.broken and self.failures > 0 and re.search(rf"\b(FROM|AS|JOIN) {self.broken}\b", sql):
+            self.failures -= 1
             raise IntelligenceError("Intelligence /api/sql returned HTTP 400: statement timeout (SQLSTATE 57014)")
+        if not self.new:
+            return self._answer(sql, limit)
+        self.run(f"SET search_path TO {self.schema}_new")
+        try:
+            return self._answer(sql, limit)
+        finally:
+            self.run(f"SET search_path TO {self.schema}")
+
+    def _answer(self, sql: str, limit: int) -> tuple[list[dict], bool]:
         with self.connection.cursor() as cursor:
             try:
                 cursor.execute(sql)
@@ -198,10 +354,15 @@ def _provision(wh) -> None:
     wh.ensure_pipeline_health_tables()
 
 
+@pytest.fixture(params=["old", "new"])
+def new_shape(request) -> bool:
+    return request.param == "new"
+
+
 @pytest.fixture()
-def upstream(warehouse):  # noqa: F811 - pytest fixture injection
+def upstream(warehouse, new_shape):  # noqa: F811 - pytest fixture injection
     _provision(warehouse)
-    stand_in = Upstream(warehouse._database_url)
+    stand_in = Upstream(warehouse._database_url, new=new_shape)
     stand_in.add_bot(ALPHA, "alpha")
     stand_in.add_bot(BETA, "beta")
     try:
@@ -308,9 +469,9 @@ def test_only_completed_removal_of_the_current_host_counts(warehouse, fleet):  #
 
 
 @pytest.mark.parametrize("online", [True, False, None])
-def test_removed_host_final_look_uses_the_last_live_snapshot(warehouse, online):  # noqa: F811
+def test_removed_host_final_look_uses_the_last_live_snapshot(warehouse, online, new_shape):  # noqa: F811
     _provision_everything(warehouse)
-    fleet = Upstream(warehouse._database_url)
+    fleet = Upstream(warehouse._database_url, new=new_shape)
     fleet.add_bot(ALPHA, "alpha")
     fleet.add_bot(BETA, "beta")
     _seed_fleet(fleet)
@@ -492,10 +653,10 @@ BOX = "example-box-20260102-0a1b2c"
 
 
 @pytest.fixture()
-def judged_fleet(warehouse):  # noqa: F811
+def judged_fleet(warehouse, new_shape):  # noqa: F811
     """A fleet whose sync is judged by the detector view, under the account the reports use."""
     _provision_everything(warehouse)
-    fleet = Upstream(warehouse._database_url)
+    fleet = Upstream(warehouse._database_url, new=new_shape)
     fleet.add_bot(ALPHA, "alpha")
     fleet.add_bot(BETA, "beta")
     _seed_fleet(fleet)
@@ -573,7 +734,7 @@ def test_copied_run_transcripts_must_reach_their_own_device_and_provider(warehou
     assert _health(warehouse)["codex", scope]["status"] == "failing"
 
 
-def test_run_inventory_pages_grace_reopen_and_bad_reads(warehouse, judged_fleet):  # noqa: F811
+def test_run_inventory_pages_grace_reopen_and_bad_reads(warehouse, judged_fleet, new_shape):  # noqa: F811
     fleet = judged_fleet
     runner = IntelligenceSyncRunner(warehouse=warehouse, client=fleet, account="a@x.test", page_size=10)
     now = warehouse._query("SELECT now()")[0][0]
@@ -603,7 +764,7 @@ def test_run_inventory_pages_grace_reopen_and_bad_reads(warehouse, judged_fleet)
     finally:
         warehouse._command("ROLLBACK")
     assert "shrank" in runner._sync_run_transcripts(now, 4, expected=23)
-    fleet.broken = r"run_agent_transcripts c\s+LEFT JOIN workflow_runs"
+    fleet.broken = r"workflow_runs r ON r.id = c.run_id"
     assert "transcript" in runner._sync_hosts(now, 4)
     assert _health(warehouse)["claude_code", "a@x.test/former"]["missing_run_transcripts"] == 20
     fleet.broken = ""
@@ -614,8 +775,9 @@ def test_run_inventory_pages_grace_reopen_and_bad_reads(warehouse, judged_fleet)
     fleet.add("workflow_runs", id=ALPHA, finished_at=old)
     fleet.run("UPDATE workflow_runs SET finished_at = NULL")
     assert read(5) is None
+    # A file with no client session has no such key in the new shape: there that is no broken record.
     for change in ("host = ''", "provider = 'unexpected'", "session_id = NULL", "bytes = NULL", "copied_at = NULL",
-                   "client_session = NULL", "host = ' former '"):
+                   "host = ' former '", *(() if new_shape else ("client_session = NULL",))):
         fleet.run(f"UPDATE run_agent_transcripts SET {change} WHERE bytes = 21")
         assert "transcript" in runner._sync_hosts(now, 6)
         fleet.run("UPDATE run_agent_transcripts SET host='former', provider='claude', session_id='agent-21',"
@@ -839,7 +1001,10 @@ def test_a_long_list_of_uncopied_sessions_is_asked_about_newest_first(
 
 def test_the_longest_host_list_query_fits_the_request_limit():
     ids = [f"{number:036}" for number in range(intelligence_sync.MAX_UNCOPIED_ASKED)]
-    sql = intelligence_sync.hosts_sql(ids[:50], NOW, [(one, "antigravity", one) for one in ids])
+    everything = UpstreamShape(
+        {"run_agent_transcripts": set()} | {move.table: {move.column} for move in intelligence_shapes.MOVES.values()})
+    sql = intelligence_sync.hosts_sql(ids[:50], NOW, [(one, "antigravity", one) for one in ids], everything)
+    assert "session_file" in sql and "transcript_epoch" in sql and "session_state" in sql
     assert len(json.dumps({"query": sql, "limit": 10_000})) < 60_000
 
 
@@ -1182,17 +1347,19 @@ def test_every_free_text_and_json_field_is_masked(warehouse, upstream) -> None: 
 
 
 @pytest.mark.parametrize("broken", COMMS)
-def test_one_unreadable_table_stops_nothing_else_and_shows(warehouse, upstream, broken: str) -> None:  # noqa: F811
+def test_one_unreadable_table_stops_nothing_else_and_shows(warehouse, upstream, new_shape, broken: str) -> None:  # noqa: F811
     upstream.add_channels()
     upstream.add("bot_messages", id=1, bot_id=ALPHA, thread_id=THREAD, role="user", origin_class="owner",
                  author="account:owner", body="Hello", created_at=NOW)
     upstream.broken = broken
     summary = _sync(warehouse, upstream)
 
-    assert set(summary.comms_errors) == {broken}
+    # In the new shape a message has its reactions.
+    unread = {broken, "comms_reactions"} if new_shape and broken == "comms_messages" else {broken}
+    assert set(summary.comms_errors) == unread
     assert (summary.bots_written, summary.turns_written, summary.messages_written) == (2, 1, 1)
     for name in COMMS:
-        assert bool(_rows(warehouse, f"intelligence_{name}")) == (name != broken)
+        assert bool(_rows(warehouse, f"intelligence_{name}")) == (name not in unread)
     state = _state(warehouse)
     assert state["status"] == "partial"
     assert broken in state["error"] and "57014" in state["error"]
@@ -1204,6 +1371,7 @@ def test_one_unreadable_table_stops_nothing_else_and_shows(warehouse, upstream, 
     assert (_state(warehouse)["status"], _state(warehouse)["error"]) == ("ok", "")
 
 
+@pytest.mark.parametrize("new_shape", [False])
 def test_an_intelligence_without_channels_reports_it_and_syncs_the_rest(warehouse, upstream) -> None:  # noqa: F811
     """An image from before Channels: no comms tables, topic_id or comms_wakes_enabled."""
     upstream.add_turn(TURN, kind="message")
@@ -1215,15 +1383,20 @@ def test_an_intelligence_without_channels_reports_it_and_syncs_the_rest(warehous
     assert not [q for q in upstream.queries if "FROM comms_" in q or "topic_id" in q or "comms_wakes_enabled" in q.split("FROM")[0]]
 
 
-def test_a_failed_look_at_the_schema_does_not_stop_the_bots(warehouse, upstream) -> None:  # noqa: F811
+def test_a_failed_look_at_the_schema_is_tried_again_and_then_stops_the_sync(warehouse, upstream) -> None:  # noqa: F811
+    """Not only Channels hang on its answer: a turn read without it would be stored without its topic."""
     upstream.add_channels()
-    upstream.broken = "information_schema.columns"
-    summary = _sync(warehouse, upstream)
-    assert (summary.bots_written, summary.turns_written) == (2, 1)
-    assert "information_schema.columns" in summary.comms_errors
-    upstream.broken = ""
-    _sync(warehouse, upstream, minutes=5)
+    upstream.broken, upstream.failures = "information_schema.columns", 2
+    with pytest.raises(IntelligenceError, match="57014"):
+        _sync(warehouse, upstream)
+    assert not _rows(warehouse, "intelligence_bots") and not _rows(warehouse, "intelligence_bot_turns")
+    state = _state(warehouse)
+    assert state["status"] == "error" and "57014" in state["error"]
+
+    upstream.failures = 1
+    assert _sync(warehouse, upstream, minutes=1).comms_errors == {}
     assert [r["topic_id"] for r in _rows(warehouse, "intelligence_bot_turns")] == [TOPIC]
+    assert _state(warehouse)["status"] == "ok"
 
 
 # --- health -------------------------------------------------------------------

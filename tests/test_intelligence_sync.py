@@ -60,6 +60,8 @@ class FakeIntelligenceSqlClient:
     def query(self, sql: str, *, limit: int = 1000) -> tuple[list[dict[str, Any]], bool]:
         self.queries.append(sql)
         normalized = " ".join(sql.split())
+        if "FROM information_schema.columns" in normalized:
+            return [{"table_name": "bot_turns", "column_name": name} for name in ("id", "workspace_id")], False
         if "FROM hosts h" in normalized:
             return [], False
         if "FROM bot_turns ORDER BY created_at DESC LIMIT 1" in normalized:
