@@ -600,7 +600,7 @@ def import_artifact(wh, client, org, account, files, slug, cid):
         # A page token opens one version only. An older version has no file list,
         # so ask for the files the live one has.
         token = manifest if version == live else client.get(f"{FRAMES}/{slug}", org, ver=identifier(version), **view)
-        text = ""
+        text, served = "", False
         for path in [] if document else sorted(pages.keys() | {"index.html"}):
             file_id = f"{slug}/{path}"
             expected = pages.get(path) if version == live else None
@@ -610,8 +610,9 @@ def import_artifact(wh, client, org, account, files, slug, cid):
                 data = client.page_file(slug, version, path, token["assetToken"])
             except Unavailable:
                 if expected:
-                    raise
+                    raise ProtocolError("A Duet artifact page is missing") from None
                 continue
+            served = True
             data = _RUNTIME.sub(b"", data)
             if expected and sha256(data).hexdigest() != expected["sha256"]:
                 raise ProtocolError("A Duet artifact page does not match its hash")
@@ -646,5 +647,5 @@ def import_artifact(wh, client, org, account, files, slug, cid):
             channel=cid,
             title=about.get("title") or manifest.get("title") or "",
             content=text,
-            provenance="document_text_not_served" if document else "provider",
+            provenance="document_text_not_served" if document else "provider" if served else "pages_not_served",
         )

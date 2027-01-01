@@ -150,6 +150,7 @@ account in that Mac's browser. The next run publishes the new login.
 | `rebuilt` | a memory note replayed from tool calls; its hash equals the provider's version |
 | `read_result` | the text an agent was shown, without a hash to prove it |
 | `not_rebuilt` | a memory note version whose text could not be proved; `content` is empty |
+| `pages_not_served` | an artifact version whose pages Duet no longer gives |
 | `document_text_not_served` | a Claude Docs artifact, whose page is only a shared viewer |
 
 - No address serves memory notes. `/account/` notes are shared and the rest are

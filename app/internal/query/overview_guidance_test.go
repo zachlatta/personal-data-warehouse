@@ -353,8 +353,12 @@ func TestOverviewGuidanceStaysWithinBudget(t *testing.T) {
 	// The weekly comparison with Google's own counts added
 	// marts_ops.google_reconciliation ("Google counts vs PDW."): 12015. 12015 is
 	// that one line and no more.
-	if guidance > 12015 {
-		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 12015)", guidance)
+	//
+	// Claude Duet's routines ("Routines."), earlier versions ("Past wordings, by
+	// kind.") and sub-agents ("Duet sub-agents."), after its older lines were
+	// shortened: 12067. 12067 is those three lines and no more.
+	if guidance > 12067 {
+		t.Fatalf("catalog guidance renders %d bytes; keep it selective (cap 12067)", guidance)
 	}
 	if guidance < 3000 {
 		t.Fatalf("catalog guidance renders only %d bytes; it is not reaching the caller", guidance)

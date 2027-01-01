@@ -535,6 +535,27 @@ def test_an_edited_artifact_keeps_each_version(duet):
     assert "token" not in repr(every_row(duet.wh))
 
 
+def test_an_artifact_version_without_pages_says_so_and_a_missing_live_page_is_an_error(duet):
+    original = duet.client.page_file
+
+    def page_file(slug, version, path, token):
+        if version == "1700000000-0000":
+            raise Unavailable("Duet returned HTTP 404")
+        return original(slug, version, path, token)
+
+    duet.client.page_file = page_file
+    duet.client.artifact["history"].insert(0, "1700000000-0000")
+    duet.sync()
+    assert duet.query(
+        "SELECT version_id, provenance FROM @claude_duet_versions WHERE kind='artifact' AND item_id=%s ORDER BY 1", (SLUG,)
+    ) == [("1700000000-0000", "pages_not_served"), ("1700000001-aaaa", "provider")]
+    duet.client.page_file = Mock(side_effect=Unavailable("Duet returned HTTP 404"))
+    duet.client.artifact = {"live": "1700000009-9999", "history": ["1700000009-9999"]}
+    duet.client.artifact_at = LATER
+    duet.sync()
+    assert "artifact" in duet.errors()[0][0]
+
+
 def test_an_artifact_page_that_fails_its_hash_is_not_stored(duet):
     duet.client.page_file = lambda *_: b"something else"
     duet.sync()

@@ -1710,7 +1710,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Posts and turns. For messages, session_id is the channel and parent_uuid the thread root."
+      "comment": "Posts and turns. A post's session_id is its channel, parent_uuid its thread root."
     },
     {
       "id": "claude_duet_channels",
@@ -1722,7 +1722,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Channel metadata. Includes the last fully imported activity."
+      "comment": "Channels."
     },
     {
       "id": "claude_duet_sessions",
@@ -1734,7 +1734,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Session metadata. Join events by session_id."
+      "comment": "Sessions, by session_id."
     },
     {
       "id": "claude_duet_artifacts",
@@ -1746,7 +1746,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Artifact links. Join by channel and slug."
+      "comment": "Artifact links."
     },
     {
       "id": "claude_duet_tasks",
@@ -1758,7 +1758,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Task history. Join by channel and thread."
+      "comment": "Tasks."
     },
     {
       "id": "claude_duet_routines",
@@ -1770,7 +1770,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Routines: instructions, schedule, last run. is_deleted=1 is gone upstream. Runs are sessions with this routine_id."
+      "comment": "Routines."
     },
     {
       "id": "claude_duet_versions",
@@ -1782,7 +1782,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Every kept version of a routine, channel_settings, artifact, document or memory_note, by kind and item_id. Newest recorded_at is current."
+      "comment": "Past wordings, by kind."
     },
     {
       "id": "claude_duet_files",
@@ -1793,8 +1793,7 @@
       "name": "files",
       "discoverable": true,
       "query_access": "public",
-      "secret": false,
-      "comment": "Attachments, outputs, artifact pages and project files. not_stored_reason says why bytes are missing."
+      "secret": false
     },
     {
       "id": "claude_code_events",
@@ -2429,7 +2428,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Claude Duet sub-agents. parent_tool_use_id is the turn_id of the call that started one."
+      "comment": "Duet sub-agents."
     },
     {
       "id": "ai_conversation_events",
