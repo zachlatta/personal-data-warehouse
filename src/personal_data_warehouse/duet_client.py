@@ -22,10 +22,11 @@ SESSIONS = "/v1/code/sessions"
 ROUTINES = "/v1/code/triggers"
 FRAMES = "/api/frame"
 _ID = r"[a-zA-Z0-9_-]+"
+OUTPUT_ID = rf"{_ID}(?:\.{_ID})?"
 _READ = re.compile(
     rf"/api/(?:account|organizations)|/api/organizations/{_ID}/chat_conversations(?:/{_ID})?"
     rf"|{CHANNELS}(?:/{_ID}(?:/timeline|/threads/{_ID}|/artifacts|/config"
-    rf"|/attachments/{_ID}/content|/attached_outputs/{_ID})?)?"
+    rf"|/attachments/{_ID}/content|/attached_outputs/{OUTPUT_ID})?)?"
     rf"|/v1/code/aibo/channels/{_ID}/tasks|{SESSIONS}(?:/{_ID}(?:/events)?)?|{ROUTINES}(?:/{_ID})?"
     rf"|{FRAMES}/(?:artifacts|versions/{_ID}|{_ID})"
 )
@@ -44,6 +45,10 @@ class Unavailable(ProtocolError):
     """The provider answered that it has no such item, usually because someone deleted it."""
 
 
+class Refused(ProtocolError):
+    """HTTP 400. Duet says this of a deleted thread, but also of any request it no longer understands."""
+
+
 class RateLimited(ProtocolError):
     pass
 
@@ -52,8 +57,8 @@ class InvalidPage(ProtocolError):
     """An unsafe continuation must stop the walk before its checkpoint."""
 
 
-def identifier(value):
-    if not isinstance(value, str) or not re.fullmatch(_ID, value):
+def identifier(value, pattern=_ID):
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
         raise ProtocolError("Missing or invalid Duet identifier")
     return value
 
@@ -117,7 +122,9 @@ class Client:
     def _check(self, status):
         if status == 429:
             raise RateLimited("Duet throttled the poll")
-        if status in (400, 404, 410):
+        if status == 400:
+            raise Refused("Duet returned HTTP 400")
+        if status in (404, 410):
             raise Unavailable(f"Duet returned HTTP {status}")
         if status != 200:
             raise ProtocolError(f"Duet returned HTTP {status}")

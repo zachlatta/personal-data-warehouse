@@ -8,7 +8,29 @@ Search under `agent_session` and open hits with `pdw context`. Start SQL reads a
 The five-minute Dagster job `claude_duet_job` reads each organization over HTTPS
 with redirects disabled. The web app's Duet application header is required.
 Omitting it can return a successful empty channel list even when standalone
-sessions are visible. The client uses GET only and never follows artifact links.
+sessions are visible. The client is `duet_client.py`, which lists every address it
+may ask for. It uses GET, with one exception: the project file listing is offered
+only as a POST, and that request has an empty body and changes nothing. Artifact
+pages are on another host, which gets a page token from the artifact's manifest
+and never the login.
+
+## Starting points
+
+| to find | read |
+| --- | --- |
+| channel posts, standalone chats, work sessions | `marts_ai_conversations.events`, `marts_ai_conversations.sessions` |
+| routines and their runs | `base_claude_duet.routines`, then `base_claude_duet.sessions` on `routine_id` |
+| what a sub-agent did | `marts_ai_conversations.duet_subagents`, then events with `is_sidechain = 1` |
+| instructions, memory notes, documents and artifacts, with earlier versions | `base_claude_duet.versions` by `kind` |
+| files and artifact pages | `marts_files.attachments` with `source = 'claude_duet'` |
+
+The current version of each item:
+
+```sql
+SELECT DISTINCT ON (kind, item_id) kind, item_id, title, content, provenance, recorded_at
+FROM base_claude_duet.versions
+ORDER BY kind, item_id, recorded_at DESC;
+```
 
 ## Login and recovery
 
@@ -75,16 +97,20 @@ account in that Mac's browser. The next run publishes the new login.
   `base_claude_duet.tasks` keeps steps, reports and outcomes. A provider
   snapshot time alone does not count as a task edit. Newly linked threads
   are read even when there is no new channel post.
-  `base_claude_duet.artifacts` holds links. File and audio bytes are outside
-  this import. The importer retains provider text and attachment metadata.
-- `base_claude_duet.sessions` describes both standalone chats and work
-  sessions discovered from channels, messages and tasks. Work events remain
+  `base_claude_duet.artifacts` holds links.
+- `base_claude_duet.sessions` describes standalone chats, work sessions,
+  routine runs and ordinary claude.ai chats. The session listing leaves out
+  routine runs unless the request has `include_trigger_sessions=true`. A
+  session an agent opens for a thread can be missing from the listing and
+  the channel, so its ID and thread root are also read from the answer of the
+  tool that opened it. Work events remain
   available in the event mart. Only standalone conversation turns and
   canonical channel posts become searchable turns. The `agent_session` row
   is always `background`; each turn carries its own tier.
 - `ops.claude_duet_sync_state` records a work session's channel before
   the first session read and checkpoints ascending event pages after insertion.
-  Each poll checks linked sessions independently of channel activity. A new
+  A listed session whose times have not moved costs no request. A linked
+  session outside the listing is checked on every poll. A new
   last-event time resumes the event stream at the committed cursor. An idle
   or archived status change alone only updates metadata.
 - The upstream detector compares the newest channel, task, work session or
@@ -93,6 +119,70 @@ account in that Mac's browser. The next run publishes the new login.
   and is retried next poll. Other readable items continue. Only a missing
   login or rejection at account or organization discovery requires sign-in.
   Rate limits stop the whole poll.
+
+- `ops.claude_duet_checks` holds the last answer about one item. A deleted
+  session or thread is asked for again a day later and is not an error.
+
+## Thinking and sub-agents
+
+- A thinking event's `text` is the reasoning, with role `meta` (`tool` beside a
+  tool call), so it is never a conversation turn. Most are empty at the
+  provider. Claude Code's own thinking stays in `raw_json` only, on purpose.
+- `is_sidechain = 1` marks a sub-agent's event. Its `parent_uuid` is the
+  `turn_id` of the tool call that started the agent. Permission checks name
+  only their agent, so their `parent_uuid` is empty.
+
+## Routines, versions and files
+
+- Routines are listed one owner session at a time. The same request without an
+  owner succeeds with an empty list. A routine missing from the lists is
+  asked for by ID, and only a "not found" marks it `is_deleted = 1`.
+- Only named fields of a routine or a channel's settings are stored. Connector
+  settings, request headers, environment variables and the token hint are
+  dropped, and so is any field added later.
+- `base_claude_duet.versions` gets a row when an item's words or settings
+  change. `provenance` says where the text came from:
+
+| provenance | meaning |
+| --- | --- |
+| `provider` | read from Duet |
+| `tool_result` | an earlier routine wording, from a routine tool's stored answer |
+| `rebuilt` | a memory note replayed from tool calls; its hash equals the provider's version |
+| `read_result` | the text an agent was shown, without a hash to prove it |
+| `not_rebuilt` | a memory note version whose text could not be proved; `content` is empty |
+| `document_text_not_served` | a Claude Docs artifact, whose page is only a shared viewer |
+
+- No address serves memory notes. `/account/` notes are shared and the rest are
+  keyed by channel. An edit made outside a stored session is unseen until an
+  agent next reads the note.
+- Claude Docs text is served only to its own editor. `kind = 'document'` keeps
+  each complete read an agent made. A large document's read is saved to the
+  agent's own disk instead, so it has no row.
+- Artifact pages are checked against the manifest's SHA-256 after the injected
+  runtime script is removed. Older versions have no manifest to check. Files of
+  a shared viewer are skipped.
+- `base_claude_duet.files` keeps attachments, agent outputs and artifact pages
+  in object storage. Project files are listed only (`listing_only`), because
+  opening one is a write request. `claude_duet_file_text` and
+  `claude_duet_file_enrichment` read them through `marts_files.attachments`.
+- Ordinary claude.ai chats on the Duet account have entrypoint `claude_chat`.
+  They use the Duet login and never touch Claude Desktop's.
+- Calls and voice messages have no address the client can read. Approval cards
+  are in the `raw_json` of their channel message.
+
+## Repair
+
+Rows stored under earlier rules get today's from their own `raw_json`. The first
+command counts and the second writes, under the poller's lock:
+
+```bash
+python -m personal_data_warehouse.duet_backfill
+python -m personal_data_warehouse.duet_backfill --apply
+```
+
+Nothing else needs a command: the poll finds whatever is not stored yet.
+
+## Limits
 
 A channel edit that leaves its listing revision unchanged can be missed.
 A truncated response without a continuation fails the import. This client uses

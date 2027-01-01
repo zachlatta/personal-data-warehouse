@@ -11,7 +11,7 @@ import pytest
 
 from personal_data_warehouse import duet_backfill
 from personal_data_warehouse.claude_duet import event_row, sync
-from personal_data_warehouse.duet_client import Client, ProtocolError, RateLimited, Unavailable
+from personal_data_warehouse.duet_client import Client, ProtocolError, RateLimited, Refused, Unavailable
 from personal_data_warehouse.duet_details import note_version, rebuild_notes, routine_record
 from personal_data_warehouse.duet_store import DUET_TABLES
 from tests.test_claude_duet import LATER, WHEN, WorkSample, message
@@ -82,6 +82,7 @@ class DetailSample(WorkSample):
         self.instructions = "Be brief."
         self.chats = []
         self.project = [dict(path="notes/plan.md", name="plan.md", size_bytes=12, modified_at=WHEN)]
+        self.table = "name,value\na,1\n"
         self.page = b"<html><p>First page</p></html>"
         self.artifact = {"live": "1700000001-aaaa", "history": ["1700000001-aaaa"]}
         self.artifact_at = WHEN
@@ -111,7 +112,7 @@ class DetailSample(WorkSample):
         if path.endswith("/content"):
             return {"type": "file", "data": base64.b64encode(b"attached bytes").decode()}
         if "/attached_outputs/" in path:
-            return {"type": "text", "content": "name,value\na,1\n"}
+            return {"type": "text", "content": self.table, "size_bytes": len(self.table)}
         page = super().get(path, org, **params)
         if path.endswith("/channels"):
             page["data"][0]["channel_session_id"] = "cse_owner"
@@ -124,7 +125,7 @@ class DetailSample(WorkSample):
                     "cmsg_files",
                     attachments=[dict(file_id="file_one", filename="photo.png", mime_type="image/png", size_bytes="14")],
                     attached_outputs=[
-                        dict(id="out_one", kind="file", filename="table.csv", path="out/table.csv", size_bytes="9"),
+                        dict(id="out_one.a", kind="file", filename="table.csv", path="out/table.csv", size_bytes="9"),
                         dict(id="out_two", kind="link", href="https://example.com"),
                     ],
                 )
@@ -251,7 +252,7 @@ def test_threads_an_agent_opened_are_read_even_when_nobody_posted(duet):
     opened = [("cse_thread", "cmsg_opened"), ("cse_deleted", "cmsg_deleted")]
     events = []
     for i, (sid, root) in enumerate(opened):
-        events += call(2 + i * 2, "cse_silent", "mcp__hearthbot__start_thread_session", {}, dict(session_id=sid, thread_id=root))
+        events += call(2 + i * 2, "cse_silent", "mcp__hearthbot__start_thread_session", {}, json.dumps(dict(session_id=sid, thread_id=root)) + " Opened.")
     duet.client.runs[0]["channel"] = "chan_test"
     duet.client.events["cse_silent"] += events
     duet.client.threads = {"cmsg_opened": [message("cmsg_opened", author_agent_id="agent_test")]}
@@ -318,6 +319,24 @@ def test_changed_routine_keeps_every_wording_and_a_deleted_one_stays(duet):
     assert not any("trig_daily" in path for path, _ in duet.client.calls)
 
 
+def test_a_request_duet_no_longer_understands_is_an_error_not_a_deletion(duet):
+    duet.sync()
+    duet.client.routines = []
+    original = duet.client.get
+
+    def get(path, org=None, **params):
+        if path.endswith(("/trig_daily", "/cse_work", "/threads/cmsg_root")):
+            raise Refused("Duet returned HTTP 400")
+        return original(path, org, **params)
+
+    duet.client.get = get
+    duet.client.activity = LATER
+    duet.sync()
+    assert duet.query("SELECT is_deleted FROM @claude_duet_routines") == [(0,)]
+    assert not duet.query("SELECT 1 FROM @claude_duet_checks WHERE answer LIKE '%%400'")
+    assert {part.split(" reads")[0] for part in duet.errors()[0][0].split(", ")} == {"routine", "session", "thread"}
+
+
 def test_a_failed_routine_read_does_not_delete_it(duet):
     duet.sync()
     duet.client.routines = []
@@ -342,7 +361,7 @@ def test_routine_settings_that_can_hold_a_credential_are_never_stored(duet):
 def test_earlier_and_deleted_routines_come_back_from_stored_tool_answers(duet):
     old = routine(updated_at="2024-12-01T00:00:00Z", derived_state={"prompt": "The first wording."})
     lost = routine("trig_lost", derived_state={"prompt": "A deleted routine."}, last_run=None)
-    duet.client.events["cse_silent"] += call(2, "cse_silent", "mcp__claude-code-remote__list_triggers", {}, {"data": [old, lost]})
+    duet.client.events["cse_silent"] += call(2, "cse_silent", "mcp__claude-code-remote__list_triggers", {}, json.dumps({"data": [old, lost]}) + "\nTimes are UTC.")
     duet.client.events["cse_silent"] += call(4, "cse_silent", "mcp__claude-code-remote__get_trigger", {}, "not json")
     duet.client.gone = {"trig_lost"}
     duet.sync()
@@ -420,7 +439,7 @@ def test_backfill_gives_old_rows_the_current_labels_once(duet):
 
 def test_files_keep_their_bytes_or_the_reason_there_are_none(duet):
     _ensure_all_source_tables(duet.wh)
-    duet.client.gone = {"out_one"}
+    duet.client.gone = {"out_one.a"}
     duet.sync()
     rows = duet.query(
         """SELECT attachment_id, parent_id, mime_type, is_stored, is_deleted, not_stored_reason, size_bytes
@@ -430,13 +449,56 @@ def test_files_keep_their_bytes_or_the_reason_there_are_none(duet):
         (f"{SLUG}/index.html@1700000001-aaaa", SLUG, "text/html", 1, 0, "", len(duet.client.page)),
         ("chan_test:notes/plan.md", "chan_test", "text/markdown", 0, 0, "listing_only", 12),
         ("file_one", "cmsg_files", "image/png", 1, 0, "", 14),
-        ("out_one", "cmsg_files", "text/csv", 0, 0, "Duet returned HTTP 404", 9),
+        ("out_one.a", "cmsg_files", "text/csv", 0, 0, "Duet returned HTTP 404", 9),
     ]
     assert b"attached bytes" in duet.files.stored.values()
+    # A missing file is asked for again a day later, not on every poll.
+    duet.client.calls.clear()
+    duet.client.gone = set()
+    duet.sync()
+    missing = "SELECT storage_file_id = '' FROM @claude_duet_files WHERE kind='output'"
+    assert duet.query(missing) == [(True,)]
     duet.client.project = []
     duet.later()
     duet.sync()
+    assert duet.query(missing) == [(False,)]
     assert duet.query("SELECT is_deleted FROM @claude_duet_files WHERE kind='project_file'") == [(1,)]
+
+
+def test_a_project_file_named_by_a_message_keeps_each_version_it_is_seen_in(duet):
+    duet.client.project = [dict(path="out/table.csv", name="table.csv", size_bytes=15, modified_at=WHEN)]
+    duet.sync()
+    duet.client.table = "name,value\na,2\n"
+    duet.client.project[0]["modified_at"] = LATER
+    duet.later()
+    duet.sync()
+    stored = "SELECT version_id, content_sha256, is_deleted FROM @claude_duet_files WHERE kind='project_file' ORDER BY 1"
+    hashes = [sha256(t.encode()).hexdigest() for t in ("name,value\na,1\n", "name,value\na,2\n")]
+    assert duet.query(stored) == [(WHEN, hashes[0], 0), (LATER, hashes[1], 0)]
+    listing, duet.client.project = duet.client.project, []
+    duet.later()
+    duet.sync()
+    assert [row[2] for row in duet.query(stored)] == [1, 1]
+    duet.client.project = listing
+    duet.later()
+    duet.sync()
+    assert [row[2] for row in duet.query(stored)] == [0, 0]
+
+
+def test_a_cut_off_file_is_retried_not_stored(duet):
+    original = duet.client.get
+
+    def get(path, org=None, **params):
+        page = original(path, org, **params)
+        return page | {"size_bytes": 99} if "/attached_outputs/" in path else page
+
+    duet.client.get = get
+    duet.sync()
+    assert not duet.query("SELECT 1 FROM @claude_duet_files WHERE kind='output'")
+    assert "file" in duet.errors()[0][0]
+    duet.client.get = original
+    duet.sync()
+    assert duet.query("SELECT size_bytes FROM @claude_duet_files WHERE kind='output'") == [(15,)]
 
 
 def test_a_broken_file_store_does_not_stop_the_conversations(duet):
@@ -618,7 +680,7 @@ def test_unlisted_addresses_are_refused(path):
 
 def test_a_page_host_answer_is_checked_like_any_other(monkeypatch):
     monkeypatch.setattr("personal_data_warehouse.duet_client.time.sleep", lambda _: None)
-    for status, error in ((302, ProtocolError), (403, ProtocolError), (404, Unavailable), (429, RateLimited)):
+    for status, error in ((302, ProtocolError), (400, Refused), (403, ProtocolError), (404, Unavailable), (429, RateLimited)):
         pages = Mock()
         pages.get.return_value = answer(status=status)
         with pytest.raises(error):

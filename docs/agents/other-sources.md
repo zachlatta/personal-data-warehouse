@@ -180,7 +180,7 @@ GROUP BY 1, 2, 3, 4 ORDER BY i.posted_at DESC LIMIT 20;
 **Start at `marts_files.attachments`**: one conformed row per attachment from every source
 that exposes attachment bytes or a retrievable provider URL — `base_gmail.attachments`,
 `base_whatsapp.media_items`, `base_apple_messages.attachments`,
-`base_apple_notes.attachments`, and `base_slack.files` — with `source`,
+`base_apple_notes.attachments`, `base_claude_duet.files` and `base_slack.files` — with `source`,
 `parent_id` (the message or note), `attachment_id`, `filename`, `mime_type`, `size_bytes`,
 `content_sha256`, `is_stored` (bigint 0/1: the bytes are in the object store, even when the
 app has since removed its own copy), `not_stored_reason`, `is_deleted`, `occurred_at` and the

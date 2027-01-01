@@ -20,6 +20,7 @@ from personal_data_warehouse.agent_sessions_drive_ingest import claude_desktop_e
 from personal_data_warehouse.duet_client import (
     CHANNELS,
     FRAMES,
+    OUTPUT_ID,
     ROUTINES,
     ProtocolError,
     Unavailable,
@@ -88,20 +89,21 @@ def sync(wh, client, org, account, channels, known, observation, files):
             store.record_answer(wh, org, "tool_calls", newest)
     for channel in channels:
         cid = identifier(channel["id"])
-        if store.recent(answers, "settings:" + cid, SLOW_HOURS):
-            continue
-        failures = observation.errors.total()
-        with observation.detail("channel settings"):
-            import_settings(wh, client, org, cid)
-        with observation.detail("project files"):
-            import_project_files(wh, client, org, account, cid)
-        if observation.errors.total() == failures:
-            store.record_answer(wh, org, "settings:" + cid, "read")
+        if not store.recent(answers, "settings:" + cid, SLOW_HOURS):
+            with observation.detail("channel settings"):
+                import_settings(wh, client, org, cid)
+                store.record_answer(wh, org, "settings:" + cid, "read")
     if files is None:
         return
     # Opened last: a broken file store must not stop anything above from landing.
     files = files()
-    import_files(wh, client, org, account, files, observation)
+    import_files(wh, client, org, account, files, answers, observation)
+    for channel in channels:
+        cid = channel["id"]
+        if not store.recent(answers, "files:" + cid, SLOW_HOURS):
+            with observation.detail("project files"):
+                import_project_files(wh, client, org, account, cid, files)
+                store.record_answer(wh, org, "files:" + cid, "read")
     import_artifacts(wh, client, org, account, files, answers, observation)
 
 
@@ -224,7 +226,7 @@ def recorded_routines(wh):
     states = []
     for call in store.tool_results(wh, r"^mcp__claude-code-remote__(list|get|create|update|delete)_triggers?$"):
         try:
-            answer = json.loads(call["result"])
+            answer = store.leading_json(call["result"])
             found = answer.get("data") or [answer.get("trigger")]
             for routine in found:
                 record = routine_record(routine)
@@ -382,7 +384,7 @@ def import_documents(wh, org):
     for call in store.tool_results(wh, r"^mcp__Claude_Docs__read$"):
         try:
             slug, node = identifier(call["call"]["container"]["id"]), call["call"]["ref"]["id"]
-            answer, _ = json.JSONDecoder().raw_decode(call["result"])
+            answer = store.leading_json(call["result"])
             data = answer["data"]
             if data["complete"] is not True or not data["xml"].startswith("<doc "):
                 continue
@@ -417,31 +419,46 @@ def import_settings(wh, client, org, cid):
     )
 
 
-def import_project_files(wh, client, org, account, cid):
+def import_project_files(wh, client, org, account, cid, files):
+    """List a project's files, and read each one that a message also offers as an output.
+
+    Opening a project file is a write request, so a file no message names is
+    listed only. An output's address always serves the file as it is now, which
+    is why a changed file is read again and kept as another version.
+    """
     answer = client.project_files(org, cid)
     listing = objects(answer["files"])
     if answer.get("has_more") or answer.get("truncated") or answer.get("next_cursor"):
         raise ProtocolError("Truncated Duet file listing")
-    present = set()
+    outputs = store.outputs(wh, cid)
+    done = store.file_versions(wh, org, "project_file")
     for item in listing:
-        file_id = f"{cid}:{item['path']}"
-        present.add(file_id)
-        write_file(
-            wh,
-            org,
-            item,
+        path, changed = item["path"], str(item["modified_at"])
+        file_id = f"{cid}:{path}"
+        fields = dict(
             kind="project_file",
             file_id=file_id,
             account=account,
             channel_id=cid,
             parent_id=cid,
             filename=item.get("name") or "",
-            path=item["path"],
+            path=path,
             size_bytes=int(item.get("size_bytes") or 0),
-            created_at=moment(item.get("modified_at")),
-            not_stored_reason="listing_only",
+            created_at=moment(changed),
         )
-    store.retire_files(wh, org, "project_file", cid, present)
+        if (file_id, changed) in done:
+            store.restore_file(wh, org, file_id)
+            continue
+        try:
+            if path not in outputs:
+                raise Unavailable("listing_only")
+            kept = read_output(client, org, cid, outputs[path], fields["filename"], files)
+        except Unavailable:
+            write_file(wh, org, item, **fields, not_stored_reason="listing_only")
+            continue
+        write_file(wh, org, item, **(fields | kept), version_id=changed)
+        store.forget_listing(wh, org, file_id)
+    store.retire_files(wh, org, "project_file", cid, [f"{cid}:{item['path']}" for item in listing])
 
 
 # File bytes
@@ -474,47 +491,59 @@ def keep_bytes(files, data, filename, mime):
     return {"content_sha256": digest, "size_bytes": len(data)} | {k: stored[k] for k in keys}
 
 
-def import_files(wh, client, org, account, files, observation):
+def import_files(wh, client, org, account, files, answers, observation):
     for found in store.unread_files(wh, org):
+        check = f"file:{found['kind']}/{found['file_id']}"
+        if store.recent(answers, check, 24):
+            continue
         with observation.detail("file"):
-            item = found["item"]
-            route = "attached_outputs" if found["kind"] == "output" else "attachments"
-            path = f"{CHANNELS}/{identifier(found['channel_id'])}/{route}/{identifier(found['file_id'])}"
+            item, cid, file_id = found["item"], identifier(found["channel_id"]), found["file_id"]
             filename = item.get("filename") or ""
-            mime = item.get("mime_type") or mimetypes.guess_type(filename)[0] or ""
             fields = dict(
                 kind=found["kind"],
-                file_id=found["file_id"],
+                file_id=file_id,
                 account=account,
-                channel_id=found["channel_id"],
+                channel_id=cid,
                 parent_id=found["message_id"],
                 filename=filename,
                 path=item.get("path") or "",
-                mime_type=mime,
+                mime_type=item.get("mime_type") or "",
                 size_bytes=int(item.get("size_bytes") or 0),
                 created_at=found["occurred_at"],
             )
             try:
-                answer = client.get(path + ("" if found["kind"] == "output" else "/content"), org)
+                if found["kind"] == "output":
+                    kept = read_output(client, org, cid, file_id, filename, files)
+                else:
+                    answer = client.get(f"{CHANNELS}/{cid}/attachments/{identifier(file_id)}/content", org)
+                    kept = keep_answer(answer, filename, files)
             except Unavailable as gone:
                 write_file(wh, org, item, **fields, not_stored_reason=str(gone))
+                store.record_answer(wh, org, check, str(gone))
                 continue
-            data = file_bytes(answer)
-            if data is None:
-                write_file(wh, org, item, **fields, not_stored_reason="provider says " + str(answer.get("type")))
-                continue
-            write_file(wh, org, item, **(fields | keep_bytes(files, data, filename, mime)))
+            write_file(wh, org, item, **(fields | kept))
+
+
+def read_output(client, org, cid, output, filename, files):
+    path = f"{CHANNELS}/{cid}/attached_outputs/{identifier(output, OUTPUT_ID)}"
+    return keep_answer(client.get(path, org), filename, files)
+
+
+def keep_answer(answer, filename, files):
+    data = file_bytes(answer)
+    if int(answer.get("size_bytes") or len(data)) != len(data):
+        raise ProtocolError("Incomplete Duet file")
+    mime = answer.get("mime_type") or mimetypes.guess_type(filename)[0] or ""
+    return {"mime_type": mime} | keep_bytes(files, data, filename, mime)
 
 
 def file_bytes(answer):
     if isinstance(answer.get("data"), str):
         return base64.b64decode(answer["data"], validate=True)
     if answer.get("type") == "text" and isinstance(answer.get("content"), str):
-        if answer.get("truncated"):
-            raise ProtocolError("Truncated Duet file")
         return answer["content"].encode()
-    if answer.get("type") in ("unavailable", "too_large", "unsupported"):
-        return None
+    if answer.get("type") == "unavailable":
+        raise Unavailable("Duet says this file is unavailable")
     raise ProtocolError("Unexpected Duet file")
 
 

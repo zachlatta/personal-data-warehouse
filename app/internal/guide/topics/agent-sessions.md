@@ -130,8 +130,12 @@ root (itself on a root). Use `self,background` for the owner's conversation and 
 `direct` for other human participants. Context pages the channel. Standalone sessions
 use the provider session ID. For work behind a channel, join
 `base_claude_duet.sessions` on `channel_id` and read those session IDs in the event
-mart. Wakes and posting tools stay there to avoid duplicate search hits. Attachment
-metadata and artifact links are retained without file bytes.
+mart. Wakes and posting tools stay there to avoid duplicate search hits.
+`base_claude_duet.routines` holds scheduled routines (runs: `sessions.routine_id`),
+`marts_ai_conversations.duet_subagents` who did sub-agent work, and
+`base_claude_duet.versions` every version of routine and channel instructions, memory
+notes, documents and artifacts (`kind`; newest `recorded_at` is current). Files are in
+`marts_files.attachments`. Thinking is `subtype = 'thinking'`, role `meta`.
 
 **Muse** (Meta's hosted personal agent) writes its own background loops — self-improvement,
 the hourly feed, cron and verification workers — on the same user channel Zach types

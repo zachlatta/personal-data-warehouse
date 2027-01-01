@@ -84,7 +84,7 @@ and state the window and freshness.
   images, from the phone) and `base_mac_screenshots.files` (the screenshots taken on the
   Macs). Search scope `photos` (`self`).
 - `marts_files.attachments` — one conformed row per attachment from Gmail, WhatsApp,
-  iMessage, Android texts, Apple Notes and Slack, with `content_sha256`, `is_stored`,
+  iMessage, Android texts, Apple Notes, Claude Duet and Slack, with `content_sha256`, `is_stored`,
   `not_stored_reason` and the `storage_*` columns; enrichment text in `derived_enrichment.file_attachment_enrichments`.
   Bytes: {{if .CLI}}`pdw call get_object --data '{"storage_file_id": "<id>"}'`{{else}}`get_object` with the `storage_file_id`{{end}} (a Slack `F…` file id works directly).
   Fetch the returned `download_url` with `curl`, the Python requests library or `wget`, not Python's
@@ -377,7 +377,9 @@ metadata and thread messages live in `base_intelligence.bots`,
 For Claude Duet, filter the AI marts to `source = 'claude_duet'`. Channel posts and
 standalone chats are searchable under `agent_session`. See `base_claude_duet.channels`,
 `base_claude_duet.tasks`, `base_claude_duet.artifacts` and `base_claude_duet.sessions`
-for channel details, task progress, artifact links and work sessions.
+for channel details, task progress, artifact links and work sessions, and
+`base_claude_duet.routines`, `base_claude_duet.versions` and `base_claude_duet.files` for
+routines, earlier versions of anything editable, and files.
 
 Channels, where Zach and the bots talk by topic, is `marts_ai_conversations.bot_channel_messages`
 (posts) and `marts_ai_conversations.bot_channel_topics` (state and decision); raw

@@ -45,8 +45,9 @@ def pages(wh, size):
 
 def repaired(row):
     session = {"id": row["session_id"], "title": row["session_title"]}
-    new = redact_row(event_row(json.loads(row["raw_json"]), session, row["account"], row["linked"]))
-    return {k: new[k] for k in _FIELDS}
+    new = event_row(json.loads(row["raw_json"]), session, row["account"], row["linked"])
+    # raw_json was masked when it was stored, so only the rebuilt fields need the masker.
+    return redact_row({k: new[k] for k in _FIELDS})
 
 
 def backfill(wh, *, apply=False, size=1000):

@@ -403,6 +403,11 @@ def tool_results(wh, pattern):
             yield dict(row, call=call, result="".join(text))
 
 
+def leading_json(text):
+    """A tool's JSON answer. The provider often adds a note for the agent after it."""
+    return json.JSONDecoder().raw_decode(text)[0]
+
+
 def routine_ids(wh, org):
     """Every routine seen here, with whether it is already known to be deleted."""
     return dict(
@@ -430,7 +435,7 @@ def retire_routine(wh, org, routine):
 
 
 def unread_files(wh, org):
-    """Files named by stored channel messages that have no claude_duet_files row yet."""
+    """Files named by stored channel messages whose bytes are not stored."""
     return wh._query_dicts(
         """
         SELECT DISTINCT ON (kind, file_id) kind, file_id, channel_id, message_id, occurred_at, item
@@ -449,7 +454,8 @@ def unread_files(wh, org):
         ) named
         WHERE file_id <> '' AND (kind = 'attachment' OR item->>'kind' = 'file')
           AND NOT EXISTS (SELECT 1 FROM @claude_duet_files f
-                          WHERE f.org_id = %s AND f.kind = named.kind AND f.file_id = named.file_id)
+                          WHERE f.org_id = %s AND f.kind = named.kind AND f.file_id = named.file_id
+                            AND f.storage_file_id <> '')
         ORDER BY kind, file_id, occurred_at
     """,
         (org, org),
@@ -471,7 +477,7 @@ def retire_files(wh, org, kind, channel, present):
         UPDATE @claude_duet_files SET is_deleted=1, ingested_at=now()
         WHERE org_id=%s AND kind=%s AND channel_id=%s AND is_deleted=0 AND NOT file_id = ANY(%s)
     """,
-        (org, kind, channel, sorted(present)),
+        (org, kind, channel, present),
     )
 
 
@@ -503,3 +509,41 @@ def routine_runs(wh, org):
 
 def newest_event(wh):
     return str(wh._query("SELECT max(ingested_at) FROM @claude_duet_events")[0][0])
+
+
+def outputs(wh, channel):
+    """The newest output address of each project file that a message in the channel names."""
+    return dict(
+        wh._query(
+            """
+        SELECT DISTINCT ON (item->>'path') item->>'path', item->>'id'
+        FROM @claude_duet_events e
+        CROSS JOIN LATERAL json_array_elements(e.raw_json::json->'attached_outputs') AS item
+        WHERE e.session_id=%s AND e.event_type='channel_message' AND e.raw_json LIKE '%%"attached_outputs":[{%%'
+          AND item->>'kind' = 'file' AND item->>'path' <> ''
+        ORDER BY item->>'path', e.occurred_at DESC, item->>'id'
+    """,
+            (channel,),
+        )
+    )
+
+
+def restore_file(wh, org, file_id):
+    """A file that was deleted and is listed again unchanged."""
+    wh._command(
+        """
+        UPDATE @claude_duet_files SET is_deleted=0, ingested_at=now()
+        WHERE org_id=%s AND kind='project_file' AND file_id=%s AND is_deleted=1
+    """,
+        (org, file_id),
+    )
+
+
+def forget_listing(wh, org, file_id):
+    """Drop the placeholder of a file that now has a stored version."""
+    wh._command(
+        """
+        DELETE FROM @claude_duet_files WHERE org_id=%s AND kind='project_file' AND file_id=%s AND version_id=''
+    """,
+        (org, file_id),
+    )

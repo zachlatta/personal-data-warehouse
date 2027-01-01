@@ -10,7 +10,6 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-import json
 import logging
 from pathlib import Path
 import traceback
@@ -31,6 +30,7 @@ from personal_data_warehouse.duet_client import (
     LoginRequired,
     ProtocolError,
     RateLimited,
+    Refused,
     Unavailable,
     identifier,
     objects,
@@ -383,7 +383,11 @@ def import_channel(wh, client, org, account, owner, summary, changed, links, obs
         with observation.resource("thread"):
             try:
                 collect("/threads/" + identifier(root))
-            except Unavailable as gone:
+            except (Refused, Unavailable) as gone:
+                # Only a thread named by a tool's answer alone may be missing. One
+                # with known posts must not go quiet because the request changed.
+                if root not in opened:
+                    raise
                 store.record_answer(wh, org, item, str(gone))
     if messages:
         previous = store.message_sequences(wh, cid)
@@ -416,7 +420,7 @@ def opened_threads(wh):
     """
     for call in store.tool_results(wh, r"^mcp__hearthbot__start_thread_session$"):
         try:
-            answer = json.loads(call["result"])
+            answer = store.leading_json(call["result"])
             sid, root = identifier(answer["session_id"]), identifier(answer["thread_id"])
         except (ValueError, KeyError, TypeError, ProtocolError):
             continue
