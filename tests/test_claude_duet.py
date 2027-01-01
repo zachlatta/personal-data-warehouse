@@ -24,8 +24,8 @@ WHEN = "2025-01-01T00:00:00Z"
     [
         (301, ProtocolError),
         (307, ProtocolError),
-        (401, LoginRequired),
-        (403, LoginRequired),
+        (401, ProtocolError),
+        (403, ProtocolError),
         (429, RateLimited),
     ],
 )
@@ -38,6 +38,7 @@ def test_redirect_response_is_blocked_and_never_followed(status, error):
     with pytest.raises(error) as caught:
         client.get("/v1/code/channels", "org_test")
     assert "example" not in str(caught.value)
+    assert not isinstance(caught.value, LoginRequired)
     transport.get.assert_called_once()
     args, kwargs = transport.get.call_args
     assert args == ("https://claude.ai/v1/code/channels",)
@@ -210,8 +211,12 @@ def test_missing_login_rotation_and_empty_orgs(warehouse):
     warehouse._command("UPDATE @claude_duet_credentials SET session_key='synthetic'")
     sample = Sample()
     sample.organizations = []
-    with pytest.raises(LoginRequired):
+    with pytest.raises(ProtocolError) as err:
         poll(warehouse, factory=lambda key: sample)
+    assert not isinstance(err.value, LoginRequired)
+    assert warehouse._query("SELECT status FROM @claude_duet_credentials") == [("error",)]
+    with pytest.raises(LoginRequired):
+        poll(warehouse, factory=Mock(side_effect=LoginRequired()))
     row = warehouse._query_dicts("SELECT * FROM @claude_duet_credentials")[0]
     assert row["status"] == "action_required"
     assert should_wait(row)
@@ -448,3 +453,250 @@ def test_new_org_and_reply_without_reimporting_quiet_channels(warehouse):
     sample.paths.clear()
     sync(warehouse, sample)
     assert not any(path.endswith("/timeline") for path in sample.paths)
+
+
+LATER = "2025-01-01T05:00:00Z"
+
+
+class WorkSample(Sample):
+    def __init__(self):
+        super().__init__()
+        self.fail = False
+        self.work_at = self.task_at = self.as_of = WHEN
+        self.status = "idle"
+        self.broken = ""
+        self.failure = ProtocolError("Duet returned HTTP 404")
+        self.calls = []
+
+    def get(self, path, org=None, **params):
+        self.calls.append((path, params.get("cursor")))
+        if self.broken and path.endswith(self.broken):
+            raise self.failure
+        if path.endswith("/chan_next"):
+            return {"channel": {"id": "chan_next"}}
+        if "/chan_next/" in path:
+            if path.endswith("/tasks"):
+                return {"tasks": []}
+            if path.endswith("/timeline"):
+                return {"data": [message("cmsg_next", author_session_id="cse_next")]}
+            return {"data": []}
+        for sid in ("cse_work", "cse_next", "cse_new"):
+            if path.endswith("/" + sid):
+                return {"response_shape": {"id": sid, "last_event_at": self.work_at, "status": self.status}}
+            if path.endswith("/" + sid + "/events"):
+                n = 2 if params.get("cursor") else 1
+                return {
+                    "data": [
+                        dict(
+                            event_id=f"{sid}_{n}",
+                            sequence_num=str(n),
+                            event_type="assistant",
+                            created_at=self.work_at,
+                            payload={"message": {"content": "Example work"}},
+                        )
+                    ],
+                    "resume_cursor": f"resume_{n}",
+                }
+        page = super().get(path, org, **params)
+        if path.endswith("/channels"):
+            page["data"].append(dict(id="chan_next", last_activity_at=WHEN))
+        if path.endswith("/timeline"):
+            page["data"].append(message("cmsg_work", author_session_id="cse_work"))
+            if self.activity != WHEN:
+                page["data"].append(message("cmsg_new", author_session_id="cse_new"))
+        if path.endswith("/tasks"):
+            task = page["tasks"][0]
+            task["updated_at"] = self.task_at
+            task["data"].update(done=self.task_at != WHEN, threadState={"asOf": self.as_of})
+        return page
+
+
+def test_quiet_channel_work_task_and_new_post(warehouse):
+    _ensure_all_source_tables(warehouse)
+    client = WorkSample()
+    sync(warehouse, client)
+
+    def versions():
+        return [
+            warehouse._query(f"SELECT xmin::text FROM @claude_duet_{t} ORDER BY 1")
+            for t in ("channels", "events", "sessions", "tasks", "artifacts")
+        ]
+
+    initial = versions()
+    client.as_of = LATER
+    client.calls.clear()
+    sync(warehouse, client)
+    assert versions() == initial
+    assert len(client.calls) == 8
+    assert not any(p.endswith(("/timeline", "/events")) for p, _ in client.calls)
+    client.status = "archived"
+    sync(warehouse, client)
+    assert not any(p.endswith("/events") for p, _ in client.calls)
+    client.work_at = LATER
+    sync(warehouse, client)
+    assert ("/v1/code/sessions/cse_work/events", "resume_1") in client.calls
+    assert warehouse._query("SELECT count(*) FROM @claude_duet_events WHERE event_uuid='cse_work_2'") == [
+        (1,)
+    ]
+    assert not any(p.endswith("/timeline") for p, _ in client.calls)
+    client.task_at = "2025-01-02T00:00:00Z"
+    sync(warehouse, client)
+    assert warehouse._query("SELECT status FROM @claude_duet_tasks") == [("done",)]
+    assert warehouse._query(
+        "SELECT status FROM @marts_ops_source_upstream_health WHERE pipeline='claude_duet'"
+    ) == [("ok",)]
+    warehouse._command("DELETE FROM @claude_duet_tasks")
+    assert warehouse._query(
+        "SELECT status FROM @marts_ops_source_upstream_health WHERE pipeline='claude_duet'"
+    ) == [("failing",)]
+    client.activity = LATER
+    sync(warehouse, client)
+    assert ("/v1/code/channels/chan_test/timeline", None) in client.calls
+    assert warehouse._query("SELECT channel_id FROM @claude_duet_sessions WHERE session_id='cse_new'") == [
+        ("chan_test",)
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ProtocolError("Duet returned HTTP 404"),
+        LoginRequired("forbidden"),
+        ProtocolError("Duet transport failure"),
+    ],
+)
+def test_session_failure_retries_without_blocking_other_sources(warehouse, failure, caplog):
+    _ensure_all_source_tables(warehouse)
+    warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('synthetic')")
+    client = WorkSample()
+    client.failure = failure
+    client.broken = "/cse_work"
+    poll(warehouse, lambda _: client)
+    assert "session" in caplog.text
+    assert "cse_work" not in caplog.text
+    assert warehouse._query("SELECT status FROM @claude_duet_credentials") == [("ok",)]
+    assert warehouse._query("SELECT count(*) FROM @claude_duet_channels") == [(2,)]
+    assert warehouse._query("SELECT session_id FROM @claude_duet_sessions ORDER BY 1") == [
+        ("cse_next",),
+        ("cse_test",),
+    ]
+    client.broken = ""
+    client.calls.clear()
+    poll(warehouse, lambda _: client)
+    assert not any(p.endswith("/timeline") for p, _ in client.calls)
+    assert warehouse._query("SELECT count(*) FROM @claude_duet_events WHERE event_uuid='cse_work_1'") == [
+        (1,)
+    ]
+    client.work_at = LATER
+    client.broken = "/cse_work/events"
+    poll(warehouse, lambda _: client)
+    assert warehouse._query(
+        "SELECT page_cursor FROM @claude_duet_sync_state WHERE session_id='cse_work'"
+    ) == [("resume_1",)]
+    assert warehouse._query(
+        "SELECT status FROM @marts_ops_source_upstream_health WHERE pipeline='claude_duet'"
+    ) == [("failing",)]
+    client.broken = ""
+    poll(warehouse, lambda _: client)
+    assert warehouse._query(
+        "SELECT status FROM @marts_ops_source_upstream_health WHERE pipeline='claude_duet'"
+    ) == [("ok",)]
+    assert warehouse._query(
+        "SELECT page_cursor FROM @claude_duet_sync_state WHERE session_id='cse_work'"
+    ) == [("resume_2",)]
+
+
+@pytest.mark.parametrize(
+    "path", ["/channels", "/chan_test/tasks", "/threads/cmsg_root", "/chan_test/artifacts"]
+)
+def test_resource_forbidden_is_not_auth_rejection(warehouse, path):
+    warehouse.ensure_agent_sessions_tables()
+    warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('synthetic')")
+    client = WorkSample()
+    client.broken = path
+    client.failure = LoginRequired("forbidden")
+    poll(warehouse, lambda _: client)
+    assert warehouse._query("SELECT status FROM @claude_duet_credentials") == [("ok",)]
+    assert warehouse._query("SELECT count(*) FROM @claude_duet_sessions WHERE session_id='cse_test'") == [
+        (1,)
+    ]
+    if path != "/channels":
+        assert warehouse._query(
+            "SELECT count(*) FROM @claude_duet_channels WHERE channel_id='chan_next'"
+        ) == [(1,)]
+    client.broken = ""
+    poll(warehouse, lambda _: client)
+    assert warehouse._query("SELECT count(*) FROM @claude_duet_events WHERE event_uuid='cmsg_peer'") == [(1,)]
+    assert warehouse._query("SELECT count(*) FROM @claude_duet_tasks") == [(1,)]
+
+
+@pytest.mark.parametrize("path", ["/api/account", "/api/organizations"])
+@pytest.mark.parametrize("status", [401, 403])
+def test_account_rejection_requires_action(warehouse, path, status, monkeypatch):
+    warehouse.ensure_agent_sessions_tables()
+    warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('synthetic')")
+    transport = Mock()
+    identity = SimpleNamespace(
+        status_code=200, text="{}", json=lambda: {"tagged_id": "me", "email_address": "test@example.com"}
+    )
+    transport.get.side_effect = ([identity] if path.endswith("organizations") else []) + [
+        SimpleNamespace(status_code=status)
+    ]
+    monkeypatch.setattr("personal_data_warehouse.claude_duet.time.sleep", lambda _: None)
+    with pytest.raises(LoginRequired):
+        poll(warehouse, lambda key: Client(key, transport=transport))
+    assert transport.get.call_args.args[0] == "https://claude.ai" + path
+    assert warehouse._query("SELECT status FROM @claude_duet_credentials") == [("action_required",)]
+
+
+def test_incomplete_new_task_thread_on_quiet_channel_is_retried(warehouse):
+    warehouse.ensure_agent_sessions_tables()
+    client = WorkSample()
+    sync(warehouse, client)
+    original = client.get
+    interrupted = True
+
+    def get(path, org=None, **params):
+        if path.endswith("/threads/cmsg_task"):
+            if not params.get("cursor"):
+                return {"data": [message("cmsg_task")], "next_cursor": "next"}
+            if interrupted:
+                raise TimeoutError()
+            return {"data": [message("cmsg_answer", thread_root_id="cmsg_task")]}
+        page = original(path, org, **params)
+        if path.endswith("/chan_test/tasks"):
+            page["tasks"][0]["data"]["threadRootId"] = "cmsg_task"
+        return page
+
+    client.get = get
+    sync(warehouse, client)
+    interrupted = False
+    sync(warehouse, client)
+    assert warehouse._query("SELECT count(*) FROM @claude_duet_events WHERE parent_uuid='cmsg_task'") == [
+        (2,)
+    ]
+
+
+def test_sla_compares_latest_work_with_its_own_completed_import(warehouse):
+    _ensure_all_source_tables(warehouse)
+    client = WorkSample()
+    sync(warehouse, client)
+    original = client.get
+
+    def get(path, org=None, **params):
+        result = original(path, org, **params)
+        if path.endswith("/cse_work"):
+            result["response_shape"]["last_event_at"] = LATER
+        return result
+
+    client.get = get
+    sync(warehouse, client)
+    health = """SELECT upstream_newest_id,status FROM @marts_ops_source_upstream_health
+                WHERE pipeline='claude_duet'"""
+    assert warehouse._query(health) == [("cse_work", "ok")]
+    warehouse._command(
+        "UPDATE @claude_duet_sessions SET last_event_at=%s WHERE session_id='cse_work'", (WHEN,)
+    )
+    assert warehouse._query(health) == [("cse_work", "failing")]
+    sync(warehouse, client)
+    assert warehouse._query(health) == [("cse_work", "ok")]

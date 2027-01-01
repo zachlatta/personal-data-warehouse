@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import logging
@@ -16,7 +18,6 @@ from personal_data_warehouse.agent_sessions_drive_ingest import (
     claude_code_event_row,
     raw_json,
 )
-from personal_data_warehouse.source_sla import record_upstream_observation
 from personal_data_warehouse_claude_desktop.api import DEFAULT_IMPERSONATE
 
 _CHANNELS = "/v1/code/channels"
@@ -38,6 +39,10 @@ class LoginRequired(ProtocolError):
 
 class RateLimited(ProtocolError):
     pass
+
+
+class InvalidPage(ProtocolError):
+    """An unsafe continuation must stop the walk before its checkpoint."""
 
 
 def identifier(value):
@@ -88,7 +93,7 @@ class Client:
         except requests.exceptions.RequestException:
             raise ProtocolError("Duet transport failure") from None
         status = response.status_code
-        if status in (401, 403):
+        if status in (401, 403) and path in ("/api/account", "/api/organizations"):
             raise LoginRequired(store.HINT)
         if status == 429:
             raise RateLimited("Duet throttled the poll")
@@ -109,25 +114,25 @@ class Client:
             seen.add(token)
             page = self.get(path, org, limit=limit, **params)
             if not isinstance(page, dict):
-                raise ProtocolError("Expected a Duet page")
+                raise InvalidPage("Expected a Duet page")
             rows = objects(page.get(field))
             received += len(rows)
             following = page.get("next_cursor")
             for key in ("next_cursor", "resume_cursor"):
                 token = page.get(key)
                 if token is not None and (not isinstance(token, str) or not token.strip()):
-                    raise ProtocolError("Invalid Duet cursor")
+                    raise InvalidPage("Invalid Duet cursor")
             if following and (not isinstance(following, str) or following in seen or not rows):
-                raise ProtocolError("Invalid Duet continuation")
+                raise InvalidPage("Invalid Duet continuation")
             if not following and (page.get("truncated") or page.get("has_more")):
-                raise ProtocolError("Truncated Duet listing")
+                raise InvalidPage("Truncated Duet listing")
             if not following and path.endswith("/artifacts") and page.get("total", received) != received:
-                raise ProtocolError("Incomplete Duet artifact listing")
+                raise InvalidPage("Incomplete Duet artifact listing")
             yield page
             if not following:
                 return
             params["cursor"] = following
-        raise ProtocolError("Duet page budget exceeded")
+        raise InvalidPage("Duet page budget exceeded")
 
 
 def timestamp(value):
@@ -243,25 +248,70 @@ def event_row(event, session, account, linked):
     return row
 
 
-def import_session(wh, client, org, account, channel, sid, known):
+class Observation:
+    """One organization per poll. Record new high water marks before importing them."""
+
+    def __init__(self, wh, org):
+        self.wh = wh
+        self.org = org
+        self.newest = None
+        self.item = ""
+        self.errors = Counter()
+
+    def observe(self, item, stamp):
+        if self.newest is None or stamp > self.newest:
+            self.newest, self.item = stamp, item
+            self.record()
+
+    def record(self):
+        self.wh.record_source_upstream_observation(
+            pipeline="claude_duet",
+            scope=self.org,
+            upstream_newest_at=self.newest,
+            upstream_newest_id=self.item,
+            read_error=", ".join(f"{kind} reads failed: {count}" for kind, count in self.errors.items()),
+        )
+
+    @contextmanager
+    def resource(self, kind):
+        try:
+            yield
+        except (RateLimited, InvalidPage):
+            raise
+        except (ProtocolError, requests.exceptions.RequestException, TimeoutError):
+            # Account authentication already succeeded. Do not log URLs, identifiers or bodies.
+            self.errors[kind] += 1
+            logging.getLogger(__name__).warning("Duet %s read failed. Retrying on next poll.", kind)
+            self.record()
+
+
+def session_activity(session):
+    return timestamp(session["last_event_at"]) if session.get("last_event_at") else activity(session)
+
+
+def import_session(wh, client, org, account, channel, sid, known, observation):
     path = _SESSIONS + "/" + identifier(sid)
     detail = client.get(path, org, omit_bound_device="true")
     session = detail.get("response_shape") or detail.get("session") or detail
     if session.get("id") != sid:
         raise ProtocolError("Wrong Duet session")
     channel = session.get("created_for_hearth_channel_id") or channel
+    stamp = session_activity(session)
+    observation.observe(sid, stamp)
     version = revision(session)
-    if known.get(sid) == version:
+    previous = known.get(sid)
+    if previous == (version, stamp):
         return
-    token = store.cursor(wh, org, sid)
-    for page in client.pages(
-        path + "/events", org, limit=500, sort_order="asc", **({"cursor": token} if token else {})
-    ):
-        rows = [event_row(e, session, account, channel) for e in page["data"]]
-        wh.insert_agent_session_events(rows)
-        token = page.get("next_cursor") or page.get("resume_cursor")
-        if token:
-            store.checkpoint(wh, org, sid, token)
+    if not previous or stamp > previous[1]:
+        token = store.cursor(wh, org, sid)
+        for page in client.pages(
+            path + "/events", org, limit=500, sort_order="asc", **({"cursor": token} if token else {})
+        ):
+            rows = [event_row(e, session, account, channel) for e in page["data"]]
+            wh.insert_agent_session_events(rows)
+            token = page.get("next_cursor") or page.get("resume_cursor")
+            if token:
+                store.checkpoint(wh, org, sid, token)
     store.write(
         wh,
         "sessions",
@@ -270,22 +320,23 @@ def import_session(wh, client, org, account, channel, sid, known):
         session_id=sid,
         channel_id=channel,
         title=session.get("title") or "",
-        last_event_at=activity(session),
+        last_event_at=stamp,
         revision=version,
     )
-    known[sid] = version
 
 
-def import_channel(wh, client, org, account, owner, summary, known, visited):
-    cid = identifier(summary["id"])
-    path = _CHANNELS + "/" + cid
-    channel = client.get(path, org)["channel"]
-    if channel.get("id") != cid:
-        raise ProtocolError("Wrong Duet channel")
-    sessions = {channel.get("channel_session_id"), channel.get("overview_session_id")}
-    roots = set()
-    messages = {}
-    tasks = []
+def task_content(task):
+    # asOf is the time of the read, not an edit. Keep the full original JSON on each real change.
+    data = task["data"]
+    state = data.get("threadState")
+    if not isinstance(state, dict):
+        return task
+    return dict(task, data=dict(data, threadState={k: v for k, v in state.items() if k != "asOf"}))
+
+
+def import_tasks(wh, client, org, summary, observation, sessions, roots):
+    cid = summary["id"]
+    previous = store.tasks(wh, org, cid)
     for page in client.pages(
         f"/v1/code/aibo/channels/{cid}/tasks",
         org,
@@ -299,7 +350,36 @@ def import_channel(wh, client, org, account, owner, summary, known, visited):
             data = task["data"]
             roots.add(data.get("threadRootId"))
             sessions.update([task.get("thread_own_session_id"), data.get("threadOwnSessionId")])
-            tasks.append(task)
+            tid = identifier(task["id"])
+            stamp = activity(task) if task.get("updated_at") else activity(summary)
+            observation.observe(f"{cid}/{tid}", stamp)
+            if tid not in previous or task_content(previous[tid]) != task_content(task):
+                write_task(wh, org, cid, task, stamp)
+
+
+def write_task(wh, org, cid, task, stamp):
+    data = task["data"]
+    status = "retired" if data.get("retired") else "done" if data.get("done") else "open"
+    store.write(
+        wh,
+        "tasks",
+        org,
+        task,
+        channel_id=cid,
+        task_id=task["id"],
+        thread_root_id=data.get("threadRootId") or "",
+        title=data.get("title") or "",
+        status=status,
+        steps_json=raw_json(data.get("steps") or []),
+        updates_json=raw_json(data.get("reports") or []),
+        outcome_json=raw_json(data.get("outcome")),
+        updated_at=stamp,
+    )
+
+
+def import_artifacts(wh, client, org, summary, roots):
+    cid = summary["id"]
+    path = _CHANNELS + "/" + cid
     for page in client.pages(path + "/artifacts", org, limit=50):
         for art in page["data"]:
             roots.update(art.get("thread_ids") or [])
@@ -315,7 +395,28 @@ def import_channel(wh, client, org, account, owner, summary, known, visited):
                 updated_at=activity(art) if art.get("updated_at") else activity(summary),
             )
 
+
+def import_channel(wh, client, org, account, owner, summary, changed, links, observation):
+    cid = identifier(summary["id"])
+    path = _CHANNELS + "/" + cid
+    sessions = set()
+    roots = set()
+    messages = {}
+    failures = observation.errors.total()
+    with observation.resource("tasks"):
+        import_tasks(wh, client, org, summary, observation, sessions, roots)
+    if changed:
+        channel = client.get(path, org)["channel"]
+        if channel.get("id") != cid:
+            raise ProtocolError("Wrong Duet channel")
+        sessions.update([channel.get("channel_session_id"), channel.get("overview_session_id")])
+        with observation.resource("artifacts"):
+            import_artifacts(wh, client, org, summary, roots)
+
     def collect(route, **options):
+        # A partially read task thread must not become a known root. Merge
+        # only once every page of this route has been read successfully.
+        collected = {}
         for page in client.pages(path + route, org, **options):
             for linked in page.get("linked_sessions") or []:
                 sessions.add(linked["id"])
@@ -323,7 +424,7 @@ def import_channel(wh, client, org, account, owner, summary, known, visited):
                 mid = identifier(m["id"])
                 if m.get("channel_id", cid) != cid:
                     raise ProtocolError("Duet channel mismatch")
-                messages[mid] = m
+                collected[mid] = m
                 sessions.add(m.get("author_session_id"))
                 sessions.update(s["id"] for s in m.get("bound_sessions") or [])
                 if (
@@ -333,34 +434,29 @@ def import_channel(wh, client, org, account, owner, summary, known, visited):
                     or (m.get("thread_root_id") and m["thread_root_id"] != mid)
                 ):
                     roots.add(m.get("thread_root_id") or mid)
+        messages.update(collected)
 
-    collect("/timeline")
-    collect("/timeline", thread_roots_only="true")
+    if changed:
+        with observation.resource("timeline"):
+            collect("/timeline")
+        with observation.resource("timeline"):
+            collect("/timeline", thread_roots_only="true")
+    elif roots:
+        # A task can introduce a thread without moving the channel listing.
+        roots.difference_update(store.known_roots(wh, cid))
     for root in sorted(roots - {None, ""}):
-        collect("/threads/" + identifier(root))
-    previous = store.message_sequences(wh, cid)
-    wh.insert_agent_session_events(list(message_rows(messages, channel, account, owner, previous)))
-    for task in tasks:
-        data = task["data"]
-        status = "retired" if data.get("retired") else "done" if data.get("done") else "open"
-        store.write(
-            wh,
-            "tasks",
-            org,
-            task,
-            channel_id=cid,
-            task_id=identifier(task["id"]),
-            thread_root_id=data.get("threadRootId") or "",
-            title=data.get("title") or "",
-            status=status,
-            steps_json=raw_json(data.get("steps") or []),
-            updates_json=raw_json(data.get("reports") or []),
-            outcome_json=raw_json(data.get("outcome")),
-            updated_at=activity(task) if task.get("updated_at") else activity(summary),
+        with observation.resource("thread"):
+            collect("/threads/" + identifier(root))
+    if messages:
+        previous = store.message_sequences(wh, cid)
+        wh.insert_agent_session_events(
+            list(message_rows(messages, channel if changed else summary, account, owner, previous))
         )
-    for sid in sorted(sessions - {None, ""} - visited):
-        import_session(wh, client, org, account, cid, sid, known)
-        visited.add(sid)
+    for sid in sessions - {None, ""} - links.keys():
+        store.remember_link(wh, org, identifier(sid), cid)
+        links[sid] = cid
+    if not changed:
+        return
     store.write(
         wh,
         "channels",
@@ -371,7 +467,7 @@ def import_channel(wh, client, org, account, owner, summary, known, visited):
         topic=channel.get("topic") or "",
         is_archived=int(bool(channel.get("archived_at"))),
         last_event_at=activity(summary),
-        revision=revision(summary),
+        revision=revision(summary) if observation.errors.total() == failures else "",
     )
 
 
@@ -382,48 +478,51 @@ def sync(wh, client):
     account = identity["email_address"]
     orgs = objects(client.get("/api/organizations"))
     if not orgs:
-        raise LoginRequired(store.HINT)
+        raise ProtocolError("Duet account has no organizations")
     found = False
     for item in orgs:
         org = identifier(item["uuid"])
-        channels = [
-            c
+        observation = Observation(wh, org)
+        channels = []
+        standalone = []
+        prior = store.channels(wh, org)
+        known = store.sessions(wh, org)
+        links = store.linked_sessions(wh, org)
+        with observation.resource("channels"):
             for page in client.pages(
                 _CHANNELS, org, scope="all", include_members="true", include_archived="true"
-            )
-            for c in page["data"]
-        ]
-        standalone = [
-            s
-            for page in client.pages(_SESSIONS, org, tags="aibo-app-start")
-            for s in page["data"]
-            if "aibo-app-start" in (s.get("tags") or []) and not s.get("created_for_hearth_channel_id")
-        ]
-        prior = store.revisions(wh, org, "channel")
-        if prior and not channels:
-            raise LoginRequired(store.HINT)
-        newest = max(channels + standalone, key=activity, default=None)
-        if not newest:
-            continue
-        found = True
-        record_upstream_observation(
-            wh,
-            logging.getLogger(__name__),
-            pipeline="claude_duet",
-            scope=org,
-            upstream_newest_at=activity(newest),
-            upstream_newest_id=newest["id"],
-        )
-        visited = set()
-        known = store.revisions(wh, org, "session")
+            ):
+                channels.extend(page["data"])
+            if prior and not channels:
+                raise ProtocolError("Duet returned no previously visible channels")
+        with observation.resource("standalone listing"):
+            for page in client.pages(_SESSIONS, org, tags="aibo-app-start"):
+                standalone.extend(
+                    s
+                    for s in page["data"]
+                    if "aibo-app-start" in (s.get("tags") or [])
+                    and not s.get("created_for_hearth_channel_id")
+                )
         for c in channels:
-            if prior.get(c["id"]) != revision(c):
-                import_channel(wh, client, org, account, owner, c, known, visited)
+            observation.observe(c["id"], activity(c))
         for s in standalone:
-            if s["id"] not in visited and known.get(s["id"]) != revision(s):
-                import_session(wh, client, org, account, "", s["id"], known)
+            observation.observe(s["id"], session_activity(s))
+        for c in channels:
+            with observation.resource("channel"):
+                import_channel(
+                    wh, client, org, account, owner, c, prior.get(c["id"]) != revision(c), links, observation
+                )
+        for sid, cid in sorted(links.items()):
+            with observation.resource("work session"):
+                import_session(wh, client, org, account, cid, sid, known, observation)
+        for s in standalone:
+            sid = s["id"]
+            if sid not in links and known.get(sid) != (revision(s), session_activity(s)):
+                with observation.resource("standalone session"):
+                    import_session(wh, client, org, account, "", sid, known, observation)
+        found |= bool(channels or standalone or links or observation.errors)
     if not found:
-        raise LoginRequired(store.HINT)
+        raise ProtocolError("No Duet activity visible for this account")
 
 
 def fingerprint(key):

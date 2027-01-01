@@ -16754,6 +16754,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         upstream_newest_id: str = "",
         detail: str = "",
         observed_at: datetime | None = None,
+        read_error: str | None = None,
     ) -> None:
         """Store what a source itself says is its newest item (C11).
 
@@ -16774,13 +16775,14 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         self._command(
             """
             INSERT INTO @source_upstream_observations AS o
-                (pipeline, scope, upstream_newest_at, upstream_newest_id, detail,
+                (pipeline, scope, upstream_newest_at, upstream_newest_id, detail, read_error,
                  observed_at, updated_at, sync_version)
-            VALUES (%s, %s, %s, %s, %s, %s, now(), %s)
+            VALUES (%s, %s, %s, %s, %s, COALESCE(%s, ''), %s, now(), %s)
             ON CONFLICT (pipeline, scope) DO UPDATE SET
                 upstream_newest_at = EXCLUDED.upstream_newest_at,
                 upstream_newest_id = EXCLUDED.upstream_newest_id,
                 detail = EXCLUDED.detail,
+                read_error = COALESCE(%s, o.read_error),
                 observed_at = EXCLUDED.observed_at,
                 updated_at = now(),
                 sync_version = EXCLUDED.sync_version
@@ -16792,8 +16794,10 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
                 upstream_newest_at or EPOCH_UTC,
                 upstream_newest_id,
                 detail[:500],
+                read_error,
                 observed,
                 int(observed.timestamp() * 1_000_000),
+                read_error,
             ),
         )
 

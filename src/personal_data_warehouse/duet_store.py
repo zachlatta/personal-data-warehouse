@@ -1,6 +1,7 @@
 """Claude Duet source tables. A channel or session row marks a finished import."""
 
 from datetime import UTC, datetime
+import json
 
 from personal_data_warehouse.card_redaction import redact_row
 
@@ -45,9 +46,14 @@ def ensure_duet(wh):
     wh._command("""
         CREATE TABLE IF NOT EXISTS @claude_duet_sync_state (
             org_id text NOT NULL, session_id text NOT NULL, page_cursor text NOT NULL,
+            channel_id text NOT NULL DEFAULT '',
             updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (org_id, session_id)
         )
     """)
+    if "channel_id" not in wh._present_columns("claude_duet_sync_state"):
+        wh._command("""
+            ALTER TABLE @claude_duet_sync_state ADD COLUMN IF NOT EXISTS channel_id text NOT NULL DEFAULT ''
+        """)
     wh._command("""
         CREATE TABLE IF NOT EXISTS @claude_duet_credentials (
             singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
@@ -74,6 +80,15 @@ def message_sequences(wh, cid):
     )
 
 
+def known_roots(wh, cid):
+    return {
+        root
+        for (root,) in wh._query(
+            "SELECT DISTINCT parent_uuid FROM @claude_duet_events WHERE session_id=%s", (cid,)
+        )
+    }
+
+
 def verdict(wh, key, status, error="", rejected=""):
     # An in-flight poll must never clear a newer login's verdict.
     if not key:
@@ -92,9 +107,55 @@ def verdict(wh, key, status, error="", rejected=""):
     )
 
 
-def revisions(wh, org, kind):
-    assert kind in ("channel", "session")
-    return dict(wh._query(f"SELECT {kind}_id, revision FROM @claude_duet_{kind}s WHERE org_id=%s", (org,)))
+def channels(wh, org):
+    return dict(wh._query("SELECT channel_id, revision FROM @claude_duet_channels WHERE org_id=%s", (org,)))
+
+
+def sessions(wh, org):
+    return {
+        sid: (version, stamp)
+        for sid, version, stamp in wh._query(
+            "SELECT session_id, revision, last_event_at FROM @claude_duet_sessions WHERE org_id=%s", (org,)
+        )
+    }
+
+
+def linked_sessions(wh, org):
+    # Completed imports predate the channel column on the checkpoint. An
+    # empty cursor in the first branch means discovered but not yet readable.
+    return dict(
+        wh._query(
+            """
+        SELECT session_id, channel_id FROM @claude_duet_sync_state WHERE org_id=%s AND channel_id <> ''
+        UNION ALL
+        SELECT session_id, channel_id FROM @claude_duet_sessions WHERE org_id=%s AND channel_id <> ''
+    """,
+            (org, org),
+        )
+    )
+
+
+def remember_link(wh, org, sid, cid):
+    wh._command(
+        """
+        INSERT INTO @claude_duet_sync_state (org_id, session_id, channel_id, page_cursor)
+        VALUES (%s, %s, %s, '') ON CONFLICT (org_id, session_id) DO UPDATE
+        SET channel_id=excluded.channel_id
+    """,
+        (org, sid, cid),
+    )
+
+
+def tasks(wh, org, cid):
+    return {
+        tid: json.loads(raw)
+        for tid, raw in wh._query(
+            """
+        SELECT task_id, raw_json FROM @claude_duet_tasks WHERE org_id=%s AND channel_id=%s
+    """,
+            (org, cid),
+        )
+    }
 
 
 def write(wh, kind, org, raw, **fields):

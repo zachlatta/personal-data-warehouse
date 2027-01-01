@@ -416,13 +416,17 @@ SOURCE_UPSTREAM_CHECKS: tuple[UpstreamCheck, ...] = (
     ),
     UpstreamCheck(
         pipeline="claude_duet", scope="organization",
-        evidence="Newest Duet channel activity or standalone session event on the provider every five minutes",
+        evidence="Newest Duet channel, task, linked work or standalone session activity every five minutes",
         pdw_newest_sql="""(SELECT max(activity) FROM (
             SELECT last_event_at AS activity FROM @claude_duet_channels
             WHERE org_id = o.scope AND channel_id = o.upstream_newest_id
             UNION ALL
             SELECT last_event_at FROM @claude_duet_sessions
             WHERE org_id = o.scope AND session_id = o.upstream_newest_id
+            UNION ALL
+            SELECT updated_at FROM @claude_duet_tasks
+            WHERE org_id = o.scope AND channel_id = split_part(o.upstream_newest_id, '/', 1)
+              AND task_id = split_part(o.upstream_newest_id, '/', 2)
         ) landed)""",
         tolerance=HOUR, observation_interval=HOUR,
     ),
@@ -620,6 +624,7 @@ SOURCE_UPSTREAM_INPUT_TABLES: tuple[str, ...] = (
     "claude_desktop_events",
     "claude_duet_channels",
     "claude_duet_sessions",
+    "claude_duet_tasks",
     "alice_voice_recordings",
     "claude_code_events",
     "codex_events",

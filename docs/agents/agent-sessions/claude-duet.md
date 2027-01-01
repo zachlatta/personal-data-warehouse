@@ -71,19 +71,29 @@ account in that Mac's browser. The next run publishes the new login.
   these paths. The sender account determines human authorship. Routines,
   notices and agents take precedence. A peer in a shared channel is direct.
   Edits replace the existing row. A post omitted on later reads stays archived.
-- `base_claude_duet.tasks` keeps steps, reports and outcomes.
+- Every poll checks tasks for each listed channel, including quiet channels.
+  `base_claude_duet.tasks` keeps steps, reports and outcomes. A provider
+  snapshot time alone does not count as a task edit. Newly linked threads
+  are read even when there is no new channel post.
   `base_claude_duet.artifacts` holds links. File and audio bytes are outside
   this import. The importer retains provider text and attachment metadata.
 - `base_claude_duet.sessions` describes both standalone chats and work
   sessions discovered from channels, messages and tasks. Work events remain
   available in the event mart. Only standalone conversation turns and
   canonical channel posts become searchable turns.
-- `ops.claude_duet_sync_state` checkpoints ascending event pages after
-  insertion. A restart can replay a page safely. Channel and session revisions
-  advance only after the associated data lands. The upstream detector compares
-  the newest listed activity per organization with its completed import.
+- `ops.claude_duet_sync_state` records a work session's channel before
+  the first session read and checkpoints ascending event pages after insertion.
+  Each poll checks linked sessions independently of channel activity. A new
+  last-event time resumes the event stream at the committed cursor. An idle
+  or archived status change alone only updates metadata.
+- The upstream detector compares the newest channel, task, work session or
+  standalone session activity per organization with that item's completed
+  import. A failed resource read leaves a failure count in upstream health
+  and is retried next poll. Other readable items continue. Only a missing
+  login or rejection at account or organization discovery requires sign-in.
+  Rate limits stop the whole poll.
 
-A change that leaves all provider listing timestamps and revisions unchanged
-cannot be detected on that poll. A truncated response without a continuation
+A channel edit that leaves its listing revision unchanged can be missed.
+A truncated response without a continuation
 fails the import. This client uses an unofficial interface, so check the
 response shape before treating missing history as a login failure.
