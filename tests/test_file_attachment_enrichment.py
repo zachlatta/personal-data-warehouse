@@ -836,6 +836,7 @@ def test_attachment_storage_ref_uses_storage_columns() -> None:
 def test_attachment_parent_timeline_lookup_sql_executes_against_timeline_events_for_every_source() -> None:
     from personal_data_warehouse.file_attachment_enrichment import (
         ATTACHMENT_TIMELINE_PARENT_LOOKUP,
+        CLAUDE_DUET_SOURCE,
         SCANS_SOURCE,
     )
     from personal_data_warehouse.postgres import PostgresWarehouse
@@ -904,6 +905,18 @@ def test_attachment_parent_timeline_lookup_sql_executes_against_timeline_events_
                 "scan-1",
                 "me",
                 "Color scan, 1 page",
+            ),
+            (
+                CLAUDE_DUET_SOURCE,
+                "agent_session_turn",
+                "claude_duet|chan-1|1",
+                "claude_duet",
+                "agent_turn",
+                "ai_conversation_events",
+                {"source": "claude_duet", "session_id": "chan-1", "event_uuid": "msg-d-1"},
+                "msg-d-1",
+                "user",
+                "Example screenshot",
             ),
         ]
         assert {row[3] for row in seeded} == set(ATTACHMENT_TIMELINE_PARENT_LOOKUP)

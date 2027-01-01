@@ -403,6 +403,8 @@ def test_sensor_is_registered_and_retries_only_after_backoff(monkeypatch):
     repository = defs().get_repository_def()
     sensor = repository.get_sensor_def("claude_duet_sensor")
     assert repository.has_job("claude_duet_job")
+    schedules = {s.name: s.default_status.value for s in repository.schedule_defs if s.name.startswith("claude_duet_")}
+    assert schedules == {"claude_duet_file_enrichment_hourly": "RUNNING", "claude_duet_file_text_hourly": "RUNNING"}
     assert sensor.minimum_interval_seconds == 300
     assert sensor.default_status.value == "RUNNING"
     db = Mock()

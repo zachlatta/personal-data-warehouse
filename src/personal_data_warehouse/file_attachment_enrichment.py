@@ -266,6 +266,8 @@ ATTACHMENT_TIMELINE_PARENT_LOOKUP: Mapping[str, tuple[str, str, int]] = {
     "apple_messages": ("apple_messages", "message_id", 2),
     "apple_notes": ("apple_note_revisions", "note_id", 7),
     "scans": ("scan_documents", "scan_id", 2),
+    # A file's parent is its channel message. An artifact page or project file has none.
+    "claude_duet": ("ai_conversation_events", "event_uuid", 2),
 }
 
 

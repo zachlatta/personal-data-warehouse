@@ -1142,6 +1142,7 @@ ENRICHMENT_RUNNER_MODULES: tuple[str, ...] = (
     "defs/apple_voice_memos_enrichment.py",
     "defs/apple_voice_memos_transcription.py",
     "defs/capital_one_alert_review.py",
+    "defs/claude_duet_file_enrichment.py",
     "defs/finance_ledger.py",
     "defs/gmail_attachment_enrichment.py",
     "defs/manual_finance_extraction.py",

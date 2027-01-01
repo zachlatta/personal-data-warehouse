@@ -20,14 +20,13 @@ from personal_data_warehouse.attachment_text_extraction import (
     AttachmentTextExtractionRunner,
 )
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.claude_duet import claude_duet_sync
+from personal_data_warehouse.defs.claude_duet import claude_duet_object_store, claude_duet_sync
 from personal_data_warehouse.file_attachment_enrichment import (
     CLAUDE_DUET_SOURCE,
     DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
     DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
     FileAttachmentEnrichmentRunner,
 )
-from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
 from personal_data_warehouse.schedule_guards import skip_if_job_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
@@ -35,20 +34,6 @@ from personal_data_warehouse.warehouse import warehouse_from_settings
 ENRICHMENT_LOCK_ID = 8_407_112_518
 TEXT_LOCK_ID = 8_407_112_519
 ENRICHMENT_BATCH_SIZE = 25
-
-
-def claude_duet_object_store(settings):
-    """Duet files share the agent sessions folder; their own kind keeps the two apart."""
-    return build_object_store(
-        google_drive_spec(
-            folder_id=settings.agent_sessions.google_drive_folder_id,
-            account=settings.agent_sessions.google_drive_account,
-            source="claude_duet",
-            blob_kind="claude_duet_file",
-            metadata_kind="claude_duet_file_metadata",
-        ),
-        settings=settings,
-    )
 
 
 def _object_store_factory(settings):

@@ -13,15 +13,29 @@ from dagster import (
 )
 
 from personal_data_warehouse.config import load_settings
+from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
 from personal_data_warehouse.schedule_guards import skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
 
+def claude_duet_object_store(settings):
+    """Duet files share the agent sessions folder; their own kind keeps the two apart."""
+    return build_object_store(
+        google_drive_spec(
+            folder_id=settings.agent_sessions.google_drive_folder_id,
+            account=settings.agent_sessions.google_drive_account,
+            source="claude_duet",
+            blob_kind="claude_duet_file",
+            metadata_kind="claude_duet_file_metadata",
+        ),
+        settings=settings,
+    )
+
+
 @asset(group_name="claude_duet")
 def claude_duet_sync(context) -> MaterializeResult:
     from personal_data_warehouse.claude_duet import LoginRequired, RateLimited, poll
-    from personal_data_warehouse.defs.claude_duet_files import claude_duet_object_store
 
     with exclusive_sync_lock(name="claude_duet", postgres_lock_id=8_407_112_495) as acquired:
         if not acquired:
