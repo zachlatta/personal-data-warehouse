@@ -21,15 +21,17 @@ from personal_data_warehouse.warehouse import warehouse_from_settings
 @asset(group_name="claude_duet")
 def claude_duet_sync(context) -> MaterializeResult:
     from personal_data_warehouse.claude_duet import LoginRequired, RateLimited, poll
+    from personal_data_warehouse.defs.claude_duet_files import claude_duet_object_store
 
     with exclusive_sync_lock(name="claude_duet", postgres_lock_id=8_407_112_495) as acquired:
         if not acquired:
             return MaterializeResult(metadata={"skipped": True})
-        wh = warehouse_from_settings(load_settings(require_gmail=False))
+        settings = load_settings(require_gmail=False, require_agent_sessions=True)
+        wh = warehouse_from_settings(settings)
         try:
             wh.ensure_agent_sessions_tables()
             try:
-                poll(wh)
+                poll(wh, files=lambda: claude_duet_object_store(settings))
             except (LoginRequired, RateLimited) as exc:
                 context.log.warning("%s", exc)
                 raise

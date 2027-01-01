@@ -352,6 +352,23 @@ SCANS_SOURCE = FileEnrichmentSource(
     extra_columns=_ATTACHMENT_CONTEXT_COLUMNS,
 )
 
+# Files attached to a Duet message, files its agents made, and artifact pages.
+CLAUDE_DUET_SOURCE = FileEnrichmentSource(
+    name="claude_duet",
+    label="Claude Duet file",
+    task_type="claude_duet_file_enrichment",
+    prompt_version="claude-duet-file-agent-v1",
+    table="marts_files_attachments",
+    stored_predicate="a.source = 'claude_duet' AND a.is_stored = 1",
+    size_column="size_bytes",
+    order_column="occurred_at",
+    pdf_requires_prior_extraction=False,
+    extra_columns=_ATTACHMENT_CONTEXT_COLUMNS,
+    # An agent's output is often a screenshot.
+    redact_sensitive_text=True,
+)
+
+
 def photo_vision_instructions() -> str:
     """Personal-photo emphasis: the goal is finding the photo again later
     ("the whiteboard in Exampleville", "dinner with the red bicycle"), not document
@@ -411,6 +428,7 @@ FILE_ENRICHMENT_SOURCES = (
     APPLE_MESSAGES_SOURCE,
     APPLE_NOTES_SOURCE,
     SCANS_SOURCE,
+    CLAUDE_DUET_SOURCE,
     PHOTOS_SOURCE,
 )
 

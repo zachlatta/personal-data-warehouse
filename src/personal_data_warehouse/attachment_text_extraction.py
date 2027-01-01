@@ -182,6 +182,15 @@ APPLE_NOTES_TEXT_SOURCE = TextExtractionSource(
     order_column="occurred_at",
 )
 
+CLAUDE_DUET_TEXT_SOURCE = TextExtractionSource(
+    name="claude_duet",
+    label="Claude Duet file",
+    table="marts_files_attachments",
+    stored_predicate="a.source = 'claude_duet' AND a.is_stored = 1",
+    size_column="size_bytes",
+    order_column="occurred_at",
+)
+
 
 @dataclass(frozen=True)
 class AttachmentTextExtractionSummary:

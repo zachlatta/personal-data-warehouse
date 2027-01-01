@@ -509,5 +509,5 @@ def test_whatsapp_is_one_of_the_attachment_tasks_whose_runs_are_recovered() -> N
     from personal_data_warehouse.file_attachment_enrichment import FILE_ENRICHMENT_SOURCES
 
     assert {source.name for source in FILE_ENRICHMENT_SOURCES} == {
-        "gmail", "whatsapp", "apple_messages", "apple_notes", "scans", "photos"}
+        "gmail", "whatsapp", "apple_messages", "apple_notes", "scans", "claude_duet", "photos"}
     assert WHATSAPP_SOURCE in FILE_ENRICHMENT_SOURCES

@@ -1,4 +1,8 @@
-"""Read-only Claude Duet polling. Channel posts are canonical, including task threads."""
+"""Read-only Claude Duet polling. Channel posts are canonical, including task threads.
+
+Sessions, channels and messages are here. What hangs off them (routines, files,
+artifacts, memory, settings and ordinary chats) is in ``duet_details``.
+"""
 
 from __future__ import annotations
 
@@ -6,143 +10,35 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+import json
 import logging
-import re
-import time
+from pathlib import Path
+import traceback
 
 from curl_cffi import requests
 
-from personal_data_warehouse import duet_store as store
+from personal_data_warehouse import duet_details, duet_store as store
 from personal_data_warehouse.agent_sessions_drive_ingest import (
     _base_row,
     claude_code_event_row,
     raw_json,
 )
-from personal_data_warehouse_claude_desktop.api import DEFAULT_IMPERSONATE
-
-_CHANNELS = "/v1/code/channels"
-_SESSIONS = "/v1/code/sessions"
-_ID = r"[a-zA-Z0-9_-]+"
-_READ = re.compile(
-    rf"/api/(?:account|organizations)|{_CHANNELS}(?:/{_ID}(?:/timeline|/threads/{_ID}|/artifacts)?)?"
-    rf"|/v1/code/aibo/channels/{_ID}/tasks|{_SESSIONS}(?:/{_ID}(?:/events)?)?"
+from personal_data_warehouse.duet_client import (
+    CHANNELS,
+    SESSIONS,
+    Client,
+    InvalidPage,
+    LoginRequired,
+    ProtocolError,
+    RateLimited,
+    Unavailable,
+    identifier,
+    objects,
+    timestamp,
 )
 
-
-class ProtocolError(RuntimeError):
-    pass
-
-
-class LoginRequired(ProtocolError):
-    pass
-
-
-class RateLimited(ProtocolError):
-    pass
-
-
-class InvalidPage(ProtocolError):
-    """An unsafe continuation must stop the walk before its checkpoint."""
-
-
-def identifier(value):
-    if not isinstance(value, str) or not re.fullmatch(_ID, value):
-        raise ProtocolError("Missing or invalid Duet identifier")
-    return value
-
-
-def objects(value):
-    if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
-        raise ProtocolError("Invalid Duet list")
-    return value
-
-
-class Client:
-    def __init__(self, key, *, transport=None):
-        if not key or re.search(r"[;\s\x00-\x1f\x7f]", key):
-            raise LoginRequired(store.HINT)
-        self._key = key
-        self._transport = transport or requests.Session(impersonate=DEFAULT_IMPERSONATE)
-        self._next = 0.0
-
-    def get(self, path, org=None, **params):
-        if not _READ.fullmatch(path):
-            raise ProtocolError("Unexpected Duet path")
-        headers = {
-            "Cookie": "sessionKey=" + self._key,
-            "Accept": "application/json",
-            "anthropic-client-platform": "web_claude_ai",
-        }
-        if org:
-            headers.update(
-                {
-                    "anthropic-version": "2023-06-01",
-                    "anthropic-beta": "ccr-byoc-2025-07-29",
-                    "anthropic-client-feature": "ccr",
-                    # Omitting this selects another application and succeeds with an empty list.
-                    "anthropic-client-app": "com.anthropic.aibo.web",
-                    "x-organization-uuid": identifier(org),
-                }
-            )
-        time.sleep(max(0.0, self._next - time.monotonic()))
-        self._next = time.monotonic() + 1
-        try:
-            response = self._transport.get(
-                "https://claude.ai" + path, headers=headers, params=params, timeout=45, allow_redirects=False
-            )
-        except requests.exceptions.RequestException:
-            raise ProtocolError("Duet transport failure") from None
-        status = response.status_code
-        if status in (401, 403) and path in ("/api/account", "/api/organizations"):
-            raise LoginRequired(store.HINT)
-        if status == 429:
-            raise RateLimited("Duet throttled the poll")
-        if status != 200:
-            raise ProtocolError(f"Duet returned HTTP {status}")
-        try:
-            if self._key in response.text:
-                raise ProtocolError("Unsafe Duet response")
-            return response.json()
-        except ValueError:
-            raise ProtocolError("Invalid Duet JSON") from None
-
-    def pages(self, path, org, *, field="data", limit=100, **params):
-        seen = set()
-        received = 0
-        for _ in range(10000):
-            token = params.get("cursor")
-            seen.add(token)
-            page = self.get(path, org, limit=limit, **params)
-            if not isinstance(page, dict):
-                raise InvalidPage("Expected a Duet page")
-            rows = objects(page.get(field))
-            received += len(rows)
-            following = page.get("next_cursor")
-            for key in ("next_cursor", "resume_cursor"):
-                token = page.get(key)
-                if token is not None and (not isinstance(token, str) or not token.strip()):
-                    raise InvalidPage("Invalid Duet cursor")
-            if following and (not isinstance(following, str) or following in seen or not rows):
-                raise InvalidPage("Invalid Duet continuation")
-            if not following and (page.get("truncated") or page.get("has_more")):
-                raise InvalidPage("Truncated Duet listing")
-            if not following and path.endswith("/artifacts") and page.get("total", received) != received:
-                raise InvalidPage("Incomplete Duet artifact listing")
-            yield page
-            if not following:
-                return
-            params["cursor"] = following
-        raise InvalidPage("Duet page budget exceeded")
-
-
-def timestamp(value):
-    try:
-        stamp = datetime.fromisoformat(value)
-        if stamp.tzinfo is not None:
-            return stamp.astimezone(UTC)
-    except (TypeError, ValueError):
-        pass
-    raise ProtocolError("Invalid Duet timestamp")
+#: How long a "no such item" answer stands before the item is asked for again.
+RECHECK_HOURS = 24
 
 
 def activity(item):
@@ -232,11 +128,17 @@ def event_row(event, session, account, linked):
         session_title=session.get("title") or "",
         entrypoint="duet_work" if linked else "duet_session",
     )
+    # A sub-agent's event names the tool call that started it, so parent_uuid is
+    # that call's turn_id. The provider has no isSidechain flag.
+    parent = payload.get("parent_tool_use_id")
+    if parent or payload.get("agent_id"):
+        row.update(is_sidechain=1, parent_uuid=parent or "")
     # Work sessions echo the channel through wakes, tool requests and results.
     # Preserve that evidence in the mart without creating another searchable turn.
     if row["role"] == "user" and (
         linked
         or payload.get("wake_envelope")
+        or row["is_sidechain"]
         or payload.get("isSynthetic")
         or payload.get("text_not_typed")
         or row["text"].lstrip().startswith("<wake")
@@ -245,7 +147,20 @@ def event_row(event, session, account, linked):
         row["role"] = "system"
     if row["role"] == "assistant" and (linked or row["tool_name"] == "mcp__hearthbot__post_message"):
         row["role"] = "tool" if row["tool_name"] else "meta"
+    if row["role"] in ("assistant", "meta", "tool") and not row["text"]:
+        show_thinking(row, line.get("message"))
     return row
+
+
+def show_thinking(row, message):
+    """Readable reasoning, kept out of the conversation turns that search and the timeline show."""
+    content = message.get("content") if isinstance(message, dict) else None
+    blocks = content if isinstance(content, list) else []
+    text = "\n".join(
+        b["thinking"] for b in blocks if isinstance(b, dict) and b.get("type") == "thinking" and b.get("thinking")
+    )
+    if text:
+        row.update(text=text, role="tool" if row["tool_name"] else "meta")
 
 
 class Observation:
@@ -273,6 +188,20 @@ class Observation:
         )
 
     @contextmanager
+    def detail(self, kind):
+        """A resource beside the conversations: nothing wrong with it may stop them."""
+        with self.resource(kind):
+            try:
+                yield
+            except (InvalidPage, AttributeError, KeyError, TypeError, ValueError) as error:
+                # Name the line, so a fault of ours is not taken for one of the provider's.
+                line = error.__traceback__ and traceback.extract_tb(error.__traceback__)[-1]
+                logging.getLogger(__name__).warning(
+                    "Duet %s: %s at %s:%s", kind, type(error).__name__, line and Path(line.filename).name, line and line.lineno
+                )
+                raise ProtocolError("Unexpected Duet response") from None
+
+    @contextmanager
     def resource(self, kind):
         try:
             yield
@@ -290,12 +219,13 @@ def session_activity(session):
 
 
 def import_session(wh, client, org, account, channel, sid, known, observation):
-    path = _SESSIONS + "/" + identifier(sid)
+    path = SESSIONS + "/" + identifier(sid)
     detail = client.get(path, org, omit_bound_device="true")
     session = detail.get("response_shape") or detail.get("session") or detail
     if session.get("id") != sid:
         raise ProtocolError("Wrong Duet session")
     channel = session.get("created_for_hearth_channel_id") or channel
+    routine = session.get("trigger_id") or ""
     stamp = session_activity(session)
     observation.observe(sid, stamp)
     version = revision(session)
@@ -307,7 +237,7 @@ def import_session(wh, client, org, account, channel, sid, known, observation):
         for page in client.pages(
             path + "/events", org, limit=500, sort_order="asc", **({"cursor": token} if token else {})
         ):
-            rows = [event_row(e, session, account, channel) for e in page["data"]]
+            rows = [event_row(e, session, account, channel or routine) for e in page["data"]]
             wh.insert_agent_session_events(rows)
             token = page.get("next_cursor") or page.get("resume_cursor")
             if token:
@@ -319,6 +249,7 @@ def import_session(wh, client, org, account, channel, sid, known, observation):
         session,
         session_id=sid,
         channel_id=channel,
+        routine_id=routine,
         title=session.get("title") or "",
         last_event_at=stamp,
         revision=version,
@@ -379,7 +310,7 @@ def write_task(wh, org, cid, task, stamp):
 
 def import_artifacts(wh, client, org, summary, roots):
     cid = summary["id"]
-    path = _CHANNELS + "/" + cid
+    path = CHANNELS + "/" + cid
     for page in client.pages(path + "/artifacts", org, limit=50):
         for art in page["data"]:
             roots.update(art.get("thread_ids") or [])
@@ -396,11 +327,12 @@ def import_artifacts(wh, client, org, summary, roots):
             )
 
 
-def import_channel(wh, client, org, account, owner, summary, changed, links, observation):
+def import_channel(wh, client, org, account, owner, summary, changed, links, observation, opened=(), answers=None):
     cid = identifier(summary["id"])
-    path = _CHANNELS + "/" + cid
+    path = CHANNELS + "/" + cid
+    answers = {} if answers is None else answers
     sessions = set()
-    roots = set()
+    roots = set(opened)
     messages = {}
     failures = observation.errors.total()
     with observation.resource("tasks"):
@@ -445,8 +377,14 @@ def import_channel(wh, client, org, account, owner, summary, changed, links, obs
         # A task can introduce a thread without moving the channel listing.
         roots.difference_update(store.known_roots(wh, cid))
     for root in sorted(roots - {None, ""}):
+        item = f"thread:{cid}/{root}"
+        if store.recent(answers, item, RECHECK_HOURS):
+            continue
         with observation.resource("thread"):
-            collect("/threads/" + identifier(root))
+            try:
+                collect("/threads/" + identifier(root))
+            except Unavailable as gone:
+                store.record_answer(wh, org, item, str(gone))
     if messages:
         previous = store.message_sequences(wh, cid)
         wh.insert_agent_session_events(
@@ -471,7 +409,21 @@ def import_channel(wh, client, org, account, owner, summary, changed, links, obs
     )
 
 
-def sync(wh, client):
+def opened_threads(wh):
+    """Work sessions an agent started for a thread: session, channel and root message.
+
+    Only the tool's answer names them when nobody has posted in the thread.
+    """
+    for call in store.tool_results(wh, r"^mcp__hearthbot__start_thread_session$"):
+        try:
+            answer = json.loads(call["result"])
+            sid, root = identifier(answer["session_id"]), identifier(answer["thread_id"])
+        except (ValueError, KeyError, TypeError, ProtocolError):
+            continue
+        yield sid, call["channel_id"], root
+
+
+def sync(wh, client, files=None):
     identity = client.get("/api/account")
     identity = identity.get("account") or identity
     owner = identifier(identity.get("tagged_id"))
@@ -484,43 +436,63 @@ def sync(wh, client):
         org = identifier(item["uuid"])
         observation = Observation(wh, org)
         channels = []
-        standalone = []
+        listed = {}
         prior = store.channels(wh, org)
         known = store.sessions(wh, org)
         links = store.linked_sessions(wh, org)
         with observation.resource("channels"):
             for page in client.pages(
-                _CHANNELS, org, scope="all", include_members="true", include_archived="true"
+                CHANNELS, org, scope="all", include_members="true", include_archived="true"
             ):
                 channels.extend(page["data"])
             if prior and not channels:
                 raise ProtocolError("Duet returned no previously visible channels")
-        with observation.resource("standalone listing"):
-            for page in client.pages(_SESSIONS, org, tags="aibo-app-start"):
-                standalone.extend(
-                    s
-                    for s in page["data"]
-                    if "aibo-app-start" in (s.get("tags") or [])
-                    and not s.get("created_for_hearth_channel_id")
-                )
+        answers = store.answers(wh, org)
+        opened = {}
+        threads = list(opened_threads(wh))
+        for _, cid, root in threads:
+            opened.setdefault(cid, set()).add(root)
+        with observation.resource("session listing"):
+            # Without this option the list leaves out every routine run.
+            for page in client.pages(SESSIONS, org, include_trigger_sessions="true"):
+                listed.update((identifier(s["id"]), s) for s in page["data"])
         for c in channels:
             observation.observe(c["id"], activity(c))
-        for s in standalone:
-            observation.observe(s["id"], session_activity(s))
+        for sid, s in listed.items():
+            observation.observe(sid, session_activity(s))
         for c in channels:
             with observation.resource("channel"):
                 import_channel(
-                    wh, client, org, account, owner, c, prior.get(c["id"]) != revision(c), links, observation
+                    wh,
+                    client,
+                    org,
+                    account,
+                    owner,
+                    c,
+                    prior.get(c["id"]) != revision(c),
+                    links,
+                    observation,
+                    opened.get(c["id"], ()),
+                    answers,
                 )
-        for sid, cid in sorted(links.items()):
-            with observation.resource("work session"):
-                import_session(wh, client, org, account, cid, sid, known, observation)
-        for s in standalone:
-            sid = s["id"]
-            if sid not in links and known.get(sid) != (revision(s), session_activity(s)):
-                with observation.resource("standalone session"):
-                    import_session(wh, client, org, account, "", sid, known, observation)
-        found |= bool(channels or standalone or links or observation.errors)
+        visible = {c["id"] for c in channels}
+        targets = {sid: cid for sid, cid, _ in threads if cid in visible} | dict.fromkeys(listed, "")
+        targets |= store.routine_runs(wh, org) | links
+        for sid, cid in sorted(targets.items()):
+            item = listed.get(sid)
+            if item and known.get(sid) == (revision(item), session_activity(item)):
+                continue
+            if not item and store.recent(answers, sid, RECHECK_HOURS):
+                continue
+            with observation.resource("session"):
+                try:
+                    import_session(wh, client, org, account, cid, sid, known, observation)
+                except Unavailable as gone:
+                    if item:
+                        raise
+                    store.record_answer(wh, org, sid, str(gone))
+        duet_details.sync(wh, client, org, account, channels, known, observation, files)
+        found |= bool(channels or listed or links or observation.errors)
     if not found:
         raise ProtocolError("No Duet activity visible for this account")
 
@@ -538,10 +510,10 @@ def should_wait(row):
     )
 
 
-def poll(wh, factory=Client):
+def poll(wh, factory=Client, files=None):
     key = (store.login(wh) or {}).get("session_key", "")
     try:
-        sync(wh, factory(key))
+        sync(wh, factory(key), files)
     except LoginRequired:
         store.verdict(wh, key, "action_required", store.HINT, fingerprint(key))
         raise

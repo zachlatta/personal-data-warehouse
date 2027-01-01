@@ -1500,7 +1500,7 @@ def c32_enrichment() -> Verdict:
               WHERE r.status = 'completed'
                 AND r.task_type IN ('photo_enrichment', 'gmail_attachment_enrichment', 'whatsapp_media_enrichment',
                                     'apple_messages_attachment_enrichment', 'apple_notes_attachment_enrichment',
-                                    'scan_enrichment')
+                                    'scan_enrichment', 'claude_duet_file_enrichment')
               GROUP BY COALESCE(p.original, r.subject_id)
               HAVING max(r.started_at) > now() - interval '7 days') x""")
     # Two frames can hold identical bytes; a reading copied from the other

@@ -224,7 +224,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 base: base_mac_screenshots.files, the screenshots taken on the Macs.
         # +1 base: base_intelligence.hosts, lifecycle and first use by provider.
         # +1 base: base_intelligence.run_agent_transcripts, copied session files.
-        "base": 138,  # Duet events, channels, tasks, artifacts and sessions
+        "base": 141,  # Duet events, channels, tasks, artifacts, sessions, routines, versions and files
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -325,7 +325,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
             # +1 marts: marts_health.heart_rate_seconds, one heart rate per second.
             # +1 marts: marts_ops.google_reconciliation, Google's own counts and
             # oldest dates against base_* (C29).
-            "marts": 104,  # daily script pilot usage
+            "marts": 105,  # Duet sub-agents
         # +1 timeline: timeline.context(ref, before, after), the search-hit
         # neighborhood reader. +3 timeline: the semantic, literal, and fusion
         # helpers that let the app execute hybrid retrieval legs concurrently.
@@ -378,7 +378,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # claim leases so no identical file is paid for twice.
         # +1 ops: ops.google_reconciliation, one row per weekly run and Google
         # mailbox, calendar or Drive account.
-        "ops": 71,  # Duet session event checkpoints
+        "ops": 72,  # Duet session event checkpoints and the last answer per item
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).

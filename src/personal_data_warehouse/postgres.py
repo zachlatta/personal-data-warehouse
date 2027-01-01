@@ -273,7 +273,7 @@ from personal_data_warehouse.pipeline_health_views import (
     PipelineHealthViews,
     _failed_run_reason_sql,
 )
-from personal_data_warehouse.duet_store import DUET_TABLES, ensure_duet
+from personal_data_warehouse.duet_store import DUET_FILES_MART_BRANCH, DUET_TABLES, ensure_duet
 from personal_data_warehouse.relations import (
     AI_EVENT_SOURCE_RELATIONS as _AI_EVENT_TABLE_BY_SOURCE,
     ALL_CANONICAL_SCHEMAS,
@@ -3927,6 +3927,9 @@ def _column_constraint_sql(column: str, *, table: str) -> str:
 
 
 TIMESTAMP_COLUMNS = {
+    # base_claude_duet.routines
+    "run_once_at",
+    "next_run_at",
     # ops.slack_sync_state
     "history_start_confirmed_at",
     "history_start_attempted_at",
@@ -20398,8 +20401,8 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
     def _ensure_files_mart_views(self) -> None:
         """marts_files.attachments: one entry point for every stored attachment.
 
-        Six sources expose attachments -- Gmail, WhatsApp, iMessage, Android
-        texts, Apple Notes and Slack -- each in its own raw table with its own column names
+        Seven sources expose attachments -- Gmail, WhatsApp, iMessage, Android
+        texts, Apple Notes, Claude Duet and Slack -- each in its own raw table with its own column names
         (`size` vs `size_bytes`, `storage_status = 'stored'` vs `is_missing =
         0`, `mime_type` vs `content_type`). Until this view every attachment
         enrichment pass carried a per-source descriptor naming the raw table,
@@ -20428,6 +20431,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
                 "apple_note_revisions",
                 "slack_files",
                 "scan_documents",
+                "claude_duet_files",
             ]
         )
         epoch = "TIMESTAMPTZ '1970-01-01 00:00:00+00'"
@@ -20629,6 +20633,8 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
                 ''::text,
                 (CASE WHEN a.content_sha256 <> '' AND a.storage_file_id <> '' THEN '' ELSE 'not_fetched' END)::text
             FROM @scan_documents a
+            UNION ALL
+            {DUET_FILES_MART_BRANCH}
             UNION ALL
             SELECT
                 'slack'::text,

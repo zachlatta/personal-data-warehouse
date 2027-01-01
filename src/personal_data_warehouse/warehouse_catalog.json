@@ -1761,6 +1761,42 @@
       "comment": "Task history. Join by channel and thread."
     },
     {
+      "id": "claude_duet_routines",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "routines",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Routines: instructions, schedule, last run. is_deleted=1 is gone upstream. Runs are sessions with this routine_id."
+    },
+    {
+      "id": "claude_duet_versions",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "versions",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Every kept version of a routine, channel_settings, artifact, document or memory_note, by kind and item_id. Newest recorded_at is current."
+    },
+    {
+      "id": "claude_duet_files",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "files",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Attachments, outputs, artifact pages and project files. not_stored_reason says why bytes are missing."
+    },
+    {
       "id": "claude_code_events",
       "kind": "table",
       "layer": "base",
@@ -2382,6 +2418,18 @@
       "query_access": "public",
       "secret": false,
       "comment": "Start here for chat messages. One row per message across iMessage/SMS (base_apple_messages), Android texts (base_android_messages) and WhatsApp (base_whatsapp), conformed onto one column set so no caller has to hand-roll the cross-source UNION. chat_kind is the conformed vocabulary (direct/group/status/...); source_message_kind keeps the provider's own token. is_from_me and is_deleted are bigint 0/1, this warehouse's boolean. EVERY timestamp here is NULL when absent: the base tables are NOT NULL and store 'never' as 1970-01-01 (83% of recent messages have a sentinel date_delivered), so the sentinel is translated once here and ORDER BY, MIN() and IS NULL mean what they say. Tombstoned rows are included — filter is_deleted = 0 for live messages only."
+    },
+    {
+      "id": "marts_ai_conversations_duet_subagents",
+      "kind": "view",
+      "layer": "marts",
+      "domain": "ai_conversations",
+      "schema": "marts_ai_conversations",
+      "name": "duet_subagents",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Claude Duet sub-agents. parent_tool_use_id is the turn_id of the call that started one."
     },
     {
       "id": "ai_conversation_events",
@@ -4181,6 +4229,17 @@
       "domain": "ops",
       "schema": "ops",
       "name": "claude_duet_sync_state",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
+      "id": "claude_duet_checks",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "claude_duet_checks",
       "discoverable": false,
       "query_access": "denied",
       "secret": false

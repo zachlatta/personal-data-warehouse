@@ -122,6 +122,14 @@ class Sample(Client):
                     {"id": "cse_other", "tags": ["other"], "updated_at": WHEN},
                 ]
             }
+        if path.endswith("/cse_other"):
+            return {"response_shape": {"id": "cse_other", "updated_at": WHEN}}
+        if path.endswith("/cse_other/events") or path.endswith("/triggers"):
+            return {"data": []}
+        if path.endswith("/chat_conversations"):
+            return []
+        if path.endswith("/config"):
+            return {"config": {}}
         if path.endswith("/cse_test"):
             return {"response_shape": {"id": "cse_test", "updated_at": WHEN}}
         if path.endswith("/events"):
@@ -156,6 +164,9 @@ class Sample(Client):
                 "resume_cursor": "done",
             }
         raise AssertionError(path)
+
+    def project_files(self, org, channel):
+        return {"files": []}
 
 
 def test_recovery_marts_and_timeline(warehouse):
@@ -256,7 +267,7 @@ def test_interrupted_event_page_resumes_at_committed_cursor(warehouse):
 
     def get(path, org=None, **params):
         page = original(path, org, **params)
-        if not path.endswith("/events"):
+        if not path.endswith("/cse_test/events"):
             return page
         calls.append(params.get("cursor"))
         if len(calls) == 2:
@@ -474,7 +485,7 @@ class WorkSample(Sample):
             raise self.failure
         if path.endswith("/chan_next"):
             return {"channel": {"id": "chan_next"}}
-        if "/chan_next/" in path:
+        if "/chan_next/" in path and not path.endswith("/config"):
             if path.endswith("/tasks"):
                 return {"tasks": []}
             if path.endswith("/timeline"):
@@ -527,7 +538,7 @@ def test_quiet_channel_work_task_and_new_post(warehouse):
     client.calls.clear()
     sync(warehouse, client)
     assert versions() == initial
-    assert len(client.calls) == 8
+    assert len(client.calls) == 9
     assert not any(p.endswith(("/timeline", "/events")) for p, _ in client.calls)
     client.status = "archived"
     sync(warehouse, client)
@@ -578,6 +589,7 @@ def test_session_failure_retries_without_blocking_other_sources(warehouse, failu
     assert warehouse._query("SELECT count(*) FROM @claude_duet_channels") == [(2,)]
     assert warehouse._query("SELECT session_id FROM @claude_duet_sessions ORDER BY 1") == [
         ("cse_next",),
+        ("cse_other",),
         ("cse_test",),
     ]
     client.broken = ""
@@ -642,7 +654,7 @@ def test_account_rejection_requires_action(warehouse, path, status, monkeypatch)
     transport.get.side_effect = ([identity] if path.endswith("organizations") else []) + [
         SimpleNamespace(status_code=status)
     ]
-    monkeypatch.setattr("personal_data_warehouse.claude_duet.time.sleep", lambda _: None)
+    monkeypatch.setattr("personal_data_warehouse.duet_client.time.sleep", lambda _: None)
     with pytest.raises(LoginRequired):
         poll(warehouse, lambda key: Client(key, transport=transport))
     assert transport.get.call_args.args[0] == "https://claude.ai" + path
