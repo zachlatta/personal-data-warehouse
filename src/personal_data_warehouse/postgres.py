@@ -275,7 +275,7 @@ from personal_data_warehouse.pipeline_health_views import (
 )
 from personal_data_warehouse.duet_store import DUET_TABLES, ensure_duet
 from personal_data_warehouse.relations import (
-    AI_EVENT_SOURCE_RELATIONS,
+    AI_EVENT_SOURCE_RELATIONS as _AI_EVENT_TABLE_BY_SOURCE,
     ALL_CANONICAL_SCHEMAS,
     CANONICAL_RELATIONS,
     CATALOG,
@@ -1591,7 +1591,7 @@ PLAID_ITEM_SCOPED_TABLES = (
 # codex.events, ...). They share AGENT_SESSION_EVENT_COLUMNS and are read
 # together through the marts_ai_conversations.events union view, so they all
 # need the same read-path indexes.
-_AI_CONVERSATION_EVENT_TABLES = tuple(AI_EVENT_SOURCE_RELATIONS.values())
+_AI_CONVERSATION_EVENT_TABLES = tuple(_AI_EVENT_TABLE_BY_SOURCE.values())
 
 
 def _ai_conversation_event_index_specs() -> tuple[IndexSpec, ...]:
@@ -16142,7 +16142,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         rows_by_table: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             source = str(row.get("source") or "")
-            table = AI_EVENT_SOURCE_RELATIONS.get(source)
+            table = _AI_EVENT_TABLE_BY_SOURCE.get(source)
             if table is None:
                 raise ValueError(f"unknown AI conversation event source: {source!r}")
             rows_by_table.setdefault(table, []).append(row)
@@ -16185,7 +16185,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
 
         by_table: dict[str, tuple[list[str], list[str]]] = {}
         for (source, session_id), title in titles.items():
-            table = AI_EVENT_SOURCE_RELATIONS.get(source)
+            table = _AI_EVENT_TABLE_BY_SOURCE.get(source)
             if table is None:
                 raise ValueError(f"unknown AI conversation event source: {source!r}")
             ids, names = by_table.setdefault(table, ([], []))

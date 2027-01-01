@@ -188,7 +188,7 @@
       "domain": "claude_duet",
       "discoverable": true,
       "query_access": "public",
-      "comment": "Claude Duet channels, tasks, artifacts, sessions and events. Start with marts_ai_conversations.events."
+      "comment": "Claude Duet. Start with marts_ai_conversations.events."
     },
     {
       "name": "base_codex",
@@ -540,7 +540,7 @@
       "domain": "ai_conversations",
       "discoverable": true,
       "query_access": "public",
-      "comment": "Stable AI-conversation read interface across every provider (Claude Code, Codex, OpenClaw, pi, Muse Code, Argon, Claude Desktop, ChatGPT, Muse). Start with marts_ai_conversations.sessions for one row per session, then marts_ai_conversations.events for its turns."
+      "comment": "All AI conversations. Start with marts_ai_conversations.sessions for one row per session, then marts_ai_conversations.events for its turns."
     },
     {
       "name": "marts_calendar",
@@ -1710,7 +1710,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Channel messages and session events. For messages, session_id is the channel and parent_uuid the thread root."
+      "comment": "Posts and turns. For messages, session_id is the channel and parent_uuid the thread root."
     },
     {
       "id": "claude_duet_channels",
@@ -1722,7 +1722,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Channel details and last fully imported activity."
+      "comment": "Channel metadata. Includes the last fully imported activity."
     },
     {
       "id": "claude_duet_sessions",
@@ -1746,7 +1746,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Artifact links by channel and slug."
+      "comment": "Artifact links. Join by channel and slug."
     },
     {
       "id": "claude_duet_tasks",
@@ -1758,7 +1758,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "Task state and history by channel and thread."
+      "comment": "Task history. Join by channel and thread."
     },
     {
       "id": "claude_code_events",
@@ -2393,7 +2393,7 @@
       "discoverable": true,
       "query_access": "public",
       "secret": false,
-      "comment": "One row per turn or tool call across every AI-conversation source. A tool call and its result are separate rows; JSON columns are text, so cast before ->>.",
+      "comment": "Turns and tool calls. A tool call and its result are separate rows. Cast text to JSON before using ->>.",
       "previous": {
         "schema": "marts",
         "name": "ai_conversation_events"

@@ -32,8 +32,8 @@ func TestTheAIConversationEventTablesGiveTheSameAnswers(t *testing.T) {
 			}
 		}
 	}
-	if tables != 10 {
-		t.Errorf("%d tables share the block, want 10", tables)
+	if tables != 11 {
+		t.Errorf("%d tables share the block, want 11", tables)
 	}
 }
 

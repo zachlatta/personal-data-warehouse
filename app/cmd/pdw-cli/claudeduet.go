@@ -21,7 +21,9 @@ func runDuet(args []string, stdin io.Reader, stdout, stderr io.Writer, _ func(st
 	flags.SetOutput(stderr)
 	dry := flags.Bool("dry-run", false, "validate input locally without uploading")
 	fromPipe := flags.Bool("stdin", false, "read a single Duet login from a secret manager pipe")
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil || flags.NArg() != 0 {
 		return 2
 	}
 	if !*fromPipe || stdin == nil {
