@@ -132,7 +132,7 @@ COMMANDS
   ingest <source> [flags]    Run a local data-warehouse uploader (built into
                              this binary). Sources: agent-sessions,
                              apple-contacts, apple-messages, apple-notes,
-                             apple-photos, claude-desktop, manual-finance,
+                             apple-photos, claude-desktop, claude-duet, manual-finance,
                              muse, plaid, voice-memos. Flags after <source> are
                              forwarded to the uploader (e.g. --mode
                              incremental|full, --limit N). See "pdw ingest --help".

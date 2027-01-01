@@ -273,7 +273,9 @@ from personal_data_warehouse.pipeline_health_views import (
     PipelineHealthViews,
     _failed_run_reason_sql,
 )
+from personal_data_warehouse.duet_store import DUET_TABLES, ensure_duet
 from personal_data_warehouse.relations import (
+    AI_EVENT_SOURCE_RELATIONS,
     ALL_CANONICAL_SCHEMAS,
     CANONICAL_RELATIONS,
     CATALOG,
@@ -1109,6 +1111,8 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
             ("autovacuum_vacuum_threshold", "100000"),
         ),
     ),
+    **{name: TableSpec(columns, key) for name, (columns, key) in DUET_TABLES.items()},
+    "claude_duet_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     "claude_desktop_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     "claude_code_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
     "codex_events": TableSpec(AGENT_SESSION_EVENT_COLUMNS, ("source", "session_id", "event_uuid")),
@@ -1587,18 +1591,7 @@ PLAID_ITEM_SCOPED_TABLES = (
 # codex.events, ...). They share AGENT_SESSION_EVENT_COLUMNS and are read
 # together through the marts_ai_conversations.events union view, so they all
 # need the same read-path indexes.
-_AI_CONVERSATION_EVENT_TABLES = (
-    "chatgpt_events",
-    "claude_desktop_events",
-    "claude_code_events",
-    "codex_events",
-    "openclaw_events",
-    "pi_events",
-    "muse_code_events",
-    "argon_events",
-    "muse_events",
-    "intelligence_events",
-)
+_AI_CONVERSATION_EVENT_TABLES = tuple(AI_EVENT_SOURCE_RELATIONS.values())
 
 
 def _ai_conversation_event_index_specs() -> tuple[IndexSpec, ...]:
@@ -3327,6 +3320,8 @@ POSTGRES_INDEXES: tuple[IndexSpec, ...] = (
         "CREATE INDEX IF NOT EXISTS whatsapp_messages_ingested_at_idx ON @whatsapp_messages (ingested_at)",
     ),
     *_ai_conversation_event_index_specs(),
+    *(IndexSpec(f"{t}_ingested_idx", t, f"CREATE INDEX IF NOT EXISTS {t}_ingested_idx ON @{t} (ingested_at)")
+      for t in DUET_TABLES),
     # derived_ai_conversations.sessions: the agent_session timeline adapter's
     # incremental pages and max-ingest probe walk last_ingested_at (it is also
     # the freshness collector's written column); readers of
@@ -5280,20 +5275,6 @@ _PHOTO_TABLES = tuple(PHOTO_SOURCE_RELATIONS.values()) + (
     "agent_run_tool_calls",
     "agent_claims",
 )
-
-_AI_EVENT_TABLE_BY_SOURCE = {
-    "chatgpt": "chatgpt_events",
-    "claude_desktop": "claude_desktop_events",
-    "claude_code": "claude_code_events",
-    "codex": "codex_events",
-    "openclaw": "openclaw_events",
-    "pi": "pi_events",
-    "muse_code": "muse_code_events",
-    "argon": "argon_events",
-    "muse": "muse_events",
-    "intelligence": "intelligence_events",
-}
-
 
 # derived_ai_conversations.sessions -------------------------------------------
 #
@@ -7793,6 +7774,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         self.ensure_chatgpt_tables()
         self.ensure_claude_desktop_tables()
         self._ensure_ai_conversation_events_view()
+        ensure_duet(self)
         self._ensure_ai_conversation_session_rollups()
         self._ensure_clean_agent_sessions_view()
         self._ensure_ai_conversation_bot_turns_view()
@@ -16160,7 +16142,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         rows_by_table: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             source = str(row.get("source") or "")
-            table = _AI_EVENT_TABLE_BY_SOURCE.get(source)
+            table = AI_EVENT_SOURCE_RELATIONS.get(source)
             if table is None:
                 raise ValueError(f"unknown AI conversation event source: {source!r}")
             rows_by_table.setdefault(table, []).append(row)
@@ -16203,7 +16185,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
 
         by_table: dict[str, tuple[list[str], list[str]]] = {}
         for (source, session_id), title in titles.items():
-            table = _AI_EVENT_TABLE_BY_SOURCE.get(source)
+            table = AI_EVENT_SOURCE_RELATIONS.get(source)
             if table is None:
                 raise ValueError(f"unknown AI conversation event source: {source!r}")
             ids, names = by_table.setdefault(table, ([], []))
@@ -23373,6 +23355,7 @@ PRESERVE_NON_EMPTY_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
 # timeline adapter re-walk old rows forever and hides genuine edit latency.
 # Compare every other mutable column before allowing the upsert.
 NOOP_UPSERT_GUARD_EXCLUDED_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
+    **{t: ("ingested_at", "sync_version") for t in (*DUET_TABLES, "claude_duet_events")},
     # Every comma poll re-reads the whole retained window; only a route that
     # grew (more segments uploaded) may be rewritten and re-walk the timeline.
     "comma_routes": ("synced_at",),

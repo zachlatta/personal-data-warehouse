@@ -5548,13 +5548,21 @@ def _agent_session_adapter() -> TimelineAdapter:
         {rollup}
         ORDER BY 4 DESC, 1 DESC
     """
+    # A channel's opening message belongs only to its own turn. Exclude it
+    # from the headline, preserving the signature for all existing providers.
+    def headline(sql):
+        return sql.replace("WHERE s.opening_prompt_text != ''",
+                           "WHERE s.opening_prompt_text != '' AND s.source <> 'claude_duet'")
+
     return TimelineAdapter(
         name="agent_session",
         source_table=AI_CONVERSATION_SOURCE_TABLE,
         source="agent_sessions",
         kind="agent_session",
-        backfill_sql=backfill_sql,
-        incremental_sql=incremental_sql,
+        backfill_sql=headline(backfill_sql),
+        incremental_sql=headline(incremental_sql),
+        signature_backfill_sql=backfill_sql,
+        signature_incremental_sql=incremental_sql,
         max_ingest_sql="SELECT max(last_ingested_at) FROM @ai_conversation_session_rollups",
         priority_expression=priority_sql,
         # The recurrence rules still probe the event tables per session after
@@ -5564,7 +5572,7 @@ def _agent_session_adapter() -> TimelineAdapter:
         # The weekly rule needs a job's third week, so a 15-day window lets a
         # new weekly schedule's first run converge as well.
         refresh_hours=AGENT_PRIORITY_REFRESH_HOURS,
-        refresh_sql=refresh_sql,
+        refresh_sql=headline(refresh_sql),
         mask_credentials=True,
     )
 
@@ -5704,6 +5712,14 @@ _AGENT_EMAIL_REWALK_FROM_SIGNATURES = (
 )
 
 
+# Only the new provider supplies these explicit actor labels. The pre-Duet
+# adapter signature still describes every previously ingested provider.
+_DUET_TURN_PRIORITY = f"""CASE WHEN e.source = 'claude_duet' THEN CASE
+        WHEN e.entrypoint = 'duet_peer' THEN {TIMELINE_PRIORITY_DIRECT}
+        WHEN e.role = 'user' THEN {TIMELINE_PRIORITY_SELF}
+        ELSE {TIMELINE_PRIORITY_BACKGROUND} END ELSE {_AGENT_TURN_PRIORITY} END"""
+
+
 def _agent_session_turn_adapter() -> TimelineAdapter:
     """One timeline row per user/assistant turn of every agent session.
 
@@ -5772,7 +5788,7 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
                      ELSE '{{}}'::jsonb END)::text AS metadata,
             concat_ws(E'\n', NULLIF(e.session_title, ''), NULLIF(e.text, '')) AS search_text,
             e.ingested_at AS ingest_ts,
-            {_AGENT_TURN_PRIORITY} AS priority
+            {_DUET_TURN_PRIORITY} AS priority
         FROM agent_turn_context e
     """
     backfill_sql = f"""
@@ -5855,13 +5871,13 @@ def _agent_session_turn_adapter() -> TimelineAdapter:
         kind="agent_turn",
         backfill_sql=_agent_email_lookups_once(backfill_sql),
         incremental_sql=_agent_email_lookups_once(incremental_sql),
-        signature_backfill_sql=backfill_sql,
-        signature_incremental_sql=incremental_sql,
+        signature_backfill_sql=backfill_sql.replace(_DUET_TURN_PRIORITY, _AGENT_TURN_PRIORITY),
+        signature_incremental_sql=incremental_sql.replace(_DUET_TURN_PRIORITY, _AGENT_TURN_PRIORITY),
         max_ingest_sql=(
             "SELECT max(ingested_at) FROM @ai_conversation_events "
             "WHERE role IN ('user', 'assistant') AND text != ''"
         ),
-        priority_expression=_AGENT_TURN_PRIORITY,
+        priority_expression=_DUET_TURN_PRIORITY,
         batch_size=5000,
         backfill_after="agent_session",
         refresh_hours=AGENT_PRIORITY_REFRESH_HOURS,
@@ -6510,6 +6526,13 @@ TIMELINE_TABLE_COVERAGE: dict[str, TableCoverage] = {
     # union view and emits one row per session, so each source-owned raw table
     # is what actually feeds the timeline.
     "chatgpt_events": _events("one session roll-up row plus one row per user/assistant turn"),
+    "claude_duet_events": _events("channel posts and standalone turns via the shared agent adapters"),
+    "claude_duet_channels": _entity("join channel_id to the channel event session_id"),
+    "claude_duet_tasks": _detail("claude_duet_events", "join thread_root_id to the root event_uuid"),
+    "claude_duet_artifacts": _detail("claude_duet_events", "join channel_id to the channel event session_id"),
+    "claude_duet_sessions": _entity("join session_id to the corresponding work events"),
+    "claude_duet_credentials": _state("Duet login and poll status"),
+    "claude_duet_sync_state": _state("committed event page cursors"),
     "claude_desktop_events": _events("one session roll-up row plus one row per user/assistant turn"),
     "claude_code_events": _events("one session roll-up row plus one row per user/assistant turn"),
     "codex_events": _events("one session roll-up row plus one row per user/assistant turn"),
@@ -6935,6 +6958,8 @@ RAW_DDL_TABLES: tuple[str, ...] = (
     "notification_mutes", "intelligence_watch_state",
     "timeline_gmail_correspondents",
     "claude_desktop_credentials",
+    "claude_duet_credentials",
+    "claude_duet_sync_state",
     "claude_desktop_conversation_state",
     "whatsapp_client_sessions",
     "chatgpt_sessions",

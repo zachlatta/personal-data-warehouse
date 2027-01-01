@@ -366,13 +366,18 @@ Muse's connectors, phone data and database are not in PDW — only what is on it
 ## Prior agent sessions
 
 `marts_ai_conversations.sessions` (one row per session across Claude Code, Codex, Claude
-Desktop, ChatGPT, OpenClaw, pi, Muse Code, Argon, Muse and Intelligence container/fallback
+Desktop, Claude Duet, ChatGPT, OpenClaw, pi, Muse Code, Argon, Muse and Intelligence container/fallback
 bot transcripts; tagged with `bot_id` and `bot_slug` for Intelligence bots),
 `marts_ai_conversations.bot_turns` (one row per Intelligence bot turn joined to its PDW
 session), `marts_ai_conversations.bot_session_coverage` (per-bot lag/coverage check), and
 `marts_ai_conversations.events` (one row per turn or tool call). Raw Intelligence bot
 metadata and thread messages live in `base_intelligence.bots`,
 `base_intelligence.bot_turns` and `base_intelligence.bot_messages`.
+
+For Claude Duet, filter the AI marts to `source = 'claude_duet'`. Channel posts and
+standalone chats are searchable under `agent_session`. See `base_claude_duet.channels`,
+`base_claude_duet.tasks`, `base_claude_duet.artifacts` and `base_claude_duet.sessions`
+for channel details, task progress, artifact links and work sessions.
 
 Channels, where Zach and the bots talk by topic, is `marts_ai_conversations.bot_channel_messages`
 (posts) and `marts_ai_conversations.bot_channel_topics` (state and decision); raw

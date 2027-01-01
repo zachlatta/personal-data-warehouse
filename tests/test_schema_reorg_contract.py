@@ -224,7 +224,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 base: base_mac_screenshots.files, the screenshots taken on the Macs.
         # +1 base: base_intelligence.hosts, lifecycle and first use by provider.
         # +1 base: base_intelligence.run_agent_transcripts, copied session files.
-        "base": 133,
+        "base": 138,  # Duet events, channels, tasks, artifacts and sessions
         # +1 derived / +1 marts: derived_slack.file_fingerprints and its
         # marts_slack.image_fingerprints read view (Slack image identification).
         # +5 derived: derived_search.chunk_vectors and its four adapter
@@ -378,7 +378,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # claim leases so no identical file is paid for twice.
         # +1 ops: ops.google_reconciliation, one row per weekly run and Google
         # mailbox, calendar or Drive account.
-        "ops": 70,  # outgoing feed projection and script-run telemetry
+        "ops": 71,  # Duet session event checkpoints
         # +1 private: push_devices, the iOS app's registered push tokens.
         # +1 private: private.search_benchmark_labels, the benchmark's labels kept
         # where a lost gitignored directory cannot take them (C8's stated gap).
@@ -389,7 +389,7 @@ def test_catalog_object_counts_match_the_target_map() -> None:
         # +1 private: private.priority_benchmark_labels, the C2 label mirror.
         # +1 private: private.mutation_approval_token_secrets, the hashed claim
         # secrets and approval tokens.
-        "private": 20,  # encrypted MCP connections, 1Password connections, HN session
+        "private": 21,  # independent Duet login
         # +2 internal: the row-trigger functions that keep
         # derived_search.chunk_vectors in step with chunks and embeddings.
         # +2 internal: the Feed tab's card-versioning trigger and the guard

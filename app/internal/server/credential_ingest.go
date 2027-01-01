@@ -17,12 +17,37 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 )
 
-// claudeDesktopCredentialEndpoint is the one non-object-store ingest endpoint:
+// claudeDesktopCredentialEndpoint is a non-object-store ingest endpoint:
 // it persists a secret (the claude.ai session credential) into Postgres rather
 // than writing a Drive object. The Claude Desktop app keeps no transcripts on
 // disk, so a clientside pusher ships the session credential here and the
 // serverside Dagster poller reads it back to fetch conversations.
 const claudeDesktopCredentialEndpoint = "/ingest/claude-desktop/credential"
+const duetCredentialEndpoint = "/ingest/claude-duet/credential"
+
+// Duet shares the connection pool and upload verification with Desktop.
+// Provision on first use so uploads work before the Python migration runs.
+type duetCredentialStore struct{ db *sql.DB }
+
+func (s duetCredentialStore) upsert(ctx context.Context, cred claudeDesktopCredential) error {
+	table := warehouse.SQLRelation("claude_duet_credentials")
+	if _, err := s.db.ExecContext(ctx, privateSchemaDDL); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+table+` (
+        singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+        session_key text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'action_required',
+        error text NOT NULL DEFAULT '', rejected_session_sha256 text NOT NULL DEFAULT '',
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )`); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO `+table+` AS current_login (session_key,status)
+        VALUES ($1,'pending') ON CONFLICT (singleton) DO UPDATE SET
+        session_key=excluded.session_key, status='pending', error='', rejected_session_sha256='', updated_at=now()
+        WHERE current_login.session_key IS DISTINCT FROM excluded.session_key`, cred.SessionKey)
+	return err
+}
 
 // claudeDesktopCredentialStore upserts the claude.ai session credential keyed by
 // account. The table is also created (idempotently, identical DDL) by the Python
@@ -120,6 +145,7 @@ func (s *claudeDesktopCredentialStore) upsert(ctx context.Context, cred claudeDe
 // signature binds endpoint + body sha + expiry), so a client needs only the app
 // URL and shared signing key.
 type credentialIngestService struct {
+	duet     bool
 	store    claudeDesktopCredentialWriter
 	signer   *pdwauth.Service
 	maxBytes int64
@@ -135,6 +161,10 @@ func (svc *credentialIngestService) handler() http.Handler {
 			return
 		}
 		endpoint := path.Clean(r.URL.Path)
+		if (svc.duet && endpoint != duetCredentialEndpoint) || (!svc.duet && endpoint != claudeDesktopCredentialEndpoint) {
+			http.Error(w, "wrong credential endpoint", http.StatusBadRequest)
+			return
+		}
 		q := r.URL.Query()
 		declaredSHA := q.Get("content_sha256")
 		if err := svc.signer.VerifyObjectUpload(endpoint, declaredSHA, q.Get("exp"), q.Get("sig")); err != nil {
@@ -164,7 +194,11 @@ func (svc *credentialIngestService) handler() http.Handler {
 		cred.Account = strings.TrimSpace(cred.Account)
 		cred.SessionKey = strings.TrimSpace(cred.SessionKey)
 		cred.OrgID = strings.TrimSpace(cred.OrgID)
-		if cred.Account == "" || cred.SessionKey == "" || cred.OrgID == "" {
+		if svc.duet && (cred.SessionKey == "" || strings.ContainsAny(cred.SessionKey, "; \r\n\t")) {
+			http.Error(w, "invalid Duet credential", http.StatusBadRequest)
+			return
+		}
+		if !svc.duet && (cred.Account == "" || cred.SessionKey == "" || cred.OrgID == "") {
 			http.Error(w, "account, session_key, and org_id are required", http.StatusBadRequest)
 			return
 		}
@@ -175,11 +209,11 @@ func (svc *credentialIngestService) handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		if err := svc.store.upsert(ctx, cred); err != nil {
-			svc.logger.ErrorContext(r.Context(), "credential store write failed", "endpoint", endpoint, "error", err)
+			svc.logger.ErrorContext(r.Context(), "credential store write failed", "endpoint", endpoint)
 			http.Error(w, "credential store error", http.StatusBadGateway)
 			return
 		}
-		svc.logger.InfoContext(r.Context(), "claude desktop credential stored", "account", cred.Account, "org_id", cred.OrgID)
+		svc.logger.InfoContext(r.Context(), "credential stored", "endpoint", endpoint)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"ok":true}`)
 	})

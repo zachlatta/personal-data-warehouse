@@ -1961,6 +1961,9 @@ def test_every_agent_turn_query_parses_stored_email_turns_once(warehouse, monkey
     }
     # The adapter as it reads without the plan change.
     monkeypatch.setattr(timeline, "_agent_email_lookups_once", lambda sql: sql)
+    # The signature predates Duet. Removing just the new provider's branch
+    # must give the exact signed SQL for every existing provider.
+    monkeypatch.setattr(timeline, "_DUET_TURN_PRIORITY", timeline._AGENT_TURN_PRIORITY)
     signed = timeline._agent_session_turn_adapter()
     assert signed.backfill_sql == adapter.signature_backfill_sql
     assert signed.incremental_sql == adapter.signature_incremental_sql

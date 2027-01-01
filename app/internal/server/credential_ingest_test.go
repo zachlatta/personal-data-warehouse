@@ -92,3 +92,17 @@ func TestCredentialIngestRejectsBodyShaMismatch(t *testing.T) {
 		t.Fatalf("upsert calls = %d, want 0", store.calls)
 	}
 }
+
+func TestDuetCredentialIsIndependent(t *testing.T) {
+	store := &fakeClaudeDesktopCredentialStore{}
+	svc := credentialTestService(store)
+	svc.duet = true
+	body := []byte(`{"session_key":"example"}`)
+	target := signedIngestTarget(duetCredentialEndpoint, body, url.Values{})
+	if rec := postCredential(t, svc, target, body); rec.Code != http.StatusOK || store.calls != 1 || bytes.Contains(rec.Body.Bytes(), []byte("example")) {
+		t.Fatal("Duet credential should be accepted without Desktop account details")
+	}
+	if rec := postCredential(t, credentialTestService(store), target, body); rec.Code == http.StatusOK || store.calls != 1 {
+		t.Fatal("Desktop accepted a Duet credential")
+	}
+}

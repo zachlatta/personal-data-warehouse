@@ -183,6 +183,14 @@
       "comment": "Faithful claude desktop source data: what the provider gave us, plus provenance. Drill in here for complete source detail."
     },
     {
+      "name": "base_claude_duet",
+      "layer": "base",
+      "domain": "claude_duet",
+      "discoverable": true,
+      "query_access": "public",
+      "comment": "Claude Duet channels, tasks, artifacts, sessions and events. Start with marts_ai_conversations.events."
+    },
+    {
       "name": "base_codex",
       "layer": "base",
       "domain": "codex",
@@ -1691,6 +1699,66 @@
         "schema": "claude_desktop",
         "name": "events"
       }
+    },
+    {
+      "id": "claude_duet_events",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "events",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Channel messages and session events. For messages, session_id is the channel and parent_uuid the thread root."
+    },
+    {
+      "id": "claude_duet_channels",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "channels",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Channel details and last fully imported activity."
+    },
+    {
+      "id": "claude_duet_sessions",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "sessions",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Session metadata. Join events by session_id."
+    },
+    {
+      "id": "claude_duet_artifacts",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "artifacts",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Artifact links by channel and slug."
+    },
+    {
+      "id": "claude_duet_tasks",
+      "kind": "table",
+      "layer": "base",
+      "domain": "claude_duet",
+      "schema": "base_claude_duet",
+      "name": "tasks",
+      "discoverable": true,
+      "query_access": "public",
+      "secret": false,
+      "comment": "Task state and history by channel and thread."
     },
     {
       "id": "claude_code_events",
@@ -4096,6 +4164,28 @@
       }
     },
     {
+      "id": "claude_duet_credentials",
+      "kind": "table",
+      "layer": "private",
+      "domain": "private",
+      "schema": "private",
+      "name": "claude_duet_credentials",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": true
+    },
+    {
+      "id": "claude_duet_sync_state",
+      "kind": "table",
+      "layer": "ops",
+      "domain": "ops",
+      "schema": "ops",
+      "name": "claude_duet_sync_state",
+      "discoverable": false,
+      "query_access": "denied",
+      "secret": false
+    },
+    {
       "id": "claude_desktop_credentials",
       "kind": "table",
       "layer": "private",
@@ -5692,6 +5782,7 @@
     "chatgpt_events": "ai_conversation_events",
     "claude_code_events": "ai_conversation_events",
     "claude_desktop_events": "ai_conversation_events",
+    "claude_duet_events": "ai_conversation_events",
     "codex_events": "ai_conversation_events",
     "intelligence_events": "ai_conversation_events",
     "muse_code_events": "ai_conversation_events",

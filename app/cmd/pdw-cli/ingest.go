@@ -50,6 +50,7 @@ type localCommand func(args []string, stdin io.Reader, stdout, stderr io.Writer,
 // (claudedesktop.go) and runIngestWithConfig dispatches it before this table.
 // (Its actual conversation polling runs serverside in Dagster.)
 var ingestSources = map[string]localCommand{
+	"claude-duet":             runDuet,
 	"agent-sessions":          agentsessions.Run,
 	"apple-contacts":          applecontacts.Run,
 	"apple-messages":          applemessages.Run,
@@ -125,6 +126,7 @@ SOURCES
   browser-history  Upload Chrome, Brave and Safari history (every profile)
   x                Upload his X account: posts, likes, bookmarks, mentions (browser's x.com login)
   claude-desktop   Push the Claude Desktop (claude.ai) session credential
+  claude-duet      Publish a dedicated Duet login piped from a secret manager (--stdin)
   plaid            Link, repair, list and unlink Plaid Items (sync runs in Dagster)
   manual-finance   Upload finance documents (statements, valuations, exports)
   scanner          Scan into the warehouse from a network scanner's panel (a service on its LAN)

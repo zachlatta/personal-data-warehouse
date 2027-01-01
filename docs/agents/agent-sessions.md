@@ -12,3 +12,4 @@ Index of agent-session topic files. Keep detail in focused topic files under
 | How agent sessions and turns get priority tiers | [agent-sessions/priority-tiers.md](agent-sessions/priority-tiers.md) |
 | Payment data, credentials, tax IDs and conversation scrubbing | [agent-sessions/redaction-and-scrubbing.md](agent-sessions/redaction-and-scrubbing.md) |
 | Claude Desktop and ChatGPT consumer session sync | [agent-sessions/claude-and-chatgpt.md](agent-sessions/claude-and-chatgpt.md) |
+| Claude Duet conversations and work sessions | [agent-sessions/claude-duet.md](agent-sessions/claude-duet.md) |

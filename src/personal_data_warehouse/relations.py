@@ -87,6 +87,7 @@ AI_EVENT_SOURCE_RELATIONS: dict[str, str] = {
     for source in (
         "chatgpt",
         "claude_desktop",
+        "claude_duet",
         "claude_code",
         "codex",
         "openclaw",

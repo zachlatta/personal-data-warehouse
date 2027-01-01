@@ -1,7 +1,7 @@
 # Prior agent sessions
 
-PDW indexes every past AI agent session across nine providers — Claude Code, Codex, Claude
-Desktop, ChatGPT, OpenClaw, pi, Muse Code, Argon and Muse — from every machine, unified in
+PDW indexes AI sessions across providers including Claude Code, Codex, Claude
+Desktop, Claude Duet, ChatGPT, OpenClaw, pi, Muse Code, Argon and Muse in
 `marts_ai_conversations`. It is the fleet's own transcript archive and the single most
 underused thing in the warehouse. Before re-deriving anything, ask it: *have we solved
 this before, and how? what did that agent conclude? how does the fleet really call tool
@@ -111,7 +111,7 @@ ORDER BY seq DESC LIMIT 5;
 - `marts_ai_conversations.events` — one row per turn or tool call: `seq`, `occurred_at`,
   `role`, `event_type`, `subtype`, `text`, `tool_name`, `tool_input_json`,
   `tool_result_json`, `is_sidechain`, `raw_json`, per-event token counts.
-- `base_claude_code.events`, `base_codex.events`, `base_claude_desktop.events`,
+- `base_claude_code.events`, `base_codex.events`, `base_claude_desktop.events`, `base_claude_duet.events`,
   `base_chatgpt.events`, `base_openclaw.events`, `base_pi.events`, `base_muse_code.events`,
   `base_argon.events`, `base_muse.events`, `base_intelligence.events` —
   the raw per-provider streams the mart unions (`base_intelligence.bots`,
@@ -123,6 +123,15 @@ a keyboard; `codex_exec` and OpenClaw's entrypoints are scheduled or fleet-drive
 `sdk-cli` also launches sessions Zach types into, so it is not sufficient automation
 evidence by itself. `chatgpt` sessions have no entrypoint and `claude_desktop` `device`
 values are opaque; read nothing into either.
+
+**Claude Duet** uses `source = 'claude_duet'`. For `event_type = 'channel_message'`,
+`session_id` is the channel, `event_uuid` the message and `parent_uuid` the thread
+root (itself on a root). Use `self,background` for the owner's conversation and add
+`direct` for other human participants. Context pages the channel. Standalone sessions
+use the provider session ID. For work behind a channel, join
+`base_claude_duet.sessions` on `channel_id` and read those session IDs in the event
+mart. Wakes and posting tools stay there to avoid duplicate search hits. Attachment
+metadata and artifact links are retained without file bytes.
 
 **Muse** (Meta's hosted personal agent) writes its own background loops — self-improvement,
 the hourly feed, cron and verification workers — on the same user channel Zach types

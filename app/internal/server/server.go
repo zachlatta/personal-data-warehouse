@@ -569,6 +569,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				logger:   logger,
 			}
 			mux.Handle(claudeDesktopCredentialEndpoint, credSvc.handler())
+			duetSvc := *credSvc
+			duetSvc.duet = true
+			duetSvc.store = duetCredentialStore{db: credStore.db}
+			mux.Handle(duetCredentialEndpoint, duetSvc.handler())
 			logger.Info("claude desktop credential ingestion enabled", "endpoint", claudeDesktopCredentialEndpoint)
 		}
 
