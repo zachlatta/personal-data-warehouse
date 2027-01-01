@@ -110,9 +110,10 @@ account in that Mac's browser. The next run publishes the new login.
 - `ops.claude_duet_sync_state` records a work session's channel before
   the first session read and checkpoints ascending event pages after insertion.
   A listed session whose times have not moved costs no request. A linked
-  session outside the listing is checked on every poll. A new
-  last-event time resumes the event stream at the committed cursor. An idle
-  or archived status change alone only updates metadata.
+  session outside the listing is checked on every poll. Any change
+  resumes the event stream at the committed cursor. Duet adds a session's
+  closing events without changing the session, so a quiet one's stream is
+  also resumed once a day for a week, at most 20 sessions per poll.
 - The upstream detector compares the newest channel, task, work session or
   standalone session activity per organization with that item's completed
   import. A failed resource read leaves a failure count in upstream health

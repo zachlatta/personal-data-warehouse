@@ -48,6 +48,11 @@ WORK_TAGS = (
 )
 #: How long a "no such item" answer stands before the item is asked for again.
 RECHECK_HOURS = 24
+#: Duet adds a session's closing events without moving its last-event time. So a
+#: quiet session's events are asked for once a day until it has been quiet this long.
+TAIL_DAYS = 7
+#: At most this many of those in one poll, to keep every poll short.
+TAIL_CHECKS = 20
 
 
 def activity(item):
@@ -227,7 +232,14 @@ def session_activity(session):
     return timestamp(session["last_event_at"]) if session.get("last_event_at") else activity(session)
 
 
-def import_session(wh, client, org, account, channel, sid, known, observation):
+def tail_due(answers, sid, stamp):
+    item = "events:" + sid
+    if item not in answers:
+        return True
+    return not store.recent(answers, item, RECHECK_HOURS) and answers[item][1] - stamp < timedelta(days=TAIL_DAYS)
+
+
+def import_session(wh, client, org, account, channel, sid, known, observation, tail=False):
     path = SESSIONS + "/" + identifier(sid)
     detail = client.get(path, org, omit_bound_device="true")
     session = detail.get("response_shape") or detail.get("session") or detail
@@ -238,19 +250,18 @@ def import_session(wh, client, org, account, channel, sid, known, observation):
     stamp = session_activity(session)
     observation.observe(sid, stamp)
     version = revision(session)
-    previous = known.get(sid)
-    if previous == (version, stamp):
+    if known.get(sid) == (version, stamp) and not tail:
         return
-    if not previous or stamp > previous[1]:
-        token = store.cursor(wh, org, sid)
-        for page in client.pages(
-            path + "/events", org, limit=500, sort_order="asc", **({"cursor": token} if token else {})
-        ):
-            rows = [event_row(e, session, account, channel or routine) for e in page["data"]]
-            wh.insert_agent_session_events(rows)
-            token = page.get("next_cursor") or page.get("resume_cursor")
-            if token:
-                store.checkpoint(wh, org, sid, token)
+    token = store.cursor(wh, org, sid)
+    for page in client.pages(
+        path + "/events", org, limit=500, sort_order="asc", **({"cursor": token} if token else {})
+    ):
+        rows = [event_row(e, session, account, channel or routine) for e in page["data"]]
+        wh.insert_agent_session_events(rows)
+        token = page.get("next_cursor") or page.get("resume_cursor")
+        if token:
+            store.checkpoint(wh, org, sid, token)
+    store.record_answer(wh, org, "events:" + sid, "read")
     store.write(
         wh,
         "sessions",
@@ -492,15 +503,18 @@ def sync(wh, client, files=None):
         visible = {c["id"] for c in channels}
         targets = {sid: cid for sid, cid, _ in threads if cid in visible} | dict.fromkeys(listed, "")
         targets |= store.routine_runs(wh, org) | links
+        tails = TAIL_CHECKS
         for sid, cid in sorted(targets.items()):
             item = listed.get(sid)
-            if item and known.get(sid) == (revision(item), session_activity(item)):
+            tail = tails > 0 and sid in known and tail_due(answers, sid, known[sid][1])
+            tails -= tail
+            if item and not tail and known.get(sid) == (revision(item), session_activity(item)):
                 continue
             if not item and store.recent(answers, sid, RECHECK_HOURS):
                 continue
             with observation.resource("session"):
                 try:
-                    import_session(wh, client, org, account, cid, sid, known, observation)
+                    import_session(wh, client, org, account, cid, sid, known, observation, tail)
                 except Unavailable as gone:
                     if item:
                         raise

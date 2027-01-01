@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from personal_data_warehouse import duet_backfill, duet_store
+from personal_data_warehouse import claude_duet, duet_backfill, duet_store
 from personal_data_warehouse.claude_duet import event_row, sync
 from personal_data_warehouse.duet_client import Client, ProtocolError, RateLimited, Refused, Unavailable
 from personal_data_warehouse.duet_details import note_version, rebuild_notes, routine_record
@@ -263,6 +263,46 @@ def test_channel_work_that_only_the_tagged_listing_names_is_found(duet):
     duet.client.calls.clear()
     duet.sync()
     assert not any(path.endswith("/cse_hidden") for path, _ in duet.client.calls)
+
+
+def test_an_event_added_without_moving_the_session_is_still_read(duet, monkeypatch):
+    late = [work_event(2, "cse_silent", None, kind="control_request", request={"subtype": "end_session"})]
+    original = duet.client.get
+
+    def get(path, org=None, **params):
+        if path.endswith("/cse_silent/events") and params.get("cursor"):
+            duet.client.calls.append((path, params["cursor"]))
+            return {"data": late, "resume_cursor": "end"}
+        return original(path, org, **params)
+
+    ended = datetime.now(UTC).isoformat()
+    duet.client.runs[0]["last_event_at"] = ended
+    duet.sync()
+    stored = "SELECT count(*) FROM @claude_duet_events WHERE event_uuid='cse_silent_2'"
+    duet.client.get = get
+    duet.sync()
+    assert duet.query(stored) == [(0,)]
+    duet.later()
+    duet.sync()
+    assert duet.query(stored) == [(1,)]
+    assert duet.errors() == [("",)]
+
+    def asked():
+        duet.client.calls.clear()
+        duet.sync()
+        return [path for path, _ in duet.client.calls if path.endswith("/cse_silent/events")]
+
+    assert not asked()
+    # A session imported before this check existed is read once more, however old it is.
+    duet.client.runs[0]["last_event_at"] = WHEN
+    duet.sync()
+    duet.wh._command("DELETE FROM @claude_duet_checks WHERE item='events:cse_silent'")
+    monkeypatch.setattr(claude_duet, "TAIL_CHECKS", 0)
+    assert not asked()
+    monkeypatch.undo()
+    assert asked()
+    duet.later()
+    assert not asked()
 
 
 def test_threads_an_agent_opened_are_read_even_when_nobody_posted(duet):

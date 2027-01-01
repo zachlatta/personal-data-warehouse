@@ -542,7 +542,8 @@ def test_quiet_channel_work_task_and_new_post(warehouse):
     assert not any(p.endswith(("/timeline", "/events")) for p, _ in client.calls)
     client.status = "archived"
     sync(warehouse, client)
-    assert not any(p.endswith("/events") for p, _ in client.calls)
+    # Duet adds the closing events of a session without moving its last-event time.
+    assert ("/v1/code/sessions/cse_work/events", "resume_1") in client.calls
     client.work_at = LATER
     sync(warehouse, client)
     assert ("/v1/code/sessions/cse_work/events", "resume_1") in client.calls
