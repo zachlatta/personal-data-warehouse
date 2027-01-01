@@ -84,7 +84,7 @@ Muse files) are still bounded by it; a file that needs more than a minute belong
 resumable path, not on a longer proxy timeout.
 
 Agent-session SQL starting points are the source-owned raw event tables
-`base_claude_code.events`, `base_codex.events`, `base_openclaw.events`, `base_pi.events`, `base_muse_code.events`, `base_argon.events`, `base_claude_desktop.events`,
+`base_claude_code.events`, `base_codex.events`, `base_openclaw.events`, `base_pi.events`, `base_muse_code.events`, `base_argon.events`, `base_claude_desktop.events`, `base_claude_duet.events`,
 `base_chatgpt.events`, `base_muse.events`, and `base_intelligence.events` (one row per transcript/conversation line; `device` tags the machine where
 applicable). Cross-source querying uses `marts_ai_conversations.events`, and per-session roll-ups
 (counts, token sums, title, cwd/git, first prompt, `bot_id`/`bot_slug`) use `marts_ai_conversations.sessions`.

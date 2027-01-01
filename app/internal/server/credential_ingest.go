@@ -209,11 +209,11 @@ func (svc *credentialIngestService) handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		if err := svc.store.upsert(ctx, cred); err != nil {
-			svc.logger.ErrorContext(r.Context(), "credential store write failed", "endpoint", endpoint)
+			svc.logger.ErrorContext(r.Context(), "credential store write failed", "endpoint", endpoint, "error", err)
 			http.Error(w, "credential store error", http.StatusBadGateway)
 			return
 		}
-		svc.logger.InfoContext(r.Context(), "credential stored", "endpoint", endpoint)
+		svc.logger.InfoContext(r.Context(), "credential stored", "endpoint", endpoint, "account", cred.Account, "org_id", cred.OrgID)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"ok":true}`)
 	})

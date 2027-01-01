@@ -51,13 +51,13 @@ type localCommand func(args []string, stdin io.Reader, stdout, stderr io.Writer,
 // (claudedesktop.go) and runIngestWithConfig dispatches it before this table.
 // (Its actual conversation polling runs serverside in Dagster.)
 var ingestSources = map[string]localCommand{
-	"claude-duet":             claudeduet.Run,
 	"agent-sessions":          agentsessions.Run,
 	"apple-contacts":          applecontacts.Run,
 	"apple-messages":          applemessages.Run,
 	"apple-notes":             applenotes.Run,
 	"apple-photos":            photos.Run,
 	"browser-history":         browserhistory.Run,
+	"claude-duet":             claudeduet.Run,
 	"android-notifications":   androidnotifications.Run,
 	"android-messages":        androidmessages.Run,
 	"android-location":        androidlocation.Run,

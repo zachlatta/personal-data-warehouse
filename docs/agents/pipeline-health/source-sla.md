@@ -52,6 +52,7 @@ fetched:
 | `github` | page one of the newest-first `/users/<login>/events` feed, per credential | `base_github.events.created_at` |
 | `chatgpt` | the first conversation of `order=updated` | the poller's per-conversation `update_time`, stored after its events land |
 | `claude_desktop` | the first conversation of claude.ai's newest-updated list | that conversation's header row (`seq = 0`) `updated_at` in `base_claude_desktop.events` |
+| `claude_duet` | the newest channel, task, work session or standalone session activity per organization, every poll; a failed resource read is a `read_error` | that exact item in `base_claude_duet.channels`, `sessions` or `tasks` |
 | `comma` | the newest route in the retained `routes_segments` window | `base_comma.routes.start_at` |
 | `alice_voice_recordings` | the newest `created_at` in the daily listing | `base_alice_voice_recordings.recordings.recorded_at` |
 | `claude_code`, `codex`, `openclaw`, `pi`, `muse_code`, `argon`, `muse` | `pdw ingest agent-sessions` / `muse` read the end of every transcript modified within a day of the tool's newest (and the OpenClaw store; Codex's zstd-compressed and archived rollouts included): the newest event time, in the field the ingest reads as `occurred_at`, and its session | the newest `occurred_at` PDW holds for that session (`(session_id, seq)` index) |

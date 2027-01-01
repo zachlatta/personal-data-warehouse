@@ -29,7 +29,7 @@ WHEN = "2025-01-01T00:00:00Z"
         (429, RateLimited),
     ],
 )
-def test_redirect_response_is_blocked_and_never_followed(status, error):
+def test_duet_client_never_follows_a_redirect_or_leaves_its_paths(status, error):
     transport = Mock()
     transport.get.return_value = SimpleNamespace(
         status_code=status, headers={"Location": "https://example.com"}

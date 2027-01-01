@@ -5548,9 +5548,10 @@ def _agent_session_adapter() -> TimelineAdapter:
         {rollup}
         ORDER BY 4 DESC, 1 DESC
     """
-    # A channel's opening message belongs only to its own turn. Exclude it
-    # from the headline, preserving the signature for all existing providers.
-    def headline(sql):
+    # A Duet channel's opening message belongs only to its own turn. Without an
+    # opening prompt the session row is also `background`; its turns carry their
+    # own tiers. The signature stays the one every existing provider was walked with.
+    def headline(sql: str) -> str:
         return sql.replace("WHERE s.opening_prompt_text != ''",
                            "WHERE s.opening_prompt_text != '' AND s.source <> 'claude_duet'")
 

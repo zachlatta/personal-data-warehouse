@@ -80,7 +80,8 @@ account in that Mac's browser. The next run publishes the new login.
 - `base_claude_duet.sessions` describes both standalone chats and work
   sessions discovered from channels, messages and tasks. Work events remain
   available in the event mart. Only standalone conversation turns and
-  canonical channel posts become searchable turns.
+  canonical channel posts become searchable turns. The `agent_session` row
+  is always `background`; each turn carries its own tier.
 - `ops.claude_duet_sync_state` records a work session's channel before
   the first session read and checkpoints ascending event pages after insertion.
   Each poll checks linked sessions independently of channel activity. A new
@@ -94,6 +95,6 @@ account in that Mac's browser. The next run publishes the new login.
   Rate limits stop the whole poll.
 
 A channel edit that leaves its listing revision unchanged can be missed.
-A truncated response without a continuation
-fails the import. This client uses an unofficial interface, so check the
-response shape before treating missing history as a login failure.
+A truncated response without a continuation fails the import. This client uses
+an unofficial interface, so check the response shape before treating missing
+history as a login failure.

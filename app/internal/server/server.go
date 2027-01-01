@@ -573,7 +573,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 			duetSvc.duet = true
 			duetSvc.store = duetCredentialStore{db: credStore.db}
 			mux.Handle(duetCredentialEndpoint, duetSvc.handler())
-			logger.Info("claude desktop credential ingestion enabled", "endpoint", claudeDesktopCredentialEndpoint)
+			logger.Info("claude credential ingestion enabled", "endpoints", []string{claudeDesktopCredentialEndpoint, duetCredentialEndpoint})
 		}
 
 		// Uploader run heartbeats: the only way a laptop uploader's run health
