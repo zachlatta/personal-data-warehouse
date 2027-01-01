@@ -413,12 +413,12 @@ def import_channel(wh, client, org, account, owner, summary, changed, links, obs
     )
 
 
-def opened_threads(wh):
+def opened_threads(wh, org):
     """Work sessions an agent started for a thread: session, channel and root message.
 
     Only the tool's answer names them when nobody has posted in the thread.
     """
-    for call in store.tool_results(wh, r"^mcp__hearthbot__start_thread_session$"):
+    for call in store.tool_results(wh, org, r"^mcp__hearthbot__start_thread_session$"):
         try:
             answer = store.leading_json(call["result"])
             sid, root = identifier(answer["session_id"]), identifier(answer["thread_id"])
@@ -453,7 +453,7 @@ def sync(wh, client, files=None):
                 raise ProtocolError("Duet returned no previously visible channels")
         answers = store.answers(wh, org)
         opened = {}
-        threads = list(opened_threads(wh))
+        threads = list(opened_threads(wh, org))
         for _, cid, root in threads:
             opened.setdefault(cid, set()).add(root)
         with observation.resource("session listing"):

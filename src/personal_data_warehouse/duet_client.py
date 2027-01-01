@@ -8,6 +8,7 @@ token from the artifact's own manifest and never the login.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import json
 import re
 import time
 from urllib.parse import quote
@@ -30,6 +31,8 @@ _READ = re.compile(
     rf"|/v1/code/aibo/channels/{_ID}/tasks|{SESSIONS}(?:/{_ID}(?:/events)?)?|{ROUTINES}(?:/{_ID})?"
     rf"|{FRAMES}/(?:artifacts|versions/{_ID}|{_ID})"
 )
+# An escaped backslash, a whole surrogate pair, or half of one.
+_ESCAPE = re.compile(r"\\\\|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|(\\ud[89a-f][0-9a-f]{2})", re.I)
 _SLUG = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -61,6 +64,13 @@ def identifier(value, pattern=_ID):
     if not isinstance(value, str) or not re.fullmatch(pattern, value):
         raise ProtocolError("Missing or invalid Duet identifier")
     return value
+
+
+def whole_text(text):
+    """JSON text without half characters. Duet cuts long output at any point, and
+    Postgres refuses half an emoji, which would stop the whole poll.
+    """
+    return _ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
 
 
 def objects(value):
@@ -160,7 +170,7 @@ class Client:
         try:
             if self._key in response.text:
                 raise ProtocolError("Unsafe Duet response")
-            return response.json()
+            return json.loads(whole_text(response.text))
         except ValueError:
             raise ProtocolError("Invalid Duet JSON") from None
 

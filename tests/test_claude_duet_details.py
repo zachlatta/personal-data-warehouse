@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from personal_data_warehouse import duet_backfill
+from personal_data_warehouse import duet_backfill, duet_store
 from personal_data_warehouse.claude_duet import event_row, sync
 from personal_data_warehouse.duet_client import Client, ProtocolError, RateLimited, Refused, Unavailable
 from personal_data_warehouse.duet_details import note_version, rebuild_notes, routine_record
@@ -554,6 +554,65 @@ def test_an_artifact_version_without_pages_says_so_and_a_missing_live_page_is_an
     duet.client.artifact_at = LATER
     duet.sync()
     assert "artifact" in duet.errors()[0][0]
+
+
+def test_text_postgres_cannot_hold_breaks_no_read(duet):
+    """A NUL in one event must not stop the reads of every other."""
+    odd = "a\x00b \U0001f600 c:\\u0000"
+    duet.client.runs.append({"id": "cse_lead", "trigger_id": "trig_daily", "title": "cut\x00", "last_event_at": WHEN})
+    duet.client.events["cse_lead"] = [
+        work_event(1, "cse_lead", [{"type": "text", "text": odd}], agent_id="agent_one", parent_tool_use_id="toolu_parent",
+                   task_description="Smile \U0001f600")
+    ]
+    original = duet.client.get
+
+    def get(path, org=None, **params):
+        page = original(path, org, **params)
+        if path.endswith("/chan_test/timeline"):
+            page["data"][-1]["body"] = odd
+        return page
+
+    duet.client.get = get
+    duet.sync()
+    assert duet.errors() == [("",)]
+    assert duet.query("SELECT agent_id, task_description FROM @marts_ai_conversations_duet_subagents") == [
+        ("agent_one", "Smile \U0001f600")
+    ]
+    assert duet.query("SELECT count(*) FROM @claude_duet_files WHERE kind='output' AND storage_file_id<>''") == [(1,)]
+    assert duet_backfill.backfill(duet.wh, apply=True)["scanned"] and not duet_backfill.backfill(duet.wh).get("changed")
+
+
+def test_half_an_emoji_does_not_reach_the_warehouse():
+    body = {"cut": "a\ud83d", "low": "\ude00b", "whole": "\U0001f600", "typed": "\\ud83d"}
+    transport = SimpleNamespace(get=Mock(return_value=answer(json.dumps(body).encode())))
+    assert Client("sample-login", transport=transport, pages=transport).get("/api/account") == body | {
+        "cut": "a\ufffd", "low": "\ufffdb"
+    }
+
+
+def test_an_artifact_version_that_is_gone_does_not_hide_the_live_one(duet):
+    original = duet.client.get
+
+    def get(path, org=None, **params):
+        if params.get("ver") == "1700000000-0000":
+            raise Unavailable("Duet returned HTTP 404")
+        return original(path, org, **params)
+
+    duet.client.get = get
+    duet.client.artifact["history"].insert(0, "1700000000-0000")
+    duet.sync()
+    assert duet.query(
+        "SELECT version_id, provenance FROM @claude_duet_versions WHERE kind='artifact' AND item_id=%s ORDER BY 1", (SLUG,)
+    ) == [("1700000000-0000", "pages_not_served"), ("1700000001-aaaa", "provider")]
+
+
+def test_another_organization_does_not_receive_this_ones_notes(duet):
+    duet.client.events["cse_silent"] += call(
+        2, "cse_silent", "mcp__memory__memory_write", {"path": "/notes/example.md", "content": "Example"}, saved("Example")
+    )
+    duet.sync()
+    assert len(list(duet_store.tool_results(duet.wh, "org_test", "memory_write"))) == 1
+    assert not list(duet_store.tool_results(duet.wh, "org_other", "memory_write"))
 
 
 def test_an_artifact_page_that_fails_its_hash_is_not_stored(duet):

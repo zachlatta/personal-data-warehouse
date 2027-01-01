@@ -79,7 +79,7 @@ def sync(wh, client, org, account, channels, known, observation, files):
     newest = store.newest_event(wh)
     fresh = answers.get("tool_calls", ("",))[0] != newest
     with observation.detail("routines"):
-        import_routines(wh, client, org, channels, observation, recorded_routines(wh) if fresh else [])
+        import_routines(wh, client, org, channels, observation, recorded_routines(wh, org) if fresh else [])
     if fresh:
         with observation.detail("memory"):
             import_memory(wh, org)
@@ -217,14 +217,14 @@ def write_routine(wh, org, record, deleted=0):
     )
 
 
-def recorded_routines(wh):
+def recorded_routines(wh, org):
     """Routines as agents' own routine tools returned them, oldest first.
 
     These answers carry the full instructions, so they hold wordings replaced
     before the first poll, and routines that no longer exist.
     """
     states = []
-    for call in store.tool_results(wh, r"^mcp__claude-code-remote__(list|get|create|update|delete)_triggers?$"):
+    for call in store.tool_results(wh, org, r"^mcp__claude-code-remote__(list|get|create|update|delete)_triggers?$"):
         try:
             answer = store.leading_json(call["result"])
             found = answer.get("data") or [answer.get("trigger")]
@@ -354,7 +354,7 @@ def edited(base, action, call):
 
 def import_memory(wh, org):
     versions = store.Versions(wh, org, "memory_note")
-    calls = store.tool_results(wh, r"^mcp__memory__memory_(read|write|append|str_replace)$")
+    calls = store.tool_results(wh, org, r"^mcp__memory__memory_(read|write|append|str_replace)$")
     for note in rebuild_notes(calls):
         call = note["call"]
         versions.add(
@@ -381,7 +381,7 @@ def import_memory(wh, org):
 def import_documents(wh, org):
     """A document's text is served only to its own editor, so keep each complete read an agent made."""
     reads = {}
-    for call in store.tool_results(wh, r"^mcp__Claude_Docs__read$"):
+    for call in store.tool_results(wh, org, r"^mcp__Claude_Docs__read$"):
         try:
             slug, node = identifier(call["call"]["container"]["id"]), call["call"]["ref"]["id"]
             answer = store.leading_json(call["result"])
@@ -599,9 +599,14 @@ def import_artifact(wh, client, org, account, files, slug, cid):
             continue
         # A page token opens one version only. An older version has no file list,
         # so ask for the files the live one has.
-        token = manifest if version == live else client.get(f"{FRAMES}/{slug}", org, ver=identifier(version), **view)
+        token = manifest
+        if version != live:
+            try:
+                token = client.get(f"{FRAMES}/{slug}", org, ver=identifier(version), **view)
+            except Unavailable:
+                token = None  # This version is gone. The live one may still be there.
         text, served = "", False
-        for path in [] if document else sorted(pages.keys() | {"index.html"}):
+        for path in [] if document or not token else sorted(pages.keys() | {"index.html"}):
             file_id = f"{slug}/{path}"
             expected = pages.get(path) if version == live else None
             if version == live and not expected:

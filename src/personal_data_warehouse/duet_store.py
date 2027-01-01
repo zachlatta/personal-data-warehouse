@@ -102,6 +102,8 @@ DUET_TABLES = {
     ),
 }
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# Postgres cannot read any field of a document that holds a NUL escape anywhere.
+SAFE_JSON = r"replace({}, '\u0000', '\ufffd')::json"
 # One branch of marts_files.attachments (see PostgresWarehouse._ensure_files_mart_views).
 DUET_FILES_MART_BRANCH = """SELECT
                 'claude_duet'::text,
@@ -150,14 +152,14 @@ def ensure_duet(wh):
             checked_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (org_id, item)
         )
     """)
-    wh._ensure_view("marts_ai_conversations_duet_subagents", """
+    wh._ensure_view("marts_ai_conversations_duet_subagents", f"""
         CREATE OR REPLACE VIEW @marts_ai_conversations_duet_subagents AS
         SELECT session_id, payload->>'agent_id' AS agent_id,
                max(payload->>'subagent_type') AS subagent_type,
                max(payload->>'task_description') AS task_description,
                max(parent_uuid) AS parent_tool_use_id,
                count(*)::bigint AS event_count, min(occurred_at) AS started_at, max(occurred_at) AS last_event_at
-        FROM (SELECT session_id, parent_uuid, occurred_at, raw_json::json->'payload' AS payload
+        FROM (SELECT session_id, parent_uuid, occurred_at, {SAFE_JSON.format('raw_json')}->'payload' AS payload
               FROM @claude_duet_events WHERE is_sidechain = 1) e
         GROUP BY session_id, payload->>'agent_id'
     """)
@@ -371,8 +373,11 @@ class Versions:
         history[:] = sorted([k for k in history if k[1] != version] + [(recorded_at, version, *state)])
 
 
-def tool_results(wh, pattern):
-    """Each finished call of a Duet tool with its stored answer, oldest first."""
+def tool_results(wh, org, pattern):
+    """Each finished call of a Duet tool with its stored answer, oldest first.
+
+    An event carries no organization. Its session does, once it has been read whole.
+    """
     rows = wh._query_dicts(
         """
         SELECT c.event_uuid, c.session_id, COALESCE(s.channel_id, '') AS channel_id, c.tool_name,
@@ -381,9 +386,10 @@ def tool_results(wh, pattern):
         JOIN @claude_duet_events r ON r.session_id = c.session_id AND r.turn_id = c.turn_id AND r.subtype = 'tool_result'
         LEFT JOIN @claude_duet_sessions s ON s.session_id = c.session_id
         WHERE c.subtype = 'tool_use' AND c.turn_id <> '' AND c.tool_name ~ %s
+          AND COALESCE(s.org_id, %s) = %s
         ORDER BY c.occurred_at, c.session_id, c.seq
     """,
-        (pattern,),
+        (pattern, org, org),
     )
     for row in rows:
         try:
@@ -436,8 +442,9 @@ def retire_routine(wh, org, routine):
 
 def unread_files(wh, org):
     """Files named by stored channel messages whose bytes are not stored."""
+    raw = SAFE_JSON.format("e.raw_json")
     return wh._query_dicts(
-        """
+        f"""
         SELECT DISTINCT ON (kind, file_id) kind, file_id, channel_id, message_id, occurred_at, item
         FROM (
             SELECT CASE list WHEN 'attachments' THEN 'attachment' ELSE 'output' END AS kind,
@@ -447,10 +454,10 @@ def unread_files(wh, org):
             JOIN @claude_duet_channels c ON c.org_id = %s AND c.channel_id = e.session_id
             CROSS JOIN unnest(ARRAY['attachments', 'attached_outputs']) AS list
             CROSS JOIN LATERAL json_array_elements(
-                CASE json_typeof(e.raw_json::json->list) WHEN 'array' THEN e.raw_json::json->list ELSE '[]' END
+                CASE json_typeof({raw}->list) WHEN 'array' THEN {raw}->list ELSE '[]' END
             ) AS item
             WHERE e.event_type = 'channel_message'
-              AND (e.raw_json LIKE '%%"attachments":[{%%' OR e.raw_json LIKE '%%"attached_outputs":[{%%')
+              AND (e.raw_json LIKE '%%"attachments":[{{%%' OR e.raw_json LIKE '%%"attached_outputs":[{{%%')
         ) named
         WHERE file_id <> '' AND (kind = 'attachment' OR item->>'kind' = 'file')
           AND NOT EXISTS (SELECT 1 FROM @claude_duet_files f
@@ -515,11 +522,11 @@ def outputs(wh, channel):
     """The newest output address of each project file that a message in the channel names."""
     return dict(
         wh._query(
-            """
+            f"""
         SELECT DISTINCT ON (item->>'path') item->>'path', item->>'id'
         FROM @claude_duet_events e
-        CROSS JOIN LATERAL json_array_elements(e.raw_json::json->'attached_outputs') AS item
-        WHERE e.session_id=%s AND e.event_type='channel_message' AND e.raw_json LIKE '%%"attached_outputs":[{%%'
+        CROSS JOIN LATERAL json_array_elements({SAFE_JSON.format('e.raw_json')}->'attached_outputs') AS item
+        WHERE e.session_id=%s AND e.event_type='channel_message' AND e.raw_json LIKE '%%"attached_outputs":[{{%%'
           AND item->>'kind' = 'file' AND item->>'path' <> ''
         ORDER BY item->>'path', e.occurred_at DESC, item->>'id'
     """,

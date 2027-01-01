@@ -649,7 +649,7 @@ def test_account_rejection_requires_action(warehouse, path, status, monkeypatch)
     warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('synthetic')")
     transport = Mock()
     identity = SimpleNamespace(
-        status_code=200, text="{}", json=lambda: {"tagged_id": "me", "email_address": "test@example.com"}
+        status_code=200, text='{"tagged_id": "me", "email_address": "test@example.com"}'
     )
     transport.get.side_effect = ([identity] if path.endswith("organizations") else []) + [
         SimpleNamespace(status_code=status)

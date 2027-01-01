@@ -14,10 +14,12 @@ from collections import Counter
 from datetime import UTC, datetime
 import json
 
+from personal_data_warehouse import duet_store as store
 from personal_data_warehouse.agent_sessions_drive_ingest import sync_version
 from personal_data_warehouse.card_redaction import redact_row
 from personal_data_warehouse.claude_duet import event_row
-from personal_data_warehouse.duet_client import ProtocolError
+from personal_data_warehouse.duet_client import ProtocolError, whole_text
+from personal_data_warehouse.postgres import POSTGRES_TEXT_NUL_REPLACEMENT
 
 LOCK_ID = 8_407_112_495  # the poller's own lock: the two never write at once
 _FIELDS = ("role", "text", "is_sidechain", "parent_uuid", "entrypoint")
@@ -27,10 +29,10 @@ def pages(wh, size):
     after = ("", "")
     while True:
         rows = wh._query_dicts(
-            """
+            f"""
             SELECT e.session_id, e.event_uuid, e.account, e.role, e.text, e.is_sidechain, e.parent_uuid,
                    e.entrypoint, e.session_title, e.raw_json, e.tool_name,
-                   COALESCE(NULLIF(s.channel_id, ''), NULLIF(s.raw_json::json->>'trigger_id', ''), '') AS linked
+                   COALESCE(NULLIF(s.channel_id, ''), NULLIF({store.SAFE_JSON.format('s.raw_json')}->>'trigger_id', ''), '') AS linked
             FROM @claude_duet_events e LEFT JOIN @claude_duet_sessions s ON s.session_id = e.session_id
             WHERE e.entrypoint IN ('duet_work', 'duet_session') AND (e.session_id, e.event_uuid) > (%s, %s)
             ORDER BY e.session_id, e.event_uuid LIMIT %s
@@ -45,9 +47,11 @@ def pages(wh, size):
 
 def repaired(row):
     session = {"id": row["session_id"], "title": row["session_title"]}
-    new = event_row(json.loads(row["raw_json"]), session, row["account"], row["linked"])
+    new = event_row(json.loads(whole_text(row["raw_json"])), session, row["account"], row["linked"])
     # raw_json was masked when it was stored, so only the rebuilt fields need the masker.
-    return redact_row({k: new[k] for k in _FIELDS})
+    clean = redact_row({k: new[k] for k in _FIELDS})
+    # As the writer stores it, or the same row would count as changed every time.
+    return clean | {"text": clean["text"].replace("\x00", POSTGRES_TEXT_NUL_REPLACEMENT)}
 
 
 def backfill(wh, *, apply=False, size=1000):
@@ -58,7 +62,7 @@ def backfill(wh, *, apply=False, size=1000):
             counts["scanned"] += 1
             try:
                 new = repaired(row)
-            except (ProtocolError, KeyError, TypeError, ValueError):
+            except (ProtocolError, AttributeError, KeyError, TypeError, ValueError):
                 counts["unreadable"] += 1
                 continue
             if all(new[k] == row[k] for k in _FIELDS):
@@ -81,11 +85,12 @@ def backfill(wh, *, apply=False, size=1000):
             """,
                 (now, sync_version(now), *map(list, columns)),
             )
-    where = "routine_id = '' AND COALESCE(raw_json::json->>'trigger_id', '') <> ''"
+    trigger = store.SAFE_JSON.format("raw_json") + "->>'trigger_id'"
+    where = f"routine_id = '' AND COALESCE({trigger}, '') <> ''"
     counts["sessions_with_a_routine"] = wh._query(f"SELECT count(*) FROM @claude_duet_sessions WHERE {where}")[0][0]
     if apply:
         wh._command(
-            f"UPDATE @claude_duet_sessions SET routine_id=raw_json::json->>'trigger_id', ingested_at=now() WHERE {where}"
+            f"UPDATE @claude_duet_sessions SET routine_id={trigger}, ingested_at=now() WHERE {where}"
         )
     return dict(counts)
 
