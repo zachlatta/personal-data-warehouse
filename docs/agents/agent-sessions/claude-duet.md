@@ -12,15 +12,53 @@ sessions are visible. The client uses GET only and never follows artifact links.
 
 ## Login and recovery
 
-Pipe a dedicated Duet login from a secret manager into
-`pdw ingest claude-duet --stdin`. Do not put it in arguments
-or shell history. `--dry-run` checks the input format locally. A signed upload
-to the configured PDW HTTPS app updates only `private.claude_duet_credentials`.
+`pdw ingest claude-duet` reads the claude.ai login of each Chrome-family browser
+profile on a Mac and asks claude.ai which one has Duet: a channel, or a
+standalone Duet chat. It uploads the first that does to the configured PDW app,
+which updates only `private.claude_duet_credentials`. `--browser` and
+`--profile` (a profile directory, such as `Profile 1`) limit the search.
+`--dry-run` names the profile without uploading. The implementation is
+`app/internal/browsersessions/claudeduet`.
+
+- It uploads nothing when no profile has Duet, or when Cloudflare or a throttle
+  stops the check. The server keeps its current login. Uploading an unchecked
+  login could replace a working one with another account's.
+- claude.ai challenges Go's default User-Agent and accepts a named one, so the
+  check sends `pdw-cli-ingest/1.0`. It makes at most one request a second, GET
+  only, and never follows a redirect.
+- If two accounts have Duet, the first in browser and profile order wins.
+
+`pdw ingest claude-duet --stdin` publishes a login piped from a secret manager
+instead. It checks only the format. Do not put a login in arguments or shell
+history.
+
 The server checks access during polling. Missing or rejected logins set
 `action_required`, shown as `attention` with a repair hint in
 `marts_ops.pipeline_health`. A changed key is eligible immediately. An unchanged
 rejected login waits an hour. The run heartbeat allows three hours, matching
 Claude Desktop. Throttling ends a poll without an inline retry.
+
+### Renewal on a Mac
+
+The login expires after some weeks. A Mac whose browser is signed in to the Duet
+account publishes it every hour, and a login the server already has is ignored:
+
+- LaunchAgent: `ops/launchd/com.zachlatta.personal-data-warehouse.claude-duet-auth.plist`
+- Wrapper: `bin/claude-duet-auth-launchd`, status: `bin/claude-duet-auth-status`
+- Log: `~/Library/Logs/personal-data-warehouse/claude-duet-auth.run.log`
+
+`bin/sync-mac-device-runtime <mac>` copies the wrapper but never installs a new
+LaunchAgent. Install it once, after a `--dry-run` on that Mac finds the profile.
+Choose Always Allow if macOS asks for the browser's Safe Storage keychain item:
+
+```bash
+plist=com.zachlatta.personal-data-warehouse.claude-duet-auth.plist
+scp ops/launchd/$plist <mac>:Library/LaunchAgents/
+ssh <mac> "launchctl bootstrap gui/\$(id -u) Library/LaunchAgents/$plist"
+```
+
+When the job logs that no profile has Duet, sign in to claude.ai with the Duet
+account in that Mac's browser. The next run publishes the new login.
 
 ## History and freshness
 

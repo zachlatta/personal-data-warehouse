@@ -1,0 +1,47 @@
+#!/bin/zsh
+set -u
+
+# The wrapper's own install dir. On a Mac that is the device runtime
+# ~/.local/share/personal-data-warehouse (bin/ and .env only, no checkout),
+# installed by bin/sync-mac-device-runtime from a development checkout.
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# `pdw ingest claude-duet` finds the browser profile whose claude.ai login has
+# Duet and publishes that login to the warehouse app, for the serverside poller.
+# The login expires after some weeks; running hourly replaces the server's copy
+# soon after the browser renews it or a person signs in again. When no profile
+# has Duet it uploads nothing, so the server keeps the login it has.
+# It reads the browser's "Safe Storage" keychain item, so the login keychain
+# must be unlocked and the item's ACL must say Always Allow.
+. "$REPO_DIR/bin/_pdw-upload-lib.sh"
+PDW="$(pdw_resolve_bin)"
+LOG_DIR="$HOME/Library/Logs/personal-data-warehouse"
+LOG_FILE="$LOG_DIR/claude-duet-auth.run.log"
+HEARTBEAT_FILE="$LOG_DIR/claude-duet-auth.heartbeat"
+
+mkdir -p "$LOG_DIR"
+
+if [ -f "$REPO_DIR/.env" ]; then
+  set -a
+  source "$REPO_DIR/.env"
+  set +a
+fi
+
+started_at_iso="$(date -Iseconds)"
+echo "[$started_at_iso] starting claude duet auth push" >> "$LOG_FILE"
+
+if [ -z "$PDW" ]; then
+  exit_code=1
+  echo "[$(date -Iseconds)] no pdw binary found (install a release to ~/.local/bin/pdw or set PDW_BIN)" >> "$LOG_FILE"
+elif ! cd "$REPO_DIR"; then
+  exit_code=1
+  echo "[$(date -Iseconds)] failed to cd to $REPO_DIR" >> "$LOG_FILE"
+else
+  "$PDW" ingest claude-duet >> "$LOG_FILE" 2>&1
+  exit_code=$?
+fi
+
+finished_at_iso="$(date -Iseconds)"
+pdw_record_run "$HEARTBEAT_FILE" "$finished_at_iso" "$exit_code"
+echo "[$finished_at_iso] finished claude duet auth push exit_code=$exit_code" >> "$LOG_FILE"
+
+exit "$exit_code"

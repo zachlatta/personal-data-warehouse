@@ -34,7 +34,10 @@ DUET_TABLES = {
         ("org_id", "channel_id", "slug"),
     ),
 }
-HINT = "Supply a current Duet login through pdw ingest claude-duet --stdin."
+HINT = (
+    "Sign in to claude.ai with the Duet account in a browser on the Mac that runs pdw ingest claude-duet hourly, "
+    "or pipe a current login into pdw ingest claude-duet --stdin."
+)
 
 
 def ensure_duet(wh):

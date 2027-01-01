@@ -70,6 +70,7 @@ WRAPPERS: dict[str, tuple[str, str | None]] = {
     "android-messages-mutation-worker-launchd": ('exec "$PDW" mutations android-messages', None),
     "chatgpt-auth-launchd": ('"$PDW" chatgpt publish-session --non-interactive', None),
     "claude-desktop-auth-launchd": ('"$PDW" ingest claude-desktop', None),
+    "claude-duet-auth-launchd": ('"$PDW" ingest claude-duet', None),
 }
 
 # LaunchAgent label -> (wrapper, resident?)
@@ -90,6 +91,7 @@ LAUNCH_AGENTS: dict[str, tuple[str, bool]] = {
     "android-messages-mutation-worker": ("android-messages-mutation-worker-launchd", True),
     "chatgpt-auth": ("chatgpt-auth-launchd", False),
     "claude-desktop-auth": ("claude-desktop-auth-launchd", False),
+    "claude-duet-auth": ("claude-duet-auth-launchd", False),
 }
 
 _INTERPRETER_INVOCATION = re.compile(r"(?m)^[^#\n]*(\buv\s+run\b|\bpython3?\b\s+-m|/bin/uv\b|\bUV_BIN\b|\bPDW_UV_BIN\b)")
@@ -194,7 +196,7 @@ def test_uploaders_run_every_five_minutes_and_photos_every_thirty() -> None:
     # request volume near a person's, which is the line between a reader and
     # the automation X locks accounts for.
     assert interval("x-upload") == 1800
-    for label in ("chatgpt-auth", "claude-desktop-auth"):
+    for label in ("chatgpt-auth", "claude-desktop-auth", "claude-duet-auth"):
         assert interval(label) == 3600, label
 
 

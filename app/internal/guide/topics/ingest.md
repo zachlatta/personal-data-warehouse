@@ -25,7 +25,7 @@ uploader's exec chain).
 | `agent-sessions` | Claude Code, Codex, pi, Muse Code, Argon and OpenClaw transcripts from this machine |
 | `muse` | run ON a Muse VM (Meta's hosted agent) by a Muse hook: its transcripts plus its workspace files (memory, goals, feed, podcasts, uploads) |
 | `claude-desktop` | this Mac's Claude Desktop session credential, so the server can poll claude.ai conversations |
-| `claude-duet --stdin` | publishes a dedicated login piped from a secret manager. Dry run checks local input only. The server verifies access on its next poll. |
+| `claude-duet` | the claude.ai login that has Duet, found by checking each Chrome-family browser profile on this Mac (hourly LaunchAgent), so the server can poll Duet. `--dry-run` names the profile without uploading; `--stdin` takes a login piped from a secret manager |
 | `manual-finance <files-or-dir>` | bank, brokerage and mortgage statements, valuation screenshots, fund documents; the folder name `<institution>-<name>-<mask>/` IS the account. `--evidence-only` for tax returns and supporting records, which are searchable but never booked into the ledger |
 | `plaid link|items|update <item>|unlink <item>|sync` | link a genuinely new institution, list Items, repair an existing Item's consent, deliberately retire a duplicate, pull now |
 
