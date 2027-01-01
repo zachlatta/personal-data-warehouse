@@ -37,6 +37,15 @@ from personal_data_warehouse.duet_client import (
     timestamp,
 )
 
+#: The names the web app itself asks for. The plain listing leaves out a channel's
+#: work sessions, with no sign that it did, unless they are asked for by tag.
+WORK_TAGS = (
+    "config:aibo",
+    "config:aibo-routine-fire",
+    "config:aibo-project-routine",
+    "aibo-heartbeat",
+    "aibo-morning-brief",
+)
 #: How long a "no such item" answer stands before the item is asked for again.
 RECHECK_HOURS = 24
 
@@ -458,8 +467,9 @@ def sync(wh, client, files=None):
             opened.setdefault(cid, set()).add(root)
         with observation.resource("session listing"):
             # Without this option the list leaves out every routine run.
-            for page in client.pages(SESSIONS, org, include_trigger_sessions="true"):
-                listed.update((identifier(s["id"]), s) for s in page["data"])
+            for tags in ({}, {"tags": list(WORK_TAGS)}):
+                for page in client.pages(SESSIONS, org, include_trigger_sessions="true", **tags):
+                    listed.update((identifier(s["id"]), s) for s in page["data"])
         for c in channels:
             observation.observe(c["id"], activity(c))
         for sid, s in listed.items():

@@ -538,7 +538,7 @@ def test_quiet_channel_work_task_and_new_post(warehouse):
     client.calls.clear()
     sync(warehouse, client)
     assert versions() == initial
-    assert len(client.calls) == 9
+    assert len(client.calls) == 10
     assert not any(p.endswith(("/timeline", "/events")) for p, _ in client.calls)
     client.status = "archived"
     sync(warehouse, client)

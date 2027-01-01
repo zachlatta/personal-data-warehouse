@@ -100,10 +100,10 @@ account in that Mac's browser. The next run publishes the new login.
   `base_claude_duet.artifacts` holds links.
 - `base_claude_duet.sessions` describes standalone chats, work sessions,
   routine runs and ordinary claude.ai chats. The session listing leaves out
-  routine runs unless the request has `include_trigger_sessions=true`. A
-  session an agent opens for a thread can be missing from the listing and
-  the channel, so its ID and thread root are also read from the answer of the
-  tool that opened it. Work events remain
+  routine runs unless the request has `include_trigger_sessions=true`, and a
+  channel's work sessions unless it names their tags, so each poll asks for it
+  both ways. Neither omission is an error or a count. A thread an agent opened
+  but nobody posted in is named only by the answer of the tool that opened it. Work events remain
   available in the event mart. Only standalone conversation turns and
   canonical channel posts become searchable turns. The `agent_session` row
   is always `background`; each turn carries its own tier.

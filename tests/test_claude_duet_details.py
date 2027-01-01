@@ -77,6 +77,7 @@ class DetailSample(WorkSample):
         super().__init__()
         self.routines = [routine()]
         self.runs = [{"id": "cse_silent", "trigger_id": "trig_daily", "tags": ["example"], "last_event_at": WHEN}]
+        self.tagged = []
         self.events = {"cse_silent": [work_event(1, "cse_silent", "Nobody saw this")]}
         self.gone = set()
         self.instructions = "Be brief."
@@ -100,7 +101,7 @@ class DetailSample(WorkSample):
         if name in self.threads:
             self.calls.append((path, None))
             return {"data": self.threads[name]}
-        for run in self.runs:
+        for run in self.runs + self.tagged:
             if path.endswith("/sessions/" + run["id"]):
                 self.calls.append((path, None))
                 return {"response_shape": run | {"created_for_hearth_channel_id": run.get("channel", "")}}
@@ -118,7 +119,12 @@ class DetailSample(WorkSample):
             page["data"][0]["channel_session_id"] = "cse_owner"
         if path.endswith("/channels/v1/code/sessions") or path.endswith("/v1/code/sessions"):
             assert params["include_trigger_sessions"] == "true"
-            page["data"] += self.runs
+            # Duet's plain list leaves out a channel's own work and says nothing about it.
+            if params.get("tags"):
+                assert "config:aibo" in params["tags"]
+                page["data"] = self.tagged
+            else:
+                page["data"] += self.runs
         if path.endswith("/chan_test/timeline"):
             page["data"].append(
                 message(
@@ -246,6 +252,17 @@ def test_a_routine_run_nobody_heard_from_is_found_by_the_listing(duet):
     assert duet.query("SELECT count(*) FROM @claude_duet_events WHERE session_id='cse_late'") == [(1,)]
     # The listing already says what moved, so an unchanged session costs no request.
     assert not any(path.endswith("/cse_silent") for path, _ in duet.client.calls)
+
+
+def test_channel_work_that_only_the_tagged_listing_names_is_found(duet):
+    duet.client.tagged = [{"id": "cse_hidden", "channel": "chan_test", "last_event_at": WHEN}]
+    duet.client.events["cse_hidden"] = [work_event(1, "cse_hidden", "Work nobody linked")]
+    duet.sync()
+    assert duet.query("SELECT channel_id FROM @claude_duet_sessions WHERE session_id='cse_hidden'") == [("chan_test",)]
+    assert duet.query("SELECT entrypoint FROM @claude_duet_events WHERE session_id='cse_hidden'") == [("duet_work",)]
+    duet.client.calls.clear()
+    duet.sync()
+    assert not any(path.endswith("/cse_hidden") for path, _ in duet.client.calls)
 
 
 def test_threads_an_agent_opened_are_read_even_when_nobody_posted(duet):
