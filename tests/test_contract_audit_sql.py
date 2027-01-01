@@ -306,6 +306,7 @@ _WHOLE_TOKENS = {
     "slack": "-".join(["xo" + "xc", "1" * 12, "a1B2" * 8]),
     "github": "gh" + "p_" + "a1B2" * 9,
     "hack_club_cdn": "sk" + "_cdn_" + "a1b2" * 8,
+    "apx": "ap" + "x_" + "a1B2" * 10,
     "anthropic_or_openai": "sk" + "-ant-" + "a1B2" * 9,
     "pdw": "pd" + "w_" + "abcd2345abcd2345" + "_" + "a1B2" * 9,
     "pdw_approval": "pdw" + "at_" + "abcd2345abcd2345" + "_" + "a1b2" * 16,

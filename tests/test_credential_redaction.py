@@ -46,7 +46,7 @@ def test_kinds_name_each_masked_shape():
     for case in FIXTURE['cases']:
         for kind, n in credential_kinds(expand(case['input'])).items():
             kinds[kind] = kinds.get(kind, 0) + n
-    assert set(kinds) == {'url_password', 'slack_token', 'github_token', 'hack_club_cdn_key', 'openai_key',
+    assert set(kinds) == {'url_password', 'slack_token', 'github_token', 'hack_club_cdn_key', 'apx_key', 'openai_key',
                           'anthropic_key', 'aws_secret_key', 'private_key', 'pdw_token', 'bearer_token',
                           'password', 'secret', 'labelled', 'intelligence_run_token', 'intelligence_gateway_token',
                           'intelligence_agent_token', 'intelligence_agent_claim', 'intelligence_sql_token',

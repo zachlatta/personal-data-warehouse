@@ -50,6 +50,10 @@ _GITHUB = re.compile(r'gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}')
 # Hack Club CDN API keys: the prefix alone is distinctive, so no boundary check,
 # and 16 hex characters mask a copy cut short (a title or a log truncation).
 _CDN = re.compile(r'sk_cdn_[0-9a-f]{16,}')
+# `apx_` API keys: random URL-safe base64. Mixed case and a digit are required,
+# so a name such as apx_client_configuration_value stays; 20 characters mask a
+# copy cut short.
+_APX = re.compile(r'apx_[A-Za-z0-9_-]{20,}')
 _SK = re.compile(r'sk-[A-Za-z0-9_-]{20,}')
 _AWS_ID = re.compile(r'(?:AKIA|ASIA)[A-Z0-9]{16}')
 _AWS_RUN = re.compile(r'[A-Za-z0-9/+=]+')
@@ -197,7 +201,7 @@ _TAX_OTHER = re.compile(
 # Intelligence V2 and PDW approval credentials keep no boundary here: an escape
 # letter can stand before one, and their bodies hold no character JSON escapes.
 _PREFILTER_DISTINCT = r"(irt|igt|isql|iaptc?)_[a-z0-9_-]{43}|pdwa[tc]_[a-z2-7]{16}_[0-9a-f]{64}"
-_PREFILTER_HEAD = (r"pdw_|u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|xox[abcdepr]|gh[pousr]_|github_pat_|sk_cdn_|"
+_PREFILTER_HEAD = (r"pdw_|u00(0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)|xox[abcdepr]|gh[pousr]_|github_pat_|sk_cdn_|apx_[a-z0-9_-]{20}|"
                    r"(^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}|private key|bearer|"
                    r"(akia|asia)[a-z0-9]{16}|" + _PREFILTER_DISTINCT + r"|")
 # Share links by host; dashed tax IDs by shape; every other tax ID by its
@@ -220,6 +224,7 @@ SQL_PREFILTER = (
 _PRE_U00 = re.compile(r'(?i)u00(?:0[9a-d]|2[0-57-9a-f]|3[0-9abd]|[4-7][0-9a-f]|a0)')
 _PRE_XOX = re.compile(r'(?i)xox[abcdepr]')
 _PRE_GH = re.compile(r'(?i)gh[pousr]_')
+_PRE_APX = re.compile(r'(?i)apx_[a-z0-9_-]{20}')
 _PRE_SK = re.compile(r'(?i)(?:^|[^a-z0-9_-]|[ntrbf]|u00[0-9a-f]{2})sk-[a-z0-9_-]{20}')
 _PRE_AWS = re.compile(r'(?i)(?:akia|asia)[a-z0-9]{16}')
 _PRE_DISTINCT = re.compile(r'(?i)' + _PREFILTER_DISTINCT)
@@ -295,6 +300,8 @@ def might_contain_credential(value: str, *, conversation: bool = True) -> bool:
     if 'xox' in lower and _PRE_XOX.search(s):
         return True
     if 'gh' in lower and _PRE_GH.search(s):
+        return True
+    if 'apx_' in lower and _PRE_APX.search(s):
         return True
     if 'sk-' in lower and _PRE_SK.search(s):
         return True
@@ -573,6 +580,11 @@ def _text_tax_id_edits(value, masked):
     return [(bounds[a], bounds[b], TAX_ID_MARKER) for a, b in _tax_id_spans(decoded, inside)]
 
 
+def _mixed_case_and_digit(value):
+    return (any('a' <= c <= 'z' for c in value) and any('A' <= c <= 'Z' for c in value) and
+            any('0' <= c <= '9' for c in value))
+
+
 def _distinct_credential_edits(value):
     """Unlabelled Intelligence V2 and PDW approval credentials, complete formats only."""
     candidates = []
@@ -623,6 +635,10 @@ def _text_edits(value, conversation=True):
     if 'sk_cdn_' in value:
         for m in _CDN.finditer(value):
             candidates.append((m.start(), m.end(), 'hack_club_cdn_key'))
+    if 'apx_' in value:
+        for m in _APX.finditer(value):
+            if _encoded_start(value, m.start()) and _mixed_case_and_digit(m[0][4:]) and not _placeholder(m[0]):
+                candidates.append((m.start(), m.end(), 'apx_key'))
     if 'sk-' in value:
         for m in _SK.finditer(value):
             # OpenSSH security-key algorithms (sk-ssh-ed25519@openssh.com) are names.

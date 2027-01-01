@@ -56,7 +56,11 @@ var (
 	credentialGitHub         = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}`)
 	// Hack Club CDN API keys: the prefix alone is distinctive, so no boundary check,
 	// and 16 hex characters mask a copy cut short (a title or a log truncation).
-	credentialCDN     = regexp.MustCompile(`sk_cdn_[0-9a-f]{16,}`)
+	credentialCDN = regexp.MustCompile(`sk_cdn_[0-9a-f]{16,}`)
+	// `apx_` API keys: random URL-safe base64. Mixed case and a digit are required,
+	// so a name such as apx_client_configuration_value stays; 20 characters mask a
+	// copy cut short.
+	credentialAPX     = regexp.MustCompile(`apx_[A-Za-z0-9_-]{20,}`)
 	credentialSK      = regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`)
 	credentialAWSID   = regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`)
 	credentialAWSRun  = regexp.MustCompile(`[A-Za-z0-9/+=]+`)
@@ -219,6 +223,16 @@ func credentialEncodedEnd(s string, end int) bool { return end == len(s) || !bas
 
 func credentialRepeated(s string) bool { return strings.Count(s, s[:1]) == len(s) }
 
+func mixedCaseAndDigit(s string) bool {
+	upper, lower, digit := false, false, false
+	for _, c := range []byte(s) {
+		upper = upper || c >= 'A' && c <= 'Z'
+		lower = lower || c >= 'a' && c <= 'z'
+		digit = digit || c >= '0' && c <= '9'
+	}
+	return upper && lower && digit
+}
+
 // credentialDistinctEdits: unlabelled Intelligence V2 and PDW approval
 // credentials, complete formats only.
 func credentialDistinctEdits(s string) []credentialCandidate {
@@ -281,6 +295,12 @@ func credentialTextEdits(s string, conversationOnly bool) []cardEdit {
 	}
 	for _, m := range credentialCDN.FindAllStringIndex(s, -1) {
 		candidates = append(candidates, credentialCandidate{m[0], m[1], "hack_club_cdn_key"})
+	}
+	for _, m := range credentialAPX.FindAllStringIndex(s, -1) {
+		token := s[m[0]:m[1]]
+		if credentialEncodedStart(s, m[0]) && mixedCaseAndDigit(token[4:]) && !credentialPlaceholderValue(token) {
+			candidates = append(candidates, credentialCandidate{m[0], m[1], "apx_key"})
+		}
 	}
 	for _, m := range credentialSK.FindAllStringIndex(s, -1) {
 		token := s[m[0]:m[1]]

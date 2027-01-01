@@ -1178,7 +1178,7 @@ def c26_phone_alerts() -> Verdict:
 #: `password`, `bearer_token`) also match ordinary code and docs.
 _LABEL_KINDS = frozenset({"secret", "password", "bearer_token"})
 _CREDENTIAL_ANCHOR = re.compile(
-    r"(?i)pdw_|pdwa[tc]_|xox[a-z]|gh[pousr]_|github_pat_|sk_cdn_|sk-|akia|asia|private key|(?:irt|igt|isql|iaptc?)_|://[^\s/]*@")
+    r"(?i)pdw_|pdwa[tc]_|xox[a-z]|gh[pousr]_|github_pat_|sk_cdn_|apx_|sk-|akia|asia|private key|(?:irt|igt|isql|iaptc?)_|://[^\s/]*@")
 _TEST_FILE = re.compile(r"(^|/)(tests?|fixtures|testdata)/|_test\.go$|\.test\.[a-z]+$")
 
 
@@ -1567,6 +1567,7 @@ TOKEN_SHAPES: dict[str, tuple[tuple[str, ...], str]] = {
     "github": (("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
                r"(^|[^A-Za-z0-9_-])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
     "hack_club_cdn": (("sk_cdn_",), r"sk_cdn_[0-9a-f]{16,}"),
+    "apx": (("apx_",), r"(^|[^A-Za-z0-9_-])apx_(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}"),
     "anthropic_or_openai": (("sk-ant-", "sk-proj-"), r"(^|[^A-Za-z0-9_/.-])sk-(ant|proj)-[A-Za-z0-9_-]{20,}"),
     "pdw": (("pdw_",), r"pdw_[a-z0-9]{12,24}_[A-Za-z0-9_-]{30,}"),
     "pdw_approval": (("pdwat_", "pdwac_"), r"pdwa[tc]_[a-z2-7]{16}_[0-9a-f]{64}"),
