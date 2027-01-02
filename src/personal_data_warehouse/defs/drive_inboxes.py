@@ -244,14 +244,13 @@ DRIVE_INBOXES: dict[str, DriveInbox] = {
             parallel=True,
         ),
         DriveInbox(
-            "photos", "photo", 7_403_111_850, photos,
-            photos.PhotosDriveIngestRunner, photos.FILE_KIND, photos.METADATA_KIND, "metadata",
+            "photos", "photo", 7_403_111_850, photos.INBOX,
+            photos.PhotosDriveIngestRunner, photos.INBOX.file_kind, photos.INBOX.metadata_kind, "metadata",
             options={"max_payloads": photos.PHOTOS_DRIVE_INGEST_MAX_PAYLOADS_PER_RUN},
         ),
         DriveInbox(
-            "manual_finance", "manual finance", 7_403_111_852, manual_finance,
-            manual_finance.ManualFinanceDriveIngestRunner, manual_finance.FILE_KIND, manual_finance.METADATA_KIND,
-            "metadata", group="finance", skip_when_unconfigured=True,
+            "manual_finance", "manual finance", 7_403_111_852, manual_finance.INBOX, manual_finance.ManualFinanceDriveIngestRunner,
+            manual_finance.INBOX.file_kind, manual_finance.INBOX.metadata_kind, "metadata", group="finance", skip_when_unconfigured=True,
         ),
         DriveInbox(
             "apple_voice_memos", "Voice Memos", 7_403_111_839, voice_memos,

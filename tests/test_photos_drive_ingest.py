@@ -8,18 +8,12 @@ import pytest
 
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.photos_drive_ingest import (
+    INBOX,
     PhotosDriveIngestRunner,
-    attach_storage_context,
-    clean_metadata_payload,
-    find_file_listing,
-    has_metadata_payloads,
-    iter_metadata_payloads,
-    library_storage_key,
     metadata_to_row,
-    parse_captured_at,
     photo_source_table,
-    promote_payload,
 )
+from personal_data_warehouse.paired_file_inbox import attach_storage_context, clean_metadata_payload
 from tests.fakes import FakeLogger, InboxObjectStore
 
 
@@ -157,13 +151,13 @@ def test_find_file_listing_falls_back_to_library() -> None:
     # The blob was already promoted by an earlier envelope (e.g. a second
     # source holding identical bytes): the lookup must NOT raise.
     store = FakeObjectStore(files_by_stage={("library", "filesha"): _file_listing("library")})
-    listing = find_file_listing(object_store=store, payload=envelope(), stage="inbox")
+    listing = INBOX.find_file_listing(object_store=store, payload=envelope(), stage="inbox")
     assert listing.ref["storage_key"].startswith("photos/library/")
 
 
 def test_find_file_listing_raises_when_blob_is_nowhere() -> None:
-    with pytest.raises(ValueError, match="Could not find photo file object"):
-        find_file_listing(object_store=FakeObjectStore(), payload=envelope(), stage="inbox")
+    with pytest.raises(ValueError, match="Could not find photo object"):
+        INBOX.find_file_listing(object_store=FakeObjectStore(), payload=envelope(), stage="inbox")
 
 
 def test_iter_metadata_payloads_reads_through_object_store() -> None:
@@ -172,15 +166,15 @@ def test_iter_metadata_payloads_reads_through_object_store() -> None:
         files_by_stage={("inbox", "filesha"): _file_listing()},
         payloads={"meta-1": envelope()},
     )
-    payloads = list(iter_metadata_payloads(object_store=store))
+    payloads = list(INBOX.iter_metadata_payloads(object_store=store))
     assert len(payloads) == 1
     assert payloads[0]["file_object"]["storage_file_id"] == "file-1"
     assert payloads[0]["metadata_object"]["content_sha256"] == "metasha"
 
 
 def test_has_metadata_payloads_uses_find_object() -> None:
-    assert has_metadata_payloads(object_store=FakeObjectStore(listings=[_metadata_listing()]))
-    assert not has_metadata_payloads(object_store=FakeObjectStore())
+    assert INBOX.has_metadata_payloads(object_store=FakeObjectStore(listings=[_metadata_listing()]))
+    assert not INBOX.has_metadata_payloads(object_store=FakeObjectStore())
 
 
 def test_runner_writes_rows_and_promotes_inbox_objects() -> None:
@@ -192,7 +186,7 @@ def test_runner_writes_rows_and_promotes_inbox_objects() -> None:
     warehouse = FakeWarehouse()
     summary = PhotosDriveIngestRunner(
         warehouse=warehouse,
-        metadata_source=lambda: iter_metadata_payloads(object_store=store),
+        metadata_source=lambda: INBOX.iter_metadata_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
         now=lambda: datetime(2026, 6, 2, 13, 0, tzinfo=UTC),
@@ -325,7 +319,7 @@ def test_promote_payload_fails_loud_when_storage_key_missing() -> None:
         file_listing=_listing("", "file-1"),
     )
     with pytest.raises(ValueError, match="no storage key"):
-        promote_payload(FakeObjectStore(), payload)
+        INBOX.promote_payload(FakeObjectStore(), payload)
 
 
 def test_runner_promotes_only_metadata_when_blob_already_in_library() -> None:
@@ -337,7 +331,7 @@ def test_runner_promotes_only_metadata_when_blob_already_in_library() -> None:
     warehouse = FakeWarehouse()
     summary = PhotosDriveIngestRunner(
         warehouse=warehouse,
-        metadata_source=lambda: iter_metadata_payloads(object_store=store),
+        metadata_source=lambda: INBOX.iter_metadata_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
     ).sync()
@@ -354,7 +348,7 @@ def test_runner_is_idempotent_across_reruns() -> None:
     warehouse = FakeWarehouse()
     run = lambda now: PhotosDriveIngestRunner(  # noqa: E731
         warehouse=warehouse,
-        metadata_source=lambda: iter_metadata_payloads(object_store=store),
+        metadata_source=lambda: INBOX.iter_metadata_payloads(object_store=store),
         object_store=None,  # no promotion: same payload seen twice
         logger=FakeLogger(),
         now=lambda: now,
@@ -371,15 +365,20 @@ def test_runner_is_idempotent_across_reruns() -> None:
     assert second["sync_version"] > first["sync_version"]
 
 
-def test_parse_captured_at_handles_missing_and_bad_values() -> None:
-    assert parse_captured_at("", "") == datetime(1970, 1, 1, tzinfo=UTC)
-    assert parse_captured_at("garbage", "-07:00") == datetime(1970, 1, 1, tzinfo=UTC)
-    assert parse_captured_at("2026-06-01T14:30:00", "") == datetime(2026, 6, 1, 14, 30, tzinfo=UTC)
+@pytest.mark.parametrize("wall_clock,tz_offset,captured_at", [
+    ("", "", datetime(1970, 1, 1, tzinfo=UTC)),
+    ("", "-07:00", datetime(1970, 1, 1, tzinfo=UTC)),
+    ("garbage", "-07:00", datetime(1970, 1, 1, tzinfo=UTC)),
+    ("2026-06-01T14:30:00", "", datetime(2026, 6, 1, 14, 30, tzinfo=UTC)),
+])
+def test_a_missing_or_bad_capture_time_is_the_epoch(wall_clock, tz_offset, captured_at) -> None:
+    payload = {"file": {"captured_at": wall_clock, "capture_tz_offset": tz_offset}}
+    assert metadata_to_row(payload, ingested_at=captured_at)["captured_at"] == captured_at
 
 
 def test_library_storage_key_only_rewrites_inbox_prefix() -> None:
-    assert library_storage_key("photos/inbox/2026/06/x.heic") == "photos/library/2026/06/x.heic"
-    assert library_storage_key("photos/library/2026/06/x.heic") == "photos/library/2026/06/x.heic"
+    assert INBOX.library_storage_key("photos/inbox/2026/06/x.heic") == "photos/library/2026/06/x.heic"
+    assert INBOX.library_storage_key("photos/library/2026/06/x.heic") == "photos/library/2026/06/x.heic"
 
 
 def test_clean_metadata_payload_strips_storage_context_only() -> None:

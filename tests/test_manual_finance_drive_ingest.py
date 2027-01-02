@@ -7,16 +7,12 @@ from datetime import UTC, datetime
 import pytest
 
 from personal_data_warehouse.manual_finance_drive_ingest import (
+    INBOX,
     ManualFinanceDriveIngestRunner,
-    attach_storage_context,
-    find_file_listing,
-    has_metadata_payloads,
-    iter_metadata_payloads,
-    library_storage_key,
     metadata_to_row,
-    promote_payload,
 )
 from personal_data_warehouse.objectstore import ObjectListing
+from personal_data_warehouse.paired_file_inbox import attach_storage_context
 from tests.fakes import FakeLogger, InboxObjectStore
 
 
@@ -90,10 +86,10 @@ def _file_listing(stage: str = "inbox") -> ObjectListing:
 
 def test_library_storage_key_preserves_account_segment():
     assert (
-        library_storage_key("manual-finance/inbox/acme-checking-0001/2026-06-30-sha.pdf")
+        INBOX.library_storage_key("manual-finance/inbox/acme-checking-0001/2026-06-30-sha.pdf")
         == "manual-finance/library/acme-checking-0001/2026-06-30-sha.pdf"
     )
-    assert library_storage_key("manual-finance/library/x.pdf") == "manual-finance/library/x.pdf"
+    assert INBOX.library_storage_key("manual-finance/library/x.pdf") == "manual-finance/library/x.pdf"
 
 
 def test_metadata_to_row_maps_envelope_and_storage_context():
@@ -124,7 +120,7 @@ def test_promote_payload_fails_loud_when_storage_key_missing():
         file_listing=_listing("", "file-1"),
     )
     with pytest.raises(ValueError, match="no storage key"):
-        promote_payload(FakeObjectStore(), payload)
+        INBOX.promote_payload(FakeObjectStore(), payload)
 
 
 def test_runner_ingests_and_promotes():
@@ -136,7 +132,7 @@ def test_runner_ingests_and_promotes():
     warehouse = FakeWarehouse()
     summary = ManualFinanceDriveIngestRunner(
         warehouse=warehouse,
-        metadata_source=lambda: iter_metadata_payloads(object_store=store),
+        metadata_source=lambda: INBOX.iter_metadata_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
         now=lambda: datetime(2026, 7, 13, tzinfo=UTC),
@@ -152,15 +148,15 @@ def test_runner_ingests_and_promotes():
 
 def test_find_file_listing_falls_back_to_library():
     store = FakeObjectStore(files_by_stage={("library", "filesha"): _file_listing("library")})
-    listing = find_file_listing(object_store=store, payload=envelope(), stage="inbox")
+    listing = INBOX.find_file_listing(object_store=store, payload=envelope(), stage="inbox")
     assert listing.ref["storage_key"].startswith("manual-finance/library/")
     with pytest.raises(ValueError, match="Could not find manual finance document"):
-        find_file_listing(object_store=FakeObjectStore(), payload=envelope(), stage="inbox")
+        INBOX.find_file_listing(object_store=FakeObjectStore(), payload=envelope(), stage="inbox")
 
 
 def test_has_metadata_payloads():
-    assert has_metadata_payloads(object_store=FakeObjectStore(listings=[_metadata_listing()]))
-    assert not has_metadata_payloads(object_store=FakeObjectStore())
+    assert INBOX.has_metadata_payloads(object_store=FakeObjectStore(listings=[_metadata_listing()]))
+    assert not INBOX.has_metadata_payloads(object_store=FakeObjectStore())
 
 
 def test_evidence_provenance_survives_row_mapping():
