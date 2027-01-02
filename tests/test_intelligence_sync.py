@@ -2430,11 +2430,20 @@ def test_sequential_chain_old_session_missing_does_not_steal_later_session(
 
 
 @pytest.mark.parametrize("runtime", ["paseo", "container"])
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        lambda *ids: _prompt_with_quotes(ids[-1], *ids[:-1]),
+        lambda *ids: "# Bot\n\n" + "\nq\n".join(f"--- Turn {i} (bot bot-alpha, message) ---" for i in ids) + _MISSED_NOTE_BODY,
+    ],
+    ids=["new_messages", "missed_note"],
+)
 def test_three_overlapping_turns_chain_matches_real_buildprompt_headers(
-    warehouse, runtime: str
+    warehouse, runtime: str, prompt
 ) -> None:
     """Three overlapping turns where each prompt quotes the earlier turns' headers and
-    timestamps look closer to the later session must still pair each turn to its own session.
+    timestamps look closer to the later session must still pair each turn to its own session,
+    also when BuildPrompt's missedNote() sits between the real header and the new messages.
     """
     provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
@@ -2445,67 +2454,14 @@ def test_three_overlapping_turns_chain_matches_real_buildprompt_headers(
     t3_id = "eeeeeee3-3333-4333-8333-333333333333"
     cwd = "/work/bot" if runtime == "container" else f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}"
 
-    warehouse.insert_agent_session_events(
-        [
-            _event(
-                session_id="s-1",
-                event_uuid="tc-1",
-                occurred_at=t0 + 3 * m,
-                cwd=cwd,
-                text=_prompt_with_quotes(t1_id),
-                ingested_at=now,
-            ),
-            _event(
-                session_id="s-1",
-                event_uuid="tc-2",
-                seq=2,
-                occurred_at=t0 + 10 * m,
-                role="assistant",
-                event_type="assistant",
-                cwd=cwd,
-                text="ok",
-                ingested_at=now,
-            ),
-            _event(
-                session_id="s-2",
-                event_uuid="tc-3",
-                occurred_at=t0 + 2 * m,
-                cwd=cwd,
-                text=_prompt_with_quotes(t2_id, t1_id),
-                ingested_at=now,
-            ),
-            _event(
-                session_id="s-2",
-                event_uuid="tc-4",
-                seq=2,
-                occurred_at=t0 + 10 * m,
-                role="assistant",
-                event_type="assistant",
-                cwd=cwd,
-                text="ok",
-                ingested_at=now,
-            ),
-            _event(
-                session_id="s-3",
-                event_uuid="tc-5",
-                occurred_at=t0 + m,
-                cwd=cwd,
-                text=_prompt_with_quotes(t3_id, t1_id, t2_id),
-                ingested_at=now,
-            ),
-            _event(
-                session_id="s-3",
-                event_uuid="tc-6",
-                seq=2,
-                occurred_at=t0 + 10 * m,
-                role="assistant",
-                event_type="assistant",
-                cwd=cwd,
-                text="ok",
-                ingested_at=now,
-            ),
+    events = []
+    for k, ids in enumerate([(t1_id,), (t1_id, t2_id), (t1_id, t2_id, t3_id)], 1):
+        asked = {"session_id": f"s-{k}", "cwd": cwd, "ingested_at": now}
+        events += [
+            _event(**asked, event_uuid=f"tc-{k}-1", occurred_at=t0 + (4 - k) * m, text=prompt(*ids)),
+            _event(**asked, event_uuid=f"tc-{k}-2", seq=2, occurred_at=t0 + 10 * m, role="assistant", event_type="assistant", text="ok"),
         ]
-    )
+    warehouse.insert_agent_session_events(events)
     client = FakeIntelligenceSqlClient(
         bots=[
             _bot(runtime=runtime, created_at=t0.isoformat(), updated_at=now.isoformat())
@@ -2537,73 +2493,6 @@ _MISSED_NOTE_BODY = (
     "already be done):\n\n[owner, 2026-06-01T09:00:00Z]\nearlier\n\n"
     "New messages in your thread:\n\n[owner, 2026-06-01T10:00:00Z]\nHi\n"
 )
-
-
-@pytest.mark.parametrize("runtime", ["paseo", "container"])
-def test_missed_note_three_overlapping_turns_chain(warehouse, runtime: str) -> None:
-    """When BuildPrompt's missedNote() sits between the real Turn header and 'New messages in
-    your thread:', three overlapping turns quoting earlier bare headers must still match their
-    own sessions (for both Paseo and container).
-    """
-    provision_every_table(warehouse)
-    now = datetime.now(tz=UTC).replace(microsecond=0)
-    t0 = now - timedelta(hours=3)
-    m = timedelta(minutes=1)
-    t1_id = "f1000001-1111-4111-8111-111111111111"
-    t2_id = "f1000002-2222-4222-8222-222222222222"
-    t3_id = "f1000003-3333-4333-8333-333333333333"
-    cwd = "/work/bot" if runtime == "container" else f"/home/dev/.local/share/intelligence/bots/{_BOT_A_ID}"
-
-    events = []
-    for k, ids in enumerate([(t1_id,), (t1_id, t2_id), (t1_id, t2_id, t3_id)], 1):
-        prompt = "# Bot\n\n" + "\nq\n".join(f"--- Turn {i} (bot bot-alpha, message) ---" for i in ids) + _MISSED_NOTE_BODY
-        events.extend(
-            [
-                _event(
-                    session_id=f"s-{k}",
-                    event_uuid=f"mn-{k}-1",
-                    occurred_at=t0 + (4 - k) * m,
-                    cwd=cwd,
-                    text=prompt,
-                    ingested_at=now,
-                ),
-                _event(
-                    session_id=f"s-{k}",
-                    event_uuid=f"mn-{k}-2",
-                    seq=2,
-                    occurred_at=t0 + 10 * m,
-                    role="assistant",
-                    event_type="assistant",
-                    cwd=cwd,
-                    text="ok",
-                    ingested_at=now,
-                ),
-            ]
-        )
-    warehouse.insert_agent_session_events(events)
-    client = FakeIntelligenceSqlClient(
-        bots=[
-            _bot(runtime=runtime, created_at=t0.isoformat(), updated_at=now.isoformat())
-        ],
-        turns=[
-            _turn(
-                id=tid,
-                agent_id=f"ag-{idx}",
-                runtime=runtime,
-                container_id=f"ir-f100000{idx}-g1" if runtime == "container" else "",
-                created_at=t0.isoformat(),
-                started_at=t0.isoformat(),
-                finished_at=(t0 + 10 * m).isoformat(),
-            )
-            for idx, tid in enumerate((t1_id, t2_id, t3_id), 1)
-        ],
-    )
-    IntelligenceSyncRunner(warehouse=warehouse, client=client, account="owner@example.com").sync(now=now)
-    rows = {
-        r["bot_turn_id"]: r["session_id"]
-        for r in warehouse._query_dicts("SELECT bot_turn_id, session_id FROM @ai_conversation_bot_turns")
-    }
-    assert [rows[tid] for tid in (t1_id, t2_id, t3_id)] == ["s-1", "s-2", "s-3"]
 
 
 @pytest.mark.parametrize("runtime", ["paseo", "container"])

@@ -2377,15 +2377,6 @@ def test_no_valid_backup_is_the_loudest_state_there_is(warehouse):
     assert row["last_full_at"] is None, "the epoch sentinel must be translated to NULL"
 
 
-def test_a_healthy_repository_reads_ok(warehouse):
-    """Healthy means backups exist, WAL ships, AND a restore has been verified."""
-
-    provision_every_table(warehouse)
-    _backup_row(warehouse)
-    warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="20260826-120000F", rows=1, note="")
-    assert warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]["status"] == "ok"
-
-
 def test_a_failing_retention_is_attention_even_when_every_backup_succeeds(warehouse):
     """Expire failing means the repository grows without bound and the
     retention policy is not what is on disk: 2.3 TiB and ~8 days of history
@@ -2442,15 +2433,6 @@ def test_no_clean_backup_at_all_is_failing(warehouse):
     )
     assert row["status"] == "failing", row["status"]
     assert row["last_clean_backup_at"] is None
-
-
-def test_a_clean_newest_backup_reads_ok_integrity(warehouse):
-    provision_every_table(warehouse)
-    _backup_row(warehouse)
-    warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="20260826-120000F", rows=1, note="")
-    row = warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]
-    assert row["integrity_status"] == "ok"
-    assert row["status"] == "ok"
 
 
 def test_a_failing_loop_with_an_older_good_backup_is_attention_not_ok(warehouse):
@@ -2550,6 +2532,8 @@ def test_a_backup_nobody_has_restored_reads_attention(warehouse):
 
 
 def test_a_recorded_restore_drill_makes_the_row_ok(warehouse):
+    """Healthy means backups exist, WAL ships, AND a restore has been verified."""
+
     provision_every_table(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(
@@ -2560,6 +2544,7 @@ def test_a_recorded_restore_drill_makes_the_row_ok(warehouse):
     )
     row = warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]
     assert row["status"] == "ok"
+    assert row["integrity_status"] == "ok"
     assert row["restore_status"] == "ok"
     assert row["last_restore_label"] == "20260827-032703F_20260827-050637D"
     assert row["last_restore_rows"] == 49_131_629

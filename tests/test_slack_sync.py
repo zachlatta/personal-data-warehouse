@@ -1292,7 +1292,17 @@ def test_runner_can_skip_known_conversation_errors(monkeypatch):
     assert [params["channel"] for method, params in client.calls if method == "conversations.history"] == ["C_OK"]
 
 
-def test_runner_records_conversation_errors_and_continues(monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        # No Slack error code, so nothing says the channel is permanently gone.
+        SlackApiCallError("conversations.history failed: not_in_channel"),
+        # A code, but one that may pass.
+        SlackApiCallError("conversations.history failed: internal_error", code="internal_error"),
+    ],
+    ids=["no_code", "transient_code"],
+)
+def test_runner_records_conversation_errors_and_continues(monkeypatch, error):
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
@@ -1306,7 +1316,7 @@ def test_runner_records_conversation_errors_and_continues(monkeypatch):
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
             "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
             "conversations.history": [
-                SlackApiCallError("conversations.history failed: not_in_channel"),
+                error,
                 {"ok": True, "messages": [{"ts": "1713974400.000100", "user": "U1", "text": "ok"}], "response_metadata": {}},
             ],
         }
@@ -1331,8 +1341,7 @@ def test_runner_records_conversation_errors_and_continues(monkeypatch):
         for update in warehouse.state_updates
     )
     assert warehouse.messages[0]["conversation_id"] == "C_OK"
-    # The error was constructed without a Slack error code, so we cannot tell it is
-    # permanently gone and must leave the channel active for a later retry.
+    # Only a "gone" code deactivates a channel; any other is left for a later retry.
     assert warehouse.inactivated_conversations == []
 
 
@@ -1379,47 +1388,6 @@ def test_runner_full_sync_marks_gone_channel_inactive(monkeypatch):
         {"account": "zrl", "team_id": "T1", "conversation_id": "C_GONE"}
     ]
     # The run keeps going and still syncs the healthy channel.
-    assert warehouse.messages[0]["conversation_id"] == "C_OK"
-
-
-def test_runner_full_sync_keeps_transient_error_channel_active(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    warehouse = FakeWarehouse()
-    warehouse.conversation_payloads = [
-        {"id": "C_FLAKY", "name": "flaky", "is_channel": True},
-        {"id": "C_OK", "name": "ok", "is_channel": True},
-    ]
-    client = FakeSlackClient(
-        {
-            "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
-            "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club"}}],
-            "conversations.history": [
-                SlackApiCallError("conversations.history failed: internal_error", code="internal_error"),
-                {"ok": True, "messages": [{"ts": "1713974400.000100", "user": "U1", "text": "ok"}], "response_metadata": {}},
-            ],
-        }
-    )
-
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_users=False,
-        sync_members=False,
-        use_existing_conversations=True,
-        sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
-
-    assert any(
-        update["object_id"] == "C_FLAKY" and update["status"] == "error"
-        for update in warehouse.state_updates
-    )
-    # A non-"gone" error is potentially transient; never deactivate the channel.
-    assert warehouse.inactivated_conversations == []
     assert warehouse.messages[0]["conversation_id"] == "C_OK"
 
 
