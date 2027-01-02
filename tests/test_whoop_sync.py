@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -11,7 +10,6 @@ from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.whoop_auth import (
     WhoopOAuthError,
     encode_whoop_token_env,
-    whoop_token_json_from_env,
 )
 from personal_data_warehouse.whoop_sync import (
     WhoopActionRequiredError,
@@ -273,13 +271,6 @@ def test_load_settings_requires_whoop_client_credentials_for_refresh(monkeypatch
 
     with pytest.raises(ValueError, match="token refresh"):
         load_settings(require_postgres=False, require_gmail=False, require_whoop=True)
-
-
-def test_whoop_token_json_from_env_decodes_base64(monkeypatch) -> None:
-    token_json = _token_json(access_token="secret-access-token")
-    monkeypatch.setenv("WHOOP_TOKEN_JSON_B64", base64.b64encode(token_json.encode()).decode("ascii"))
-
-    assert json.loads(whoop_token_json_from_env())["access_token"] == "secret-access-token"
 
 
 def test_api_client_refreshes_expired_token_before_request() -> None:

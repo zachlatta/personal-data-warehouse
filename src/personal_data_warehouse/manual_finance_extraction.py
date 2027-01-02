@@ -25,7 +25,6 @@ before any agent run exists.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -978,7 +977,3 @@ def _parse_decimal(value: str) -> Decimal | None:
         return Decimal(cleaned)
     except InvalidOperation:
         return None
-
-
-def prompt_sha256(prompt: str) -> str:
-    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()

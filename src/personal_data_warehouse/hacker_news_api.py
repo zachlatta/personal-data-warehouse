@@ -27,7 +27,6 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import html
-import json
 import re
 import time
 from typing import Any
@@ -41,12 +40,8 @@ DEFAULT_SITE_BASE_URL = "https://news.ycombinator.com"
 #: not, but a descriptive agent is the polite default for both surfaces.
 DEFAULT_USER_AGENT = "personal-data-warehouse hacker_news_sync (+https://github.com/zachlatta/personal-data-warehouse)"
 DEFAULT_TIMEOUT_SECONDS = 30
-#: Rows per HTML list page, fixed by HN.
-LIST_PAGE_SIZE = 30
 #: The login-only lists. Everything else is public.
 PRIVATE_LISTS = ("upvoted", "hidden")
-PUBLIC_LISTS = ("favorites",)
-
 _ROW_RE = re.compile(r'<tr class="athing (submission|comtr)" id="(\d+)">')
 _MORE_RE = re.compile(r"""<a href=['"]([^'"]+)['"][^>]*class=['"]morelink['"]""")
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -243,20 +238,6 @@ class HackerNewsClient:
             raise HackerNewsError(f"/{list_name}: HTTP {response.status_code}")
         return parse_list_page(response.text, list_name=list_name, is_comments=comments)
 
-    def check_login(self, *, user_id: str) -> bool:
-        """True when the cookie is accepted by a login-only page."""
-        try:
-            next(iter(self.iter_list_pages("upvoted", user_id=user_id, max_pages=1)))
-        except HackerNewsAuthError:
-            return False
-        return True
-
-
 def _raise_for_throttle(response: requests.Response) -> None:
     if response.status_code in (429, 503):
         raise HackerNewsRateLimitError(f"HTTP {response.status_code} from {response.url}")
-
-
-def public_item_json(record: ItemRecord) -> str:
-    """The API document as stored: canonical key order, no secrets to redact."""
-    return json.dumps(record.raw, sort_keys=True, separators=(",", ":"))

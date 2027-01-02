@@ -46,9 +46,6 @@ from personal_data_warehouse.config import SimpleFINConfig, Settings, load_setti
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
-#: The bridge's own limit on one request's date range.
-SIMPLEFIN_MAX_WINDOW_DAYS = 90
-
 #: ``ops.simplefin_sync_state.account_id`` of the row that carries the access
 #: URL's own verdict rather than one account's.
 SIMPLEFIN_CONNECTION_STATE_ID = ""

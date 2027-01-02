@@ -23,7 +23,6 @@ from personal_data_warehouse.apple_voice_memos_enrichment import (
     load_enrichment_candidates,
     load_event_identity_hints,
     normalize_corrected_transcript_prefixes,
-    parse_attendee_summaries,
     possible_identity_names_from_text,
     validate_enrichment_result,
     withhold_low_confidence_resolved_speaker_names,
@@ -748,12 +747,6 @@ def test_normalize_corrected_transcript_prefixes_carries_obvious_continuations()
     assert "Alex Rivera: This is a continuation: with a colon." in corrected
     assert "Unknown: Leave this alone." in corrected
     assert "Riley: Hi." in corrected
-
-
-def test_parse_attendee_summaries_reads_calendar_json() -> None:
-    attendees = parse_attendee_summaries('[{"email":"a@example.com"},{"displayName":"Person"}]')
-
-    assert attendees == ["a@example.com", "Person"]
 
 
 def test_load_attendee_identity_hints_extracts_possible_full_names_without_hardcoding() -> None:

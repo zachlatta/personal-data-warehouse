@@ -157,7 +157,7 @@ func TestSchemaOverviewListsRelationsWithKeysAndTimeColumns(t *testing.T) {
 	runner := overviewRunner()
 	svc := NewService(runner, Options{MaxRows: 5, MaxFieldChars: 100})
 
-	resp := svc.SchemaOverview(context.Background())
+	resp := svc.SchemaOverviewFiltered(context.Background(), "")
 
 	if len(resp.Results) != 1 {
 		t.Fatalf("results length = %d, want 1", len(resp.Results))
@@ -231,7 +231,7 @@ func TestSchemaOverviewFlagsAmbiguousTimeColumnsInsteadOfGuessing(t *testing.T) 
 	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 
-	csv := svc.SchemaOverview(context.Background()).Results[0].CSV
+	csv := svc.SchemaOverviewFiltered(context.Background(), "").Results[0].CSV
 
 	if !strings.Contains(csv, "time: start_at|end_at  (ambiguous — confirm with describe_table)") {
 		t.Fatalf("ambiguous time column should be flagged, got:\n%s", csv)
@@ -246,7 +246,7 @@ func TestSchemaOverviewFlagsAmbiguousTimeColumnsInsteadOfGuessing(t *testing.T) 
 func TestSchemaOverviewFilterListsOneSchemaWithoutThePreamble(t *testing.T) {
 	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
-	full := svc.SchemaOverview(context.Background()).Results[0].CSV
+	full := svc.SchemaOverviewFiltered(context.Background(), "").Results[0].CSV
 	one := svc.SchemaOverviewFiltered(context.Background(), "marts_inbox").Results[0]
 	if one.Error != "" {
 		t.Fatal(one.Error)
@@ -273,7 +273,7 @@ func TestSchemaOverviewStaysCompact(t *testing.T) {
 	t.Parallel()
 	svc := NewService(overviewRunner(), Options{MaxRows: 5, MaxFieldChars: 100})
 
-	csv := svc.SchemaOverview(context.Background()).Results[0].CSV
+	csv := svc.SchemaOverviewFiltered(context.Background(), "").Results[0].CSV
 
 	// Preamble plus five relations. The real warehouse has ~147, and the budget
 	// that matters is ~200 bytes per relation on top of the fixed preamble.
@@ -316,7 +316,7 @@ func TestServiceSchemaOverviewSkipsRowCountWhenLookupFails(t *testing.T) {
 	runner.errs = map[string]error{rowEstimateSQL: errors.New("pg_class lookup denied")}
 	svc := NewService(runner, Options{MaxRows: 5, MaxFieldChars: 100})
 
-	resp := svc.SchemaOverview(context.Background())
+	resp := svc.SchemaOverviewFiltered(context.Background(), "")
 	if len(resp.Results) != 1 {
 		t.Fatalf("results length = %d", len(resp.Results))
 	}

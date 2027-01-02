@@ -12,7 +12,6 @@ from personal_data_warehouse.hacker_news_api import (
 )
 from personal_data_warehouse.hacker_news_sync import (
     HackerNewsSyncRunner,
-    hacker_news_reauthorization_skip_reason,
     public_summary,
 )
 
@@ -215,11 +214,6 @@ def test_a_login_page_marks_the_session_and_keeps_the_public_work_going():
     assert wh.state["favorites"]["status"] == "ok"
     # The public half still archived his comment's whole thread.
     assert set(wh.items) == {"100", "101", "102", "103"}
-    reason = hacker_news_reauthorization_skip_reason(wh.state, credential="cookie-whose-sha-is-abc")
-    assert reason is None  # different fingerprint
-    for name in ("upvoted", "hidden"):
-        wh.state[name]["credential_sha256"] = __import__("hashlib").sha256(b"dead").hexdigest()
-    assert "publish-session" in hacker_news_reauthorization_skip_reason(wh.state, credential="dead")
 
 
 def test_the_budget_bounds_a_run_and_the_next_run_resumes_from_the_table():

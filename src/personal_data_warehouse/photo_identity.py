@@ -183,54 +183,6 @@ def stable_photo_id(*, source: str, account: str, source_native_id: str) -> str:
     return "ph_" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
 
 
-def extract_exif_fields(content: bytes) -> dict[str, Any]:
-    """Best-effort EXIF facts for sources without a rich native record
-    (manual imports later; Apple rows already carry these in apple_record)."""
-    from PIL import ExifTags, Image
-    from io import BytesIO
-
-    fields: dict[str, Any] = {}
-    try:
-        with Image.open(BytesIO(content)) as image:
-            exif = image.getexif()
-            if not exif:
-                return fields
-            ifd = exif.get_ifd(ExifTags.IFD.Exif)
-            make = str(exif.get(ExifTags.Base.Make, "") or "").strip()
-            model = str(exif.get(ExifTags.Base.Model, "") or "").strip()
-            taken = str(ifd.get(ExifTags.Base.DateTimeOriginal, "") or "")
-            offset = str(ifd.get(ExifTags.Base.OffsetTimeOriginal, "") or "")
-            if make:
-                fields["camera_make"] = make
-            if model:
-                fields["camera_model"] = model
-            if taken:
-                fields["captured_at"] = taken.replace(":", "-", 2).replace(" ", "T")
-            if offset:
-                fields["capture_tz_offset"] = offset
-            gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
-            latitude = _gps_coordinate(gps.get(2), gps.get(1))
-            longitude = _gps_coordinate(gps.get(4), gps.get(3))
-            if latitude is not None and longitude is not None:
-                fields["latitude"] = latitude
-                fields["longitude"] = longitude
-    except Exception:  # noqa: BLE001 - EXIF is best-effort by definition
-        return fields
-    return fields
-
-
-def _gps_coordinate(dms, ref) -> float | None:
-    if not dms or len(dms) != 3:
-        return None
-    try:
-        degrees = float(dms[0]) + float(dms[1]) / 60 + float(dms[2]) / 3600
-    except (TypeError, ValueError, ZeroDivisionError):
-        return None
-    if ref in ("S", "W"):
-        degrees = -degrees
-    return degrees
-
-
 class PhotoIdentityRunner:
     def __init__(
         self,

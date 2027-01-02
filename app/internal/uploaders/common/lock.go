@@ -20,11 +20,6 @@ func TryRunLock(path string) (lock *RunLock, acquired bool, err error) {
 	return acquireRunLock(path, 0)
 }
 
-// WaitRunLock takes the lock, waiting up to wait for the holder to release it.
-func WaitRunLock(path string, wait time.Duration) (lock *RunLock, acquired bool, err error) {
-	return acquireRunLock(path, wait)
-}
-
 func acquireRunLock(path string, wait time.Duration) (*RunLock, bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, false, err

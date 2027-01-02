@@ -147,22 +147,6 @@ def test_claude_desktop_tables_and_cursor_round_trip(warehouse) -> None:
     assert warehouse.claude_desktop_cursor(account="account@example.com", conversation_id="c1") == "2026-06-02T00:00:00Z"
 
 
-def test_read_credential_after_manual_insert(warehouse) -> None:
-    warehouse.ensure_claude_desktop_tables()
-    assert warehouse.read_claude_desktop_credential(account="account@example.com") is None
-    warehouse._command(
-        """
-        INSERT INTO @claude_desktop_credentials (account, session_key, org_id, captured_at)
-        VALUES (%s, %s, %s, %s)
-        """,
-        ("account@example.com", "sk-ant-sid-xyz", "org-1", INGESTED),
-    )
-    cred = warehouse.read_claude_desktop_credential(account="account@example.com")
-    assert cred is not None
-    assert cred["session_key"] == "sk-ant-sid-xyz"
-    assert cred["org_id"] == "org-1"
-
-
 def test_read_latest_credential_ignores_account_and_picks_newest(warehouse) -> None:
     warehouse.ensure_claude_desktop_tables()
     assert warehouse.read_latest_claude_desktop_credential() is None

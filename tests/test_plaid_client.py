@@ -65,46 +65,26 @@ def test_plaid_client_creates_link_token_with_read_only_products() -> None:
     assert client_user_id == PlaidClient(_config(), session=FakeSession([])).client_user_id
 
 
-def test_plaid_client_exchanges_public_token() -> None:
-    session = FakeSession([FakeResponse({"access_token": "access-token", "item_id": "item-1"})])
-
-    response = PlaidClient(_config(), session=session).exchange_public_token("public-token")
-
-    assert response == {"access_token": "access-token", "item_id": "item-1"}
-    assert session.posts[0]["url"] == "https://sandbox.plaid.com/item/public_token/exchange"
-    assert session.posts[0]["json"]["public_token"] == "public-token"
-
-
 def test_plaid_client_surfaces_plaid_error_without_token_values() -> None:
     session = FakeSession(
         [
             FakeResponse(
-                {"error_code": "INVALID_PUBLIC_TOKEN", "error_message": "public token expired"},
+                {"error_code": "INVALID_ACCESS_TOKEN", "error_message": "access token expired"},
                 status_code=400,
             )
         ]
     )
 
     try:
-        PlaidClient(_config(), session=session).exchange_public_token("public-token-secret")
+        PlaidClient(_config(), session=session).accounts_get("access-token-secret")
     except PlaidAPIError as exc:
         message = str(exc)
-        assert "INVALID_PUBLIC_TOKEN" in message
-        assert "public token expired" in message
-        assert "public-token-secret" not in message
+        assert "INVALID_ACCESS_TOKEN" in message
+        assert "access token expired" in message
+        assert "access-token-secret" not in message
         assert "secret" not in message
     else:
         raise AssertionError("Plaid API errors should raise PlaidAPIError")
-
-
-def test_plaid_client_removes_item_to_revoke_its_access_token() -> None:
-    session = FakeSession([FakeResponse({"request_id": "req-1"})])
-
-    response = PlaidClient(_config(), session=session).item_remove("access-token")
-
-    assert response == {"request_id": "req-1"}
-    assert session.posts[0]["url"] == "https://sandbox.plaid.com/item/remove"
-    assert session.posts[0]["json"]["access_token"] == "access-token"
 
 
 def test_update_link_payload_preserves_item_without_product_initialization() -> None:

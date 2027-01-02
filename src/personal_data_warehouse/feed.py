@@ -58,12 +58,6 @@ ENGAGEMENT_SCORE_SQL = (
     " - CASE WHEN e.dismiss_state = 'dismiss' THEN 5 ELSE 0 END)::numeric, 2)::float8"
 )
 
-#: Version actions. The Go store names the action of each mutation through
-#: the transaction-local `pdw.feed_action` setting; a write that does not
-#: (plain SQL) is classified by the trigger from what changed.
-VERSION_ACTIONS = ("baseline", "create", "update", "rank", "remove", "restore", "delete")
-
-
 def ensure_feed_tables(warehouse):
     for statement in STATEMENTS:
         warehouse._command(statement)

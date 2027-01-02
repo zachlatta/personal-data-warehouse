@@ -34,13 +34,6 @@ _ISSUER_RANGES_BY_LEN: dict[int, tuple[tuple[int, str, str], ...]] = {
 }
 
 
-def card_brands(digits):
-    rules = _ISSUER_RULES_BY_LEN.get(len(digits))
-    if not rules:
-        return set()
-    return {name for name, ranges in rules if any(low <= digits[:plen] <= high for plen, low, high in ranges)}
-
-
 def _has_card_brand(digits):
     ranges = _ISSUER_RANGES_BY_LEN.get(len(digits))
     if not ranges:
@@ -49,14 +42,6 @@ def _has_card_brand(digits):
         if low <= digits[:plen] <= high:
             return True
     return False
-
-
-def _word_char(char):
-    return char in _WORD_CHARS
-
-
-def _encoded_char(char):
-    return char in _ENCODED_CHARS
 
 
 def encoded_token(value):
@@ -107,7 +92,6 @@ _CODE_KEY = re.compile(r'(?i)^' + _LABEL + '$')
 _CODE_SCALAR = re.compile(r'[0-9]{3,4}(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
 _ESCAPE = re.compile(r'\\+u(003[0-9]|0020|002[dD])')
 _DIGITS = re.compile(r'[0-9]+')
-_SEPARATOR = re.compile(r'[ -]{1,3}')
 _ADJACENT_CODE = re.compile(r'(?:[ -]{1,3}|[:=] {0,3})([0-9]{3,4})(?![0-9])')
 # Unrolled quoted-string loop: identical language to "(?:[^"\\]|\\.)*" without
 # per-character NFA mark-stack frames (~150 bytes/char on multi-MB JSON strings).

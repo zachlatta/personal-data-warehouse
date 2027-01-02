@@ -438,9 +438,6 @@ def trim_to_json(stdout: str) -> str:
 #: a week are not what searching felt like.
 SEARCH_BENCHMARK_CLIENT = "search-benchmark"
 CONTRACT_AUDIT_CLIENT = "contract-audit"
-SEARCH_PROBE_CLIENTS = (SEARCH_BENCHMARK_CLIENT, CONTRACT_AUDIT_CLIENT)
-
-
 def _pdw_json(args: list[str], *, timeout: float, client_name: str = "") -> Any:
     env = None
     if client_name:

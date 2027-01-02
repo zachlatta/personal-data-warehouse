@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
 import secrets
 import threading
 import webbrowser
@@ -67,16 +66,6 @@ def install_whoop_token(
         )
     finally:
         warehouse.close()
-
-
-def whoop_token_json_from_env() -> str:
-    token_json = os.getenv("WHOOP_TOKEN_JSON", "").strip()
-    if token_json:
-        return token_json
-    encoded = os.getenv("WHOOP_TOKEN_JSON_B64", "").strip()
-    if encoded:
-        return base64.b64decode(encoded).decode("utf-8")
-    raise RuntimeError("WHOOP_TOKEN_JSON or WHOOP_TOKEN_JSON_B64 must be set")
 
 
 def refresh_whoop_token(

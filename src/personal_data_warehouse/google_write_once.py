@@ -15,7 +15,7 @@ import http.client
 import logging
 import ssl
 import time
-from typing import Any, TypeVar
+from typing import Any
 
 import google_auth_httplib2
 from google.auth.exceptions import TransportError
@@ -24,8 +24,6 @@ from googleapiclient.http import HttpRequest
 import httplib2
 
 logger = logging.getLogger(__name__)
-
-T = TypeVar("T")
 
 SEND_ATTEMPTS = 5
 #: Waits before each look for a write whose answer was lost: a search index can lag it.

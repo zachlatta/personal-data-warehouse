@@ -103,45 +103,6 @@ class WhatsAppUploadState:
         )
         self._connection.commit()
 
-    def mark_failure(
-        self,
-        *,
-        source_type: str,
-        source_id: str,
-        fingerprint: str,
-        error: str,
-        now: datetime,
-    ) -> None:
-        timestamp = now.astimezone(UTC).isoformat()
-        existing = self.entry_for(source_type=source_type, source_id=source_id)
-        self._connection.execute(
-            """
-            INSERT INTO upload_state (
-                source_type, source_id, fingerprint, complete, content_sha256, storage_key,
-                last_success_at, last_failure_at, last_error, last_checked_at
-            )
-            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(source_type, source_id) DO UPDATE SET
-                fingerprint = excluded.fingerprint,
-                complete = 0,
-                last_failure_at = excluded.last_failure_at,
-                last_error = excluded.last_error,
-                last_checked_at = excluded.last_checked_at
-            """,
-            (
-                source_type,
-                source_id,
-                fingerprint,
-                existing.content_sha256 if existing else "",
-                existing.storage_key if existing else "",
-                existing.last_success_at if existing else "",
-                timestamp,
-                error,
-                timestamp,
-            ),
-        )
-        self._connection.commit()
-
     def _ensure_schema(self) -> None:
         self._connection.execute(
             """

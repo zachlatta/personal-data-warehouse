@@ -280,24 +280,6 @@ def test_no_host_header_without_direct_origin() -> None:
     assert "Host" not in call["headers"]
 
 
-def test_effective_max_upload_bytes_reflects_route() -> None:
-    direct = IngestClient(
-        base_url="https://pdw.example.com",
-        signing_key=b"k" * 32,
-        upload_base_url="http://100.64.0.1",
-        max_object_bytes=512 * 1024 * 1024,
-    )
-    # Direct to the app: the app's own cap applies.
-    assert direct.effective_max_upload_bytes == 512 * 1024 * 1024
-    public = IngestClient(
-        base_url="https://pdw.example.com",
-        signing_key=b"k" * 32,
-        max_object_bytes=512 * 1024 * 1024,
-    )
-    # Via Cloudflare: clamped to the 100 MiB edge limit.
-    assert public.effective_max_upload_bytes == 100 * 1024 * 1024
-
-
 def test_resolve_direct_prefers_explicit_url_when_reachable() -> None:
     seen = {}
 

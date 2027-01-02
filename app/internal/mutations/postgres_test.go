@@ -653,7 +653,7 @@ func TestAppendGmailSignatureSkipsExistingSignature(t *testing.T) {
 		"body_html": `<p>Hello</p><div class="gmail_signature">Existing</div>`,
 	}
 
-	if !gmailEmailHasSignature(message) {
+	if !gmailEmailHasHTMLSignature(message) && !gmailEmailHasTextSignature(message) {
 		t.Fatal("expected existing signature to be detected")
 	}
 }

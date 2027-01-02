@@ -160,10 +160,6 @@ class GitHubSyncSummary:
     requests: int = 0
 
 
-class _StopClient(Exception):
-    """This credential is done for the run (rejected or throttled)."""
-
-
 class GitHubSyncRunner:
     def __init__(
         self,

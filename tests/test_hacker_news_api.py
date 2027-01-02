@@ -168,10 +168,3 @@ def test_throttling_is_its_own_error() -> None:
     client = HackerNewsClient(session=session)
     with pytest.raises(HackerNewsRateLimitError):
         client.get_item("1")
-
-
-def test_check_login_reads_the_first_private_page() -> None:
-    ok = HackerNewsClient(session_cookie="user=a&b", session=FakeSession([FakeResponse(text=STORY_PAGE)]))
-    assert ok.check_login(user_id="a") is True
-    dead = HackerNewsClient(session_cookie="user=a&b", session=FakeSession([FakeResponse(text=LOGIN_PAGE)]))
-    assert dead.check_login(user_id="a") is False

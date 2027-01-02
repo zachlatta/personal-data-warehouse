@@ -10,19 +10,12 @@ messages by primary key, so re-uploading a whole conversation is cheap and safe.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
 from pathlib import Path
 import sqlite3
 
 STATE_SCHEMA_VERSION = "1"
-
-
-@dataclass(frozen=True)
-class ConversationProgress:
-    conversation_id: str
-    updated_at: str
 
 
 class ClaudeDesktopSyncState:

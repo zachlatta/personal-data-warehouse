@@ -71,20 +71,6 @@ func NewClient(appURL string) *Client {
 	}
 }
 
-// SetHTTPClient overrides the underlying *http.Client.
-func (c *Client) SetHTTPClient(h *http.Client) {
-	if h != nil {
-		c.http = h
-	}
-}
-
-// SetUserAgent overrides the User-Agent header.
-func (c *Client) SetUserAgent(ua string) {
-	if ua != "" {
-		c.ua = ua
-	}
-}
-
 // LatestRelease fetches the app's /cli/release/latest, which is GitHub's
 // latest-release JSON with every download URL pointing back at the app.
 func (c *Client) LatestRelease(ctx context.Context) (Release, error) {

@@ -99,26 +99,3 @@ func (s *State) MarkSuccess(sourceType, sourceID, fingerprint, contentSHA256, st
 		sourceType, sourceID, fingerprint, contentSHA256, storageKey, timestamp, timestamp)
 	return err
 }
-
-// MarkFailure records a failed attempt.
-func (s *State) MarkFailure(sourceType, sourceID, fingerprint, errText string, now time.Time) error {
-	existing, err := s.EntryFor(sourceType, sourceID)
-	if err != nil {
-		return err
-	}
-	contentSHA, storageKey, lastSuccess := "", "", ""
-	if existing != nil {
-		contentSHA, storageKey, lastSuccess = existing.ContentSHA256, existing.StorageKey, existing.LastSuccessAt
-	}
-	timestamp := common.ISOFormat(now)
-	_, err = s.db.DB.Exec(`INSERT INTO upload_state (
-			source_type, source_id, fingerprint, complete, content_sha256, storage_key,
-			last_success_at, last_failure_at, last_error, last_checked_at)
-		VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(source_type, source_id) DO UPDATE SET
-			fingerprint = excluded.fingerprint, complete = 0,
-			last_failure_at = excluded.last_failure_at, last_error = excluded.last_error,
-			last_checked_at = excluded.last_checked_at`,
-		sourceType, sourceID, fingerprint, contentSHA, storageKey, lastSuccess, timestamp, errText, timestamp)
-	return err
-}

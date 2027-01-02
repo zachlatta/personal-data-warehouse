@@ -267,9 +267,6 @@ from personal_data_warehouse.pipeline_health import (
 # The two residency floors and EXACT_CUT_SHARE_ATTENTION are not used here. Import
 # them from pipeline_health_views, never through postgres.py.
 from personal_data_warehouse.pipeline_health_views import (
-    EXACT_CUT_SHARE_ATTENTION,
-    SEARCH_CACHE_RESIDENCY_FLOOR,
-    TIMELINE_HEAP_RESIDENCY_FLOOR,
     PipelineHealthViews,
     _failed_run_reason_sql,
 )
@@ -277,7 +274,6 @@ from personal_data_warehouse.duet_store import DUET_FILES_MART_BRANCH, DUET_TABL
 from personal_data_warehouse.relations import (
     AI_EVENT_SOURCE_RELATIONS as _AI_EVENT_TABLE_BY_SOURCE,
     ALL_CANONICAL_SCHEMAS,
-    CANONICAL_RELATIONS,
     CATALOG,
     PHOTO_SOURCE_RELATIONS,
     _literal,
@@ -301,51 +297,6 @@ from personal_data_warehouse.search_functions import (
 )
 # Not used here: import these from search_functions, never through postgres.py. They
 # are copies: setting one here changes nothing (tests/test_search_functions.py).
-from personal_data_warehouse.search_functions import (
-    SEARCH_DRIVE_EXCLUSION_SQL,
-    SEARCH_EMBEDDING_DEFAULT_MODEL,
-    SEARCH_HYBRID_CANDIDATE_MULTIPLIER,
-    SEARCH_HYBRID_EXACT_MAX_CHUNK_MATCHES,
-    SEARCH_HYBRID_EXACT_MAX_WORDS,
-    SEARCH_HYBRID_EXACT_MIN_CHARS,
-    SEARCH_HYBRID_EXACT_PLANNER_MAX_ROWS,
-    SEARCH_HYBRID_EXACT_WEIGHT,
-    SEARCH_HYBRID_LEXICAL_HEAD_RANKS,
-    SEARCH_HYBRID_LEXICAL_HEAD_WEIGHT,
-    SEARCH_HYBRID_MIN_CANDIDATES,
-    SEARCH_HYBRID_RRF_K,
-    SEARCH_HYBRID_SEMANTIC_WEIGHT,
-    SEARCH_SENTENCE_WORDS,
-    SEARCH_SOURCE_ALIASES,
-    SEARCH_SOURCE_DEFS,
-    SEARCH_TEXT_AGENT_WORK_PRIORITIES,
-    SEARCH_TEXT_BROAD_POOL,
-    SEARCH_TEXT_BROAD_SMALL_POOL,
-    SEARCH_TEXT_DATED_SLICE_BYTES,
-    SEARCH_TEXT_DATED_SLICE_CAP,
-    SEARCH_TEXT_EXACT_PROBE_CAP,
-    SEARCH_TEXT_EXACT_RECENT_ROWS,
-    SEARCH_TEXT_HIGH_VOLUME_SOURCES,
-    SEARCH_TEXT_LOOKED_UP_SOURCE_ADAPTERS,
-    SEARCH_TEXT_LOW_VOLUME_ADAPTERS,
-    SEARCH_TEXT_MAX_RESULTS_CAP,
-    SEARCH_TEXT_POOL_PART_AGENT_WORK_HIGH_VOLUME_SHARDS,
-    SEARCH_TEXT_POOL_PART_AGENT_WORK_LOW_VOLUME,
-    SEARCH_TEXT_POOL_PART_ATTENTION_HIGH_VOLUME_SHARDS,
-    SEARCH_TEXT_POOL_PART_ATTENTION_LOW_VOLUME,
-    SEARCH_TEXT_POOL_PART_GLOBAL_HIGH_VOLUME_SHARDS,
-    SEARCH_TEXT_POOL_PART_HIGH_VOLUME,
-    SEARCH_TEXT_POOL_PART_LOW_VOLUME,
-    SEARCH_TEXT_POOL_SHARDS,
-    SEARCH_TEXT_POOL_SHARD_DEPTH,
-    SEARCH_TEXT_PREVIEW_CHARS,
-    SEARCH_TEXT_PREVIEW_SCAN_CHARS,
-    SEARCH_TEXT_SCORE_SCAN_CHARS,
-    SEARCH_TEXT_SOURCE_FLOOR,
-    SEARCH_VECTOR_EXACT_SCAN_WORKERS,
-    SEARCH_VECTOR_EXACT_SLICE_ROWS,
-    SearchTrigramShard,
-)
 # The tier definitions belong to the timeline's classifier, so they are
 # imported rather than restated here; this module only publishes them as
 # Postgres COMMENTs. timeline.py imports nothing from postgres.py, so there is
@@ -357,8 +308,6 @@ from personal_data_warehouse.slack_sync import (
     SLACK_IM_FRESHNESS_WINDOW,
 )
 from personal_data_warehouse.schema_migrations import (
-    EVENT_TS_RENAME_LOCK_TIMEOUT,
-    EventTsRenameLockTimeout,
     SchemaMigrations,
 )
 from personal_data_warehouse.timeline import (
@@ -6500,9 +6449,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         self._ensure_voice_memos_mart_views()
         self._ensure_search_views_if_possible()
 
-    def ensure_voice_memos_tables(self) -> None:
-        self.ensure_apple_voice_memos_tables()
-
     def ensure_apple_notes_tables(self) -> None:
         self._ensure_table_group(["apple_notes", "apple_note_revisions", "apple_note_attachments"])
         self._ensure_files_mart_views()
@@ -8959,19 +8905,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
                     f"ALTER TABLE @claude_desktop_credentials ADD COLUMN IF NOT EXISTS {column} {ddl}"
                 )
 
-    def read_claude_desktop_credential(self, *, account: str) -> dict[str, Any] | None:
-        self.ensure_claude_desktop_tables()
-        rows = self._query_dicts(
-            """
-            SELECT account, session_key, org_id, expires_at, captured_at, updated_at,
-                   status, error, rejected_session_sha256, rejected_at
-            FROM @claude_desktop_credentials
-            WHERE account = %s
-            """,
-            (account,),
-        )
-        return rows[0] if rows else None
-
     def mark_claude_desktop_credential_rejected(
         self, *, account: str, session_sha256: str, error: str, when: datetime | None = None
     ) -> None:
@@ -10591,30 +10524,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         )
         return int(rows[0][0]) if rows else 0
 
-    def succeeded_upstream_mutation_count(
-        self,
-        *,
-        ensure_tables: bool = True,
-        providers: Sequence[str] | None = None,
-        exclude_providers: Sequence[str] | None = None,
-    ) -> int:
-        if ensure_tables:
-            self.ensure_upstream_mutation_tables()
-        provider_filter, provider_params = _upstream_mutation_provider_filter(
-            providers=providers,
-            exclude_providers=exclude_providers,
-        )
-        rows = self._query(
-            f"""
-            SELECT count(*)::bigint
-            FROM @upstream_mutations
-            WHERE status = 'succeeded'
-              {provider_filter}
-            """,
-            tuple(provider_params),
-        )
-        return int(rows[0][0]) if rows else 0
-
     def succeeded_upstream_mutation_observation_state(
         self,
         *,
@@ -11656,30 +11565,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         else:
             self._raw_command(f"GRANT SELECT ON {qualified} TO {role}")
 
-    def _common_table_columns(
-        self,
-        *,
-        source_schema: str,
-        source_table: str,
-        target_schema: str,
-        target_table: str,
-    ) -> list[str]:
-        rows = self._query(
-            """
-            SELECT source.column_name
-            FROM information_schema.columns AS source
-            INNER JOIN information_schema.columns AS target
-              ON target.column_name = source.column_name
-             AND target.table_schema = %s
-             AND target.table_name = %s
-            WHERE source.table_schema = %s
-              AND source.table_name = %s
-            ORDER BY source.ordinal_position
-            """,
-            (target_schema, target_table, source_schema, source_table),
-        )
-        return [row[0] for row in rows]
-
     def _physical_table_exists(self, *, schema: str, table: str) -> bool:
         rows = self._query(
             """
@@ -12198,9 +12083,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         )
         return {str(row[0]): (row[1], str(row[2])) for row in rows}
 
-    def load_google_drive_text_modified_times(self, account: str) -> dict[str, datetime]:
-        return {file_id: state[0] for file_id, state in self.load_google_drive_text_state(account).items()}
-
     def load_google_drive_docx_backfill_files(
         self, account: str, *, limit: int
     ) -> list[dict[str, Any]]:
@@ -12558,7 +12440,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         so one bad answer is not final and cannot be asked for in a loop either.
         """
         rows = self._query(
-            f"""
+            """
             SELECT due.hour_at,
                    (SELECT count(DISTINCT o.sample_at) FROM @openwhoop_hr_samples o
                     WHERE o.sample_at >= due.hour_at AND o.sample_at < due.hour_at + interval '1 hour'
@@ -15309,18 +15191,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         )
         return len(stale_keys)
 
-    def load_plaid_item_accounts(self, *, account: str, item_id: str) -> list[dict[str, Any]]:
-        """The accounts one linked Item reports, for operator-facing output."""
-        return self._query_dicts(
-            """
-            SELECT account_id, name, mask, type, subtype, current_balance, is_removed
-            FROM @plaid_accounts
-            WHERE account = %s AND item_id = %s
-            ORDER BY mask, account_id
-            """,
-            (account, item_id),
-        )
-
     def count_plaid_item_rows(self, *, account: str, item_id: str) -> dict[str, int]:
         """Row counts per table for one linked Item — what unlink would delete."""
         return {
@@ -15554,9 +15424,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         self._insert_rows(
             "finance_security_transaction_links", rows, FINANCE_SECURITY_TRANSACTION_LINK_COLUMNS
         )
-
-    def insert_finance_tax_lots(self, rows: list[dict[str, Any]]) -> None:
-        self._insert_rows("finance_tax_lots", rows, FINANCE_TAX_LOT_COLUMNS)
 
     def replace_finance_tax_lots(self, rows: list[dict[str, Any]]) -> int:
         """Lots are a pure reduction of the trade ledger, not accumulated state.
@@ -15954,20 +15821,11 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
             },
         )
 
-    def insert_voice_memo_files(self, rows: list[dict[str, Any]]) -> None:
-        self.insert_apple_voice_memos_files(rows)
-
     def insert_apple_voice_memos_transcription_runs(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("apple_voice_memos_transcription_runs", rows, VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS)
 
-    def insert_voice_memo_transcription_runs(self, rows: list[dict[str, Any]]) -> None:
-        self.insert_apple_voice_memos_transcription_runs(rows)
-
     def insert_apple_voice_memos_transcript_segments(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("apple_voice_memos_transcript_segments", rows, VOICE_MEMO_TRANSCRIPT_SEGMENT_COLUMNS)
-
-    def insert_voice_memo_transcript_segments(self, rows: list[dict[str, Any]]) -> None:
-        self.insert_apple_voice_memos_transcript_segments(rows)
 
     def replace_voice_recording_transcript_segments(
         self,
@@ -16012,9 +15870,6 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
 
     def insert_apple_voice_memos_enrichments(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("apple_voice_memos_enrichments", rows, VOICE_MEMO_ENRICHMENT_COLUMNS)
-
-    def insert_voice_memo_enrichments(self, rows: list[dict[str, Any]]) -> None:
-        self.insert_apple_voice_memos_enrichments(rows)
 
     def insert_voice_memo_continuity_judgments(self, rows: list[dict[str, Any]]) -> None:
         self._insert_rows("voice_memo_continuity_judgments", rows, VOICE_MEMO_CONTINUITY_JUDGMENT_COLUMNS)
@@ -19097,7 +18952,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         # look like a deletion to the caller, and they would get tombstoned on
         # the next partial sync.
         rows = self._query(
-            f"""
+            """
             SELECT message_ts
             FROM @slack_messages
             WHERE account = %s

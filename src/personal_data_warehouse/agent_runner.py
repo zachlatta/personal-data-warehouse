@@ -1420,10 +1420,6 @@ def agent_exit_error(*, exit_code: int, events: Sequence[AgentRunEvent]) -> str:
     return f"agent container exited with code {exit_code}"
 
 
-def last_error_event_text(events: Sequence[AgentRunEvent]) -> str:
-    return _last_structured_failure_text(events) or _last_failure_diagnostic(events)
-
-
 def _last_structured_failure_text(events: Sequence[AgentRunEvent]) -> str:
     for event in reversed(events):
         payload = event.event_json

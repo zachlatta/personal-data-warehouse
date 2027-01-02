@@ -25,7 +25,7 @@ missing, so the backlog drains by itself once the prerequisites appear.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import functools
 import hashlib

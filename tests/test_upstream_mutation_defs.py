@@ -123,10 +123,6 @@ class FakeWarehouse:
         self.calls.append(f"observe_upstream:{len(observations)}")
         return len(observations)
 
-    def succeeded_upstream_mutation_count(self, *, ensure_tables=True, exclude_providers=None) -> int:
-        self.calls.append("count_succeeded")
-        return self.succeeded_count
-
     def succeeded_upstream_mutation_observation_state(
         self, *, ensure_tables=True, exclude_providers=None
     ) -> tuple[int, datetime | None]:

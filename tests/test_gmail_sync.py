@@ -5,21 +5,14 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from email import message_from_bytes
 import hashlib
-import http.server
 from io import BytesIO
 import json
-import socketserver
-import subprocess
 from pathlib import Path
-import threading
-import time
-import urllib.request
 from unittest.mock import patch
 import zipfile
 
 from googleapiclient.errors import HttpError
 from httplib2 import Response
-from PIL import Image
 import pytest
 from personal_data_warehouse.config import GOOGLE_DRIVE_SCOPE, load_settings
 from personal_data_warehouse.gmail_auth import update_env_file
@@ -44,7 +37,6 @@ from personal_data_warehouse.gmail_sync import (
     extract_message_bodies,
     GMAIL_SYNC_POSTGRES_LOCK_ID,
     GmailSyncRunner,
-    gmail_token_json_from_env,
     history_message_ids,
     message_body_to_markdown,
     message_to_row,
@@ -413,14 +405,6 @@ def test_load_settings_attachment_folder_overrides_shared_store(monkeypatch) -> 
     settings = load_settings(require_postgres=False, require_gmail_client_secrets=False)
 
     assert settings.gmail_attachment_google_drive_folder_id == "gmail-only-folder"
-
-
-def test_gmail_token_json_from_env_accepts_base64(monkeypatch) -> None:
-    token_json = json.dumps({"token": "access-token"})
-    encoded_token = base64.b64encode(token_json.encode("utf-8")).decode("ascii")
-    monkeypatch.setenv("GMAIL_ZACH_HACKCLUB_COM_TOKEN_JSON_B64", encoded_token)
-
-    assert gmail_token_json_from_env("zach@hackclub.com") == token_json
 
 
 def test_google_auth_update_env_file_replaces_and_appends_values(tmp_path) -> None:

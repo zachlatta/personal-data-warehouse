@@ -539,19 +539,6 @@ def _last_run_at(state: Mapping[str, object] | None) -> float:
     return updated_at.timestamp() if isinstance(updated_at, datetime) else 0.0
 
 
-def run_intelligent_slack_sync(*, settings, warehouse, logger, now: datetime | None = None) -> list[SlackSyncSummary]:
-    current_time = now or datetime.now(tz=UTC)
-    summaries = [
-        *run_slack_freshness_sync(settings=settings, warehouse=warehouse, logger=logger),
-        *run_slack_coverage_sync(settings=settings, warehouse=warehouse, logger=logger, now=current_time),
-        *run_slack_public_sweep_sync(settings=settings, warehouse=warehouse, logger=logger),
-        *run_slack_metadata_sync(settings=settings, warehouse=warehouse, logger=logger, now=current_time, respect_interval=True),
-    ]
-    if current_time.minute == 0:
-        summaries.extend(run_slack_user_sync(settings=settings, warehouse=warehouse, logger=logger))
-    return summaries
-
-
 # One entry per coverage stage, in the wall-clock slot order the rotation used
 # before it became state-driven. `key` is what ops.slack_sync_state records, so
 # renaming one resets that stage's clock — treat these as stable identifiers.
@@ -612,9 +599,6 @@ COVERAGE_STAGES: tuple[dict[str, object], ...] = (
         "limit_default": 50,
     },
 )
-
-_COVERAGE_STAGES_BY_KEY = {str(stage["key"]): stage for stage in COVERAGE_STAGES}
-
 
 #: A stage with a backlog runs at least this often whatever its tier. The tiers
 #: already pass on what is not due, so this is for a tier that always has more

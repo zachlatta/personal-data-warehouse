@@ -51,9 +51,6 @@ class AliceApiClient:
         self._tokens = tokens
         return tokens
 
-    def iter_upload_requests(self, *, per_page: int = DEFAULT_ALICE_PER_PAGE) -> Iterable[Mapping[str, Any]]:
-        yield from self._iter_paginated(path="/api/v2/recordings/uploads", per_page=per_page)
-
     def iter_recordings(self, *, per_page: int = DEFAULT_ALICE_PER_PAGE) -> Iterable[Mapping[str, Any]]:
         for item in self._iter_paginated(path="/api/v2/recordings", per_page=per_page):
             yield self._normalize_recording(item)

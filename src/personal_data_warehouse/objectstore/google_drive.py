@@ -70,14 +70,6 @@ def sanitize_media_type(content_type: str) -> str:
     return _DEFAULT_MEDIA_TYPE
 
 
-APPLE_VOICE_MEMOS_DRIVE_SOURCE_QUERY = (
-    "("
-    "appProperties has { key='pdw_source' and value='apple_voice_memos' } "
-    "or appProperties has { key='pdw_source' and value='voice_memos' }"
-    ")"
-)
-
-
 def build_google_drive_service(*, account: str, settings, request_timeout_seconds: int = 30):
     credentials = load_google_credentials(
         email_address=account,

@@ -10,7 +10,6 @@ import personal_data_warehouse.defs.slack_sync as slack_defs
 from personal_data_warehouse.config import Settings
 from personal_data_warehouse.defs.slack_sync import (
     _run_locked_slack_stage,
-    run_intelligent_slack_sync,
     run_slack_coverage_sync,
     run_slack_freshness_sync,
     run_slack_member_sync,
@@ -870,57 +869,6 @@ def test_slack_read_state_sync_refreshes_recent_conversation_info(monkeypatch) -
     assert calls[0]["sync_members"] is False
     assert calls[0]["sync_conversation_info_only"] is True
     assert calls[0]["conversation_limit"] == 25
-
-
-def test_slack_intelligent_sync_keeps_legacy_combined_behavior(monkeypatch) -> None:
-    calls = []
-
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="test",
-                    conversations_seen=1,
-                    messages_written=2,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_intelligent_slack_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-        now=datetime(2026, 4, 24, 17, 1, tzinfo=UTC),
-    )
-
-    # freshness (4 types) + read_state + coverage + public sweep.
-    assert len(summaries) == 4
-    assert len(calls) == 4
 
 
 def test_exclusive_process_lock_is_non_blocking(tmp_path) -> None:

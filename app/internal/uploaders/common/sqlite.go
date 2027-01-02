@@ -320,6 +320,3 @@ func SelectAll(db *sql.DB, table string, withRowID bool) ([]Row, error) {
 
 // ErrNoRows re-exports sql.ErrNoRows for callers that never import database/sql.
 var ErrNoRows = sql.ErrNoRows
-
-// IsNoRows reports whether err is sql.ErrNoRows.
-func IsNoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }

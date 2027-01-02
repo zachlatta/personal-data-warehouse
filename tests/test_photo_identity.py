@@ -27,7 +27,6 @@ from personal_data_warehouse.photo_identity import (
     MergeDecision,
     PhotoFileRecord,
     PhotoIdentityRunner,
-    extract_exif_fields,
     has_unresolved_photo_files,
     resolve_merge,
     stable_photo_id,
@@ -184,24 +183,6 @@ def test_stable_photo_id_is_deterministic():
     assert a == stable_photo_id(source="apple_photos", account="z@x.test", source_native_id="UUID-1")
     assert a.startswith("ph_")
     assert a != stable_photo_id(source="apple_photos", account="z@x.test", source_native_id="UUID-2")
-
-
-def test_extract_exif_fields_reads_camera_and_capture_time():
-    from PIL import ExifTags, Image
-
-    image = synthetic_photo(9, size=(120, 90))
-    exif = Image.Exif()
-    exif[ExifTags.Base.Make] = "FUJIFILM"
-    exif[ExifTags.Base.Model] = "X100VI"
-    ifd = exif.get_ifd(ExifTags.IFD.Exif)
-    ifd[ExifTags.Base.DateTimeOriginal] = "2026:06:01 14:30:00"
-    content = image_bytes(image, format="JPEG", exif=exif.tobytes())
-    fields = extract_exif_fields(content)
-    assert fields["camera_make"] == "FUJIFILM"
-    assert fields["camera_model"] == "X100VI"
-    assert fields["captured_at"] == "2026-06-01T14:30:00"
-    # Garbage bytes are best-effort empty, never an exception.
-    assert extract_exif_fields(b"not an image") == {}
 
 
 # --- the runner against live Postgres --------------------------------------------

@@ -26,7 +26,7 @@ import psycopg2
 
 from personal_data_warehouse import tax_id_copies
 from personal_data_warehouse.card_scrub_selector import ScrubSelector, resolve_selector, add_selector_arguments
-from personal_data_warehouse.card_redaction import sensitive_count, is_card, redact_row
+from personal_data_warehouse.card_redaction import sensitive_count, is_card
 from personal_data_warehouse.postgres import PostgresWarehouse, POSTGRES_TABLES, _AI_CONVERSATION_EVENT_TABLES, _postgres_type, default_postgres_application_name
 from personal_data_warehouse.postgres_connections import connect_postgres
 from personal_data_warehouse.card_prefilter import ConfirmationPool, count_row, default_workers, sql_prefilter

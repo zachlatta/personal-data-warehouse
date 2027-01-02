@@ -9,7 +9,7 @@ from google.auth.exceptions import RefreshError
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-from personal_data_warehouse.config import ContactGoogleAccount, Settings
+from personal_data_warehouse.config import Settings
 from personal_data_warehouse.contacts_sync import CONTACT_PERSON_FIELDS, execute_contacts_request
 from personal_data_warehouse.google_auth import load_google_credentials
 from personal_data_warehouse.google_write_once import WriteOutcomeUnknown, send_once_or_find, unknown_outcome_error

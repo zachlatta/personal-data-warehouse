@@ -69,10 +69,6 @@ from personal_data_warehouse.schema import LEGACY_CODEX_TOOL_SUBTYPES
 
 INBOX = ExportInbox("agent_sessions", "agent-sessions", "agent_sessions_export_batch", "agent_sessions_blob")
 
-# Roles that carry conversational content worth surfacing in search_text().
-_TEXT_SEARCH_ROLES = ("user", "assistant")
-
-
 @dataclass(frozen=True)
 class AgentSessionsDriveIngestSummary:
     batches_seen: int

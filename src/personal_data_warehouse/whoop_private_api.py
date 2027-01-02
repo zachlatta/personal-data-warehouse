@@ -517,14 +517,8 @@ class WhoopPrivateClient:
         """The day's journal answers. The v2 ``behaviors`` path is only the catalog."""
         return self.get_json(f"/journal-service/v3/journals/drafts/mobile/{day}")
 
-    def journal_behaviors(self, *, day: str) -> Any:
-        return self.get_json(f"/journal-service/v2/journals/behaviors/user/{day}")
-
     def preferences(self) -> Any:
         return self.get_json("/users-service/v0/users/preference")
-
-    def user_state(self) -> Any:
-        return self.get_json("/activities-service/v1/user-state")
 
     # ---- tier 2: BFF endpoints (store raw; the shape is a UI payload) ----
 

@@ -128,21 +128,8 @@ class PlaidClient:
             payload["webhook"] = self._config.webhook
         return self._post("/link/token/create", payload)
 
-    def exchange_public_token(self, public_token: str) -> dict[str, Any]:
-        return self._post("/item/public_token/exchange", {"public_token": public_token})
-
     def item_get(self, access_token: str) -> dict[str, Any]:
         return self._post("/item/get", {"access_token": access_token})
-
-    def item_remove(self, access_token: str) -> dict[str, Any]:
-        """Revoke an Item at Plaid so it stops billing and syncing.
-
-        The undo for Link, and the only write this integration makes: it
-        invalidates our own access token and moves no money. Plaid forgetting
-        the Item says nothing about the rows it produced, so the warehouse
-        still deletes those itself (see PostgresWarehouse.delete_plaid_item).
-        """
-        return self._post("/item/remove", {"access_token": access_token})
 
     def accounts_get(self, access_token: str) -> dict[str, Any]:
         return self._post("/accounts/get", {"access_token": access_token})

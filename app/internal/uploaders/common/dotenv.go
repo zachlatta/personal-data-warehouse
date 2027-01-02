@@ -66,18 +66,3 @@ func parseDotenvValue(raw string) string {
 	}
 	return strings.TrimSpace(raw)
 }
-
-// ApplyDotenv loads path and sets every variable that is not already set in
-// the process environment (python-dotenv's default: the environment wins).
-func ApplyDotenv(path string) error {
-	values, err := LoadDotenv(path)
-	if err != nil {
-		return err
-	}
-	for key, value := range values {
-		if _, exists := os.LookupEnv(key); !exists {
-			os.Setenv(key, value)
-		}
-	}
-	return nil
-}

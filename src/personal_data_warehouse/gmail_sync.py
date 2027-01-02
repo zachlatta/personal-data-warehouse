@@ -36,13 +36,13 @@ from markdownify import markdownify as html_to_markdown
 import warnings
 import zlib
 
-from personal_data_warehouse.config import GmailAccount, Settings, env_slug
+from personal_data_warehouse.config import GmailAccount, Settings
 from personal_data_warehouse.postgres import PostgresWarehouse, default_postgres_application_name
 from personal_data_warehouse.postgres_connections import connect_postgres
 from personal_data_warehouse.warehouse import warehouse_from_settings
 from personal_data_warehouse.schema import SyncState
 from personal_data_warehouse.source_sla import record_upstream_observation
-from personal_data_warehouse.google_auth import google_token_json_from_env, load_google_credentials
+from personal_data_warehouse.google_auth import load_google_credentials
 from personal_data_warehouse.objectstore import ObjectStore, StoredObject
 
 LOGGER = logging.getLogger(__name__)
@@ -76,8 +76,6 @@ FULL_SYNC_FROM = "full_from:"
 FULL_SYNC_DELETION_LIMIT = 2000
 HELD_ID_PAGE_ROWS = 20_000
 T = TypeVar("T")
-
-
 @dataclass(frozen=True)
 class MailboxSyncSummary:
     account: str
@@ -1220,25 +1218,6 @@ def load_credentials(*, account: GmailAccount, settings: Settings) -> Credential
     )
 
 
-def gmail_token_json_from_env(email_address: str) -> str | None:
-    slug = env_slug(email_address)
-    for name in (
-        f"GMAIL_{slug}_TOKEN_JSON",
-        f"GMAIL_TOKEN_JSON_{slug}",
-    ):
-        value = os.getenv(name)
-        if value:
-            return value
-    for name in (
-        f"GMAIL_{slug}_TOKEN_JSON_B64",
-        f"GMAIL_TOKEN_JSON_B64_{slug}",
-    ):
-        value = os.getenv(name)
-        if value:
-            return base64.b64decode(value).decode("utf-8")
-    return google_token_json_from_env(email_address)
-
-
 def current_history_id(service) -> int:
     profile = execute_gmail_request(lambda: service.users().getProfile(userId="me").execute())
     return int(profile["historyId"])
@@ -1785,7 +1764,6 @@ def is_attachment_part(part: Mapping[str, object]) -> bool:
 
 
 def attachment_key(*, message_id: str, part: Mapping[str, object]) -> AttachmentKey:
-    body = part_body(part)
     return (
         message_id,
         str(part.get("partId", "")),

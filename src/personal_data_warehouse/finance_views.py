@@ -558,7 +558,7 @@ class FinanceViews:
         )
         self._ensure_view(
             "marts_finance_transactions",
-            f"""
+            """
             CREATE OR REPLACE VIEW @marts_finance_transactions AS
             SELECT
                 t.transaction_id,

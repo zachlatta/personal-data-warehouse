@@ -13,7 +13,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from personal_data_warehouse.calendar_sync import execute_calendar_request
-from personal_data_warehouse.config import CALENDAR_MUTATION_SCOPE, Settings
+from personal_data_warehouse.config import Settings
 from personal_data_warehouse.google_auth import load_google_credentials
 from personal_data_warehouse.google_write_once import WriteOutcomeUnknown, send_once_or_find, unknown_outcome_error
 
@@ -22,8 +22,6 @@ CALENDAR_PROVIDER = "google_calendar"
 CALENDAR_CREATE_EVENT_OPERATION = "calendar.create_event"
 CALENDAR_UPDATE_EVENT_OPERATION = "calendar.update_event"
 CALENDAR_DELETE_EVENT_OPERATION = "calendar.delete_event"
-
-CALENDAR_MUTATION_SCOPES: tuple[str, ...] = (CALENDAR_MUTATION_SCOPE,)
 
 _SEND_UPDATES_VALUES = {"all", "externalOnly", "none"}
 

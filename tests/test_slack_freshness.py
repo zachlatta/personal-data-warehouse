@@ -112,7 +112,7 @@ def test_no_polling_stage_can_get_a_session_client(monkeypatch, old_setting):
     assert {
         "run_slack_freshness_sync", "run_slack_public_sweep_sync", "run_slack_metadata_sync", "run_slack_user_sync",
         "run_slack_thread_sync", "run_slack_thread_backfill_sync", "run_slack_read_state_sync", "run_slack_member_sync",
-        "run_intelligent_slack_sync", "coverage:im", "coverage:mpim", "coverage:private_channel",
+        "coverage:im", "coverage:mpim", "coverage:private_channel",
         "coverage:private_channel_archived", "coverage:public_channel", "coverage:public_channel_archived",
     } <= set(stages)
     for name, run in stages.items():

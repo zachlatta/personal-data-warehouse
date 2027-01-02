@@ -104,10 +104,6 @@ type tableRef struct {
 	Name   string
 }
 
-func (t tableRef) SQLName() string {
-	return warehouse.QuoteIdent(t.Schema) + "." + warehouse.QuoteIdent(t.Name)
-}
-
 func (t tableRef) DisplayName() string {
 	return t.Schema + "." + t.Name
 }
@@ -462,10 +458,6 @@ func (s *Service) truncateRowsForOutput(rows []map[string]any) ([]map[string]any
 		out = append(out, copied)
 	}
 	return out, truncations
-}
-
-func (s *Service) SchemaOverview(ctx context.Context) Response {
-	return s.SchemaOverviewFiltered(ctx, "")
 }
 
 // schemaFilterRe accepts a schema name or prefix: a layer (`marts`, `base_`)

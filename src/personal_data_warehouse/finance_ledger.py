@@ -137,22 +137,6 @@ OBSERVATION_CONFLICT_RELATIVE_TOLERANCE = Decimal("0.01")
 ACCOUNT_SIDE_ASSET = "asset"
 ACCOUNT_SIDE_LIABILITY = "liability"
 
-# Logical account kinds. Plaid covers the linked-institution kinds; manual
-# documents introduce property / vehicle / private_fund / receivable accounts.
-ACCOUNT_KINDS = (
-    "checking",
-    "savings",
-    "credit",
-    "brokerage",
-    "ira",
-    "mortgage",
-    "property",
-    "vehicle",
-    "private_fund",
-    "receivable",
-    "other",
-)
-
 # Cross-source transaction dedup: a statement transaction merges into a Plaid
 # ledger row when the account and amount match exactly and the dates are
 # within this many days (posted-vs-statement date drift).

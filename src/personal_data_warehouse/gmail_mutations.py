@@ -395,9 +395,6 @@ class GmailMutationExecutor:
         return build_gmail_mutation_service(account=account, settings=self._settings, scopes=scopes)
 
 
-GmailArchiveMutationExecutor = GmailMutationExecutor
-
-
 def build_gmail_mutation_service(*, account: str, settings: Settings, scopes: tuple[str, ...] | None = None):
     credentials = load_google_credentials(
         email_address=settings.account_for_email(account).email_address,

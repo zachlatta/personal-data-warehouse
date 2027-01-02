@@ -30,7 +30,7 @@ HN throttling ends the run cleanly rather than failing it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -63,10 +63,6 @@ STATUS_ERROR = "error"
 STATUS_ACTION_REQUIRED = "action_required"
 
 
-class HackerNewsActionRequiredError(RuntimeError):
-    """Every private list failed on the same dead cookie; only a human can fix it."""
-
-
 @dataclass
 class HackerNewsSyncSummary:
     account: str
@@ -82,34 +78,6 @@ class HackerNewsSyncSummary:
 
 def credential_sha256(cookie_header: str) -> str:
     return hashlib.sha256(cookie_header.encode("utf-8")).hexdigest() if cookie_header else ""
-
-
-def hacker_news_reauthorization_skip_reason(
-    state_by_list: Mapping[str, Mapping[str, Any]], *, credential: str
-) -> str | None:
-    """Skip the private lists only while the exact rejected cookie is still installed.
-
-    The public work still runs every tick; this only says whether the sensor
-    should bother launching for a session known to be dead. It returns a
-    reason when EVERY private list recorded action_required for this
-    fingerprint, mirroring ``whoop_private_reauthorization_skip_reason``.
-    """
-    fingerprint = credential_sha256(credential)
-    if not fingerprint:
-        return None
-    rows = [state_by_list.get(name) for name in PRIVATE_LISTS]
-    if not all(
-        row
-        and str(row.get("status") or "") == STATUS_ACTION_REQUIRED
-        and str(row.get("credential_sha256") or "") == fingerprint
-        for row in rows
-    ):
-        return None
-    return (
-        "the published news.ycombinator.com session was rejected; the login-only lists are "
-        f"skipped until a different session is published ({PUBLISH_SESSION_HINT}). Public lists "
-        "and the item walk keep running."
-    )
 
 
 class HackerNewsSyncRunner:

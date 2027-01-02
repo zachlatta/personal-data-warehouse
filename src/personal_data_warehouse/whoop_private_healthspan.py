@@ -294,28 +294,6 @@ def _contributor_row(
     }
 
 
-def healthspan_biomarker_impacts(payload: Any) -> list[dict[str, str]]:
-    """The 'Biomarkers impacting sleep/strain/fitness' chips, per pillar."""
-
-    impacts: list[dict[str, str]] = []
-    content = (payload or {}).get("unlocked_content") or {}
-    for section in content.get("items") or []:
-        section_content = (section or {}).get("content") or {}
-        for item in section_content.get("items") or []:
-            if (item or {}).get("type") != "LABS_IMPACT_CARD":
-                continue
-            card = item.get("content") or {}
-            for chip in card.get("trends") or []:
-                impacts.append(
-                    {
-                        "pillar": str(section_content.get("title_display") or card.get("category") or ""),
-                        "biomarker": str(chip.get("title_display") or ""),
-                        "trend": str(chip.get("trend") or ""),
-                    }
-                )
-    return impacts
-
-
 # ------------------------------------------------------------------ labs --
 
 

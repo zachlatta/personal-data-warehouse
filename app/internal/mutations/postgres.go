@@ -1901,10 +1901,6 @@ func (signature gmailSignature) Empty() bool {
 	return strings.TrimSpace(signature.HTML) == ""
 }
 
-func gmailEmailHasSignature(message map[string]any) bool {
-	return gmailEmailHasHTMLSignature(message) || gmailEmailHasTextSignature(message)
-}
-
 func gmailEmailHasHTMLSignature(message map[string]any) bool {
 	bodyHTML := strings.ToLower(stringFromAny(message["body_html"]))
 	return strings.Contains(bodyHTML, "gmail_signature") ||

@@ -42,7 +42,6 @@
 "tests/test_apple_voice_memos_drive_ingest.py": 0.0,
 "tests/test_apple_voice_memos_enrichment.py": 0.1,
 "tests/test_apple_voice_memos_enrichment_defs.py": 0.1,
-"tests/test_apple_voice_memos_enrichment_eval.py": 0.0,
 "tests/test_apple_voice_memos_google_drive_storage.py": 0.0,
 "tests/test_apple_voice_memos_transcription.py": 0.0,
 "tests/test_apple_voice_memos_transcription_defs.py": 0.1,

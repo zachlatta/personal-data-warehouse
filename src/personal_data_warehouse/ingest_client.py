@@ -32,9 +32,6 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 
-HTTP_STATUS_OK = 200
-HTTP_STATUS_CREATED = 201
-
 # Domain separator; must match objectUploadKind in the Go auth package.
 OBJECT_UPLOAD_KIND = "object-upload"
 
@@ -134,20 +131,6 @@ class IngestClient:
         self._session = session
         self._thread_local = threading.local()
         self._now = now
-
-    @property
-    def effective_max_upload_bytes(self) -> int:
-        """Largest body this client can actually deliver on its chosen route.
-
-        When uploads go straight to the app (Tailscale-direct), the ceiling is
-        the app's own cap. When they traverse the public host, Cloudflare's
-        100 MiB body limit applies first, so callers that can defer oversized
-        items (e.g. voice memos) should honor the smaller of the two.
-        """
-
-        if self._host_header is not None:
-            return self._max_object_bytes
-        return min(self._max_object_bytes, CLOUDFLARE_MAX_BODY_BYTES)
 
     def _session_for_thread(self) -> requests.Session:
         if self._session is not None:

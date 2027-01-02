@@ -1662,10 +1662,6 @@ def dedupe_preserving_order(values: Any) -> list[Any]:
     return deduped
 
 
-def parse_attendee_summaries(attendees_json: str) -> list[str]:
-    return attendee_summaries_from_details(parse_attendee_details(attendees_json), {})
-
-
 def parse_attendee_details(attendees_json: str) -> list[dict[str, str]]:
     if not attendees_json:
         return []

@@ -39,7 +39,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -8263,7 +8263,7 @@ class TimelineSyncEngine:
                 stats[adapter.name].reconcile_ran = (
                     state.last_reconcile_at > previous_reconcile_at
                 )
-            except Exception as exc:  # noqa: BLE001 - a sweep must never fail the run
+            except Exception:  # noqa: BLE001 - a sweep must never fail the run
                 # Reconcile is a repair pass over data every other pass already
                 # delivered. Failing the run on it would turn a self-healing
                 # mechanism into an outage, so it reports and yields.

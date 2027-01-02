@@ -18,7 +18,6 @@ from personal_data_warehouse.whoop_private_healthspan import (
     biomarker_range_bands,
     coach_conversation_refs,
     coach_message_rows,
-    healthspan_biomarker_impacts,
     lab_result_rows,
     lab_test_biomarkers,
     lab_test_ids,
@@ -139,16 +138,6 @@ def test_a_restyled_screen_fails_loudly_instead_of_writing_an_empty_week() -> No
         parse_healthspan(account="a", requested_day="2026-10-11", payload=payload, synced_at=NOW)
     with pytest.raises(HealthspanShapeError):
         parse_healthspan(account="a", requested_day="2026-10-11", payload={"locked_content": {}}, synced_at=NOW)
-
-
-def test_the_biomarkers_impacting_each_pillar_are_read() -> None:
-    impacts = healthspan_biomarker_impacts(fixtures.healthspan_payload())
-
-    assert {(i["pillar"], i["biomarker"]) for i in impacts} == {
-        ("Sleep", "Potassium"),
-        ("Strain", "Potassium"),
-        ("Fitness", "Potassium"),
-    }
 
 
 def test_range_bands_come_from_the_detail_charts_axis_labels() -> None:
