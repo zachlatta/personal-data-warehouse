@@ -11,8 +11,9 @@ from personal_data_warehouse.timeline import (
     adapter_by_name,
     adapter_definition_signature,
 )
-from tests.test_timeline import _NOW, _engine as _timeline_engine, _postgres_url, warehouse
+from tests.test_timeline import _NOW, _engine as _timeline_engine
 from tests.warehouse_setup import provision_every_table
+from tests.conftest import postgres_url
 
 
 def _engine(warehouse, **kwargs):
@@ -2072,7 +2073,7 @@ def test_a_targeted_walk_pages_by_its_own_size(warehouse):
             return []
 
     provision_every_table(warehouse)
-    engine = Recorder(source_url=_postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema,
+    engine = Recorder(source_url=postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema,
                       adapters=[adapter])
     try:
         engine._connect()

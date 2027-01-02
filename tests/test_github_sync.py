@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse import github_sync
@@ -152,13 +151,9 @@ def commit(sha, when, repo="zachlatta/demo", authored=None):
 
 
 @pytest.fixture
-def warehouse():
-    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def run(wh, fake, *, now=NOW, max_requests=2000, credentials=None):

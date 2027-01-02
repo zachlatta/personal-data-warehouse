@@ -13,13 +13,11 @@ The load-bearing property is that relocating is a *catalog* operation:
 
 from __future__ import annotations
 
-import os
 
 import psycopg2
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import make_test_schema
+from tests.conftest import make_test_schema, postgres_url
 
 from personal_data_warehouse.postgres import (
     POSTGRES_TABLES,
@@ -37,14 +35,6 @@ from personal_data_warehouse.schema_upgrade import (
     provision_everything,
 )
 from personal_data_warehouse.warehouse_catalog import CATALOG
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
 
 
 # The subset of the old layout the fixture reproduces: enough shape (renames,
@@ -219,7 +209,7 @@ class _OldLayout:
 
 @pytest.fixture()
 def old_layout():
-    url = _postgres_url()
+    url = postgres_url()
     layout = _OldLayout(url, make_test_schema("upgrade"))
     layout.build()
     try:
@@ -346,7 +336,7 @@ def test_migrated_database_provisions_and_validates_clean(old_layout: _OldLayout
     upgrader = SchemaUpgrader(old_layout.connection, namespace=old_layout.namespace)
     upgrader.apply()
 
-    warehouse = PostgresWarehouse(_postgres_url(), schema=old_layout.namespace)
+    warehouse = PostgresWarehouse(postgres_url(), schema=old_layout.namespace)
     try:
         provision_everything(warehouse)
     finally:

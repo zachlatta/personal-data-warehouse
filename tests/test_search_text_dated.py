@@ -21,9 +21,8 @@ import pytest
 from personal_data_warehouse import search_functions
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.local_test_runtime import provisions_template
-from tests.test_postgres_warehouse import _pg_textsearch_usable, _postgres_url
+from tests.test_postgres_warehouse import _pg_textsearch_usable
 from tests.warehouse_setup import provision_every_table
 
 NOW = datetime(2026, 5, 20, 12, tzinfo=UTC)
@@ -118,31 +117,26 @@ def _insert(warehouse: PostgresWarehouse, docs: list[Doc]) -> None:
     )
 
 
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        if not _pg_textsearch_usable(wh):
-            pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
-        provision_every_table(wh)
-        wh._set_search_path()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def needs_textsearch(warehouse):
+    if not _pg_textsearch_usable(warehouse):
+        pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
+    return warehouse
 
 
-@pytest.fixture()
-def seeded():
+@pytest.fixture
+def every_table(needs_textsearch):
+    provision_every_table(needs_textsearch)
+    needs_textsearch._set_search_path()
+    return needs_textsearch
+
+
+@pytest.fixture
+def seeded(needs_textsearch):
     """A database cloned with _provision_history's rows in it."""
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        if not _pg_textsearch_usable(wh):
-            pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
-        _provision_history(wh)
-        wh._set_search_path()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+    _provision_history(needs_textsearch)
+    needs_textsearch._set_search_path()
+    return needs_textsearch
 
 
 @provisions_template
@@ -697,7 +691,7 @@ def test_a_scope_with_two_filters_is_short_when_either_one_is(
 
 
 def test_a_dated_slice_keeps_the_floor_of_a_source_the_pool_would_cut(
-    warehouse: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch
+    every_table: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The one case where a dated search returns more: a pool holds only its first rows.
 
@@ -707,7 +701,7 @@ def test_a_dated_slice_keeps_the_floor_of_a_source_the_pool_would_cut(
     """
     depth = search_functions.SEARCH_TEXT_BROAD_SMALL_POOL
     _insert(
-        warehouse,
+        every_table,
         [
             Doc("apple_note_revision", "apple_notes", _words(3, 6 + n % 5), "self", event_id=f"note-{n}")
             for n in range(depth + 100)
@@ -715,16 +709,16 @@ def test_a_dated_slice_keeps_the_floor_of_a_source_the_pool_would_cut(
         + [Doc("whoop_cycle", "whoop", _words(1, 300 + n), "self", event_id=f"cycle-{n}") for n in range(3)],
     )
     for sources in (None, ["whoop", "note"]):
-        _set_cap(warehouse, monkeypatch, depth + 200)
-        assert not _walked_history(_plans(warehouse, SHORT, sources=sources, limit=10))
-        dated = _search(warehouse, SHORT, sources=sources, limit=10)
+        _set_cap(every_table, monkeypatch, depth + 200)
+        assert not _walked_history(_plans(every_table, SHORT, sources=sources, limit=10))
+        dated = _search(every_table, SHORT, sources=sources, limit=10)
         assert Counter(row[3] for row in dated) == {"note": 7, "whoop": 3}
-    _set_cap(warehouse, monkeypatch, 0)
-    assert {row[3] for row in _search(warehouse, SHORT, limit=10)} == {"note"}
+    _set_cap(every_table, monkeypatch, 0)
+    assert {row[3] for row in _search(every_table, SHORT, limit=10)} == {"note"}
 
 
 def test_a_dated_search_loses_no_row_of_a_source_that_adapters_share(
-    warehouse: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch
+    every_table: PostgresWarehouse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Sessions sit under the agent that ran them, and Muse's files share `muse` with its sessions."""
     docs = [
@@ -735,16 +729,16 @@ def test_a_dated_search_loses_no_row_of_a_source_that_adapters_share(
         Doc("muse_file", "muse", _words(2, 33), "background", timedelta(hours=10), event_id="oldest-file"),
         *(Doc("muse_file", "muse", "wombat", "background", event_id=f"file-{n}") for n in range(100)),
     ]
-    _insert(warehouse, docs)
-    _set_cap(warehouse, monkeypatch, 300)
+    _insert(every_table, docs)
+    _set_cap(every_table, monkeypatch, 300)
     sessions = {"agent_session_turn:muse|turn", "agent_session:muse|session", "agent_session_turn:x1"}
     for sources, expected in (
         (["agent_session"], sessions),
         (["muse_file"], {"muse_file:oldest-file"}),
         (["agent_session", "muse_file"], sessions | {"muse_file:oldest-file"}),
     ):
-        assert not _walked_history(_plans(warehouse, SHORT, sources=sources))
-        assert {row[0] for row in _search(warehouse, SHORT, sources=sources)} == expected
+        assert not _walked_history(_plans(every_table, SHORT, sources=sources))
+        assert {row[0] for row in _search(every_table, SHORT, sources=sources)} == expected
 
 
 def test_an_adapter_whose_source_is_not_looked_up_writes_it_as_a_literal() -> None:

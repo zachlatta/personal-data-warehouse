@@ -17,7 +17,6 @@ from personal_data_warehouse.screen_self_audit import (
     run_screen_self_audit,
 )
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
-from tests.test_pipeline_health import warehouse  # noqa: F401
 from tests.test_timeline_priority_automation import (
     _CONTINUE_WRAPPER,
     _FOLLOW_UP_WRAPPER,

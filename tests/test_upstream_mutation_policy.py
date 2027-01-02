@@ -16,7 +16,6 @@ import uuid
 
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.lock_waits import waits_for_a_lock
 
 from personal_data_warehouse.postgres import PostgresWarehouse, _jsonb_param
@@ -33,15 +32,11 @@ DEVICE = "DEV1"
 CLAIMER = "resident:test:upstream_mutation_worker"
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("mutpolicy"))
-    try:
-        wh.ensure_upstream_mutation_tables()
-        wh.ensure_resideo_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_upstream_mutation_tables()
+    warehouse.ensure_resideo_tables()
+    return warehouse
 
 
 def _seed_policy(wh: PostgresWarehouse, *, version: int = 1, mode: str = "enforce") -> None:

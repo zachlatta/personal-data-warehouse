@@ -4,7 +4,6 @@ import hashlib
 import inspect
 import json
 import logging
-import os
 import re
 import time
 import uuid
@@ -13,9 +12,8 @@ from typing import Any
 
 import psycopg2
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
+from tests.conftest import cleanup_test_warehouse, make_test_schema, postgres_url
 from tests.local_test_runtime import reserved_parallel_workers
 from tests.warehouse_setup import provision_every_table
 
@@ -76,25 +74,13 @@ from personal_data_warehouse.search_functions import (
 )
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse(monkeypatch: pytest.MonkeyPatch):
+@pytest.fixture
+def warehouse(warehouse, monkeypatch: pytest.MonkeyPatch):
     # A refresh skips itself while any session in the database holds its lock.
     # Under a configured POSTGRES_DATABASE_URL (as in CI) every xdist worker
     # shares one database, so give each test's warehouse a lock of its own.
     monkeypatch.setattr(postgres_module, "SLACK_ACCOUNT_STATE_REFRESH_LOCK_ID", uuid.uuid4().int >> 66)
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+    return warehouse
 
 
 def _physical_relation(warehouse: PostgresWarehouse, logical_name: str):
@@ -2222,7 +2208,7 @@ def test_timeline_reemits_old_apple_message_when_contact_identity_changes(
     )
 
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=warehouse._schema,
         adapters=[adapter_by_name("apple_message")],
@@ -2642,7 +2628,7 @@ def test_postgres_ensure_indexes_tolerates_missing_pg_textsearch(warehouse: Post
 
 def _sync_timeline(warehouse: PostgresWarehouse) -> None:
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=warehouse._schema,
     )
@@ -7798,7 +7784,7 @@ def test_postgres_slack_account_state_refresh_skips_while_another_refresh_holds_
     _seed_slack_dm(warehouse, conversation_id="D1", now=now, synced_at=now)
 
     lock_id = postgres_module.SLACK_ACCOUNT_STATE_REFRESH_LOCK_ID
-    other = psycopg2.connect(_postgres_url())
+    other = psycopg2.connect(postgres_url())
     other.autocommit = True
     try:
         with other.cursor() as cursor:
@@ -8421,7 +8407,7 @@ def test_a_cluster_without_the_query_role_creates_it_and_joins_it(monkeypatch) -
     # has seen, so the create-and-grant branch runs on every run.
     role = "pdw_query_t" + uuid.uuid4().hex[:12]
     monkeypatch.setenv("PDW_QUERY_POSTGRES_ROLE", role)
-    url = _postgres_url()
+    url = postgres_url()
     wh = PostgresWarehouse(url, schema=make_test_schema("fresh_query_role"))
     try:
         assert wh.query_role == role
@@ -8455,10 +8441,10 @@ def test_query_role_setup_detects_and_repairs_revoked_table_privileges(warehouse
     assert warehouse._query_role_setup_needed() is True
 
     # A new construction notices the drift and repairs it.
-    repaired = PostgresWarehouse(_postgres_url(), schema=warehouse.schema_namespace)
+    repaired = PostgresWarehouse(postgres_url(), schema=warehouse.schema_namespace)
     try:
         assert repaired._query_role_setup_needed() is False
-        connection = psycopg2.connect(_postgres_url())
+        connection = psycopg2.connect(postgres_url())
         try:
             with connection.cursor() as cursor:
                 cursor.execute(f'SET LOCAL ROLE "{repaired.query_role}"')
@@ -8482,10 +8468,10 @@ def test_query_role_setup_detects_private_schema_leak(warehouse: PostgresWarehou
     warehouse._raw_command(f'GRANT SELECT ON {tokens} TO "{warehouse.query_role}"')
     assert warehouse._query_role_setup_needed() is True
 
-    repaired = PostgresWarehouse(_postgres_url(), schema=warehouse.schema_namespace)
+    repaired = PostgresWarehouse(postgres_url(), schema=warehouse.schema_namespace)
     try:
         assert repaired._query_role_setup_needed() is False
-        connection = psycopg2.connect(_postgres_url())
+        connection = psycopg2.connect(postgres_url())
         try:
             with connection.cursor() as cursor:
                 cursor.execute(f'SET LOCAL ROLE "{repaired.query_role}"')
@@ -8537,7 +8523,7 @@ def test_query_role_setup_detects_non_select_private_grants(warehouse: PostgresW
     warehouse._raw_command(f'GRANT INSERT ON {tokens} TO "{warehouse.query_role}"')
     assert warehouse._query_role_setup_needed() is True
 
-    repaired = PostgresWarehouse(_postgres_url(), schema=warehouse.schema_namespace)
+    repaired = PostgresWarehouse(postgres_url(), schema=warehouse.schema_namespace)
     try:
         assert repaired._query_role_setup_needed() is False
     finally:
@@ -11555,7 +11541,7 @@ def test_ensure_upstream_mutation_tables_drops_their_obsolete_bm25_indexes(
     warehouse._command("CREATE INDEX upstream_mutations_title_bm25_idx ON @upstream_mutations (title)")
 
     # The next process to start (a deploy) converges the schema.
-    PostgresWarehouse(_postgres_url(), schema=warehouse._schema).ensure_upstream_mutation_tables()
+    PostgresWarehouse(postgres_url(), schema=warehouse._schema).ensure_upstream_mutation_tables()
 
     for name in (
         "upstream_mutation_requests_title_bm25_idx",

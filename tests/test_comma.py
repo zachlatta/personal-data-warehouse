@@ -5,12 +5,10 @@ from __future__ import annotations
 import base64
 from datetime import UTC, datetime, timedelta
 import json
-import os
 import time
 
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.comma_api import (
     CommaAuthError,
@@ -19,7 +17,6 @@ from personal_data_warehouse.comma_api import (
     token_expires_at,
 )
 from personal_data_warehouse.comma_sync import CommaSyncRunner, route_row
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 NOW = datetime(2026, 11, 8, 15, 0, tzinfo=UTC)
 USER = "00aa11bb22cc33dd"
@@ -344,14 +341,10 @@ def test_an_account_with_no_device_is_a_failure_not_a_quiet_green_run():
 # --- the real warehouse ---------------------------------------------------
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("comma"))
-    try:
-        wh.ensure_comma_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_comma_tables()
+    return warehouse
 
 
 def test_an_unchanged_route_is_not_rewritten_and_a_grown_one_is(warehouse) -> None:

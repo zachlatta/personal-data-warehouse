@@ -9,15 +9,6 @@ from personal_data_warehouse.postgres import PostgresWarehouse
 from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("mcp_health"))
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
-
-
 @pytest.mark.local_integration
 def test_mcp_proxy_persistence_and_python_schema_agree():
     url = os.environ["POSTGRES_DATABASE_URL"]

@@ -31,7 +31,7 @@ from personal_data_warehouse.schema import (
     VOICE_MEMO_FILE_COLUMNS,
 )
 from tests.go_test_runner import compiled_go_binary
-from tests.test_marts_layering import _row, warehouse  # noqa: F401
+from tests.test_marts_layering import _row
 from tests.warehouse_setup import provision_every_table
 
 BIN = Path(__file__).resolve().parents[1] / "bin"

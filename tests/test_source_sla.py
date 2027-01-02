@@ -14,9 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.pipeline_health import (
@@ -45,23 +43,6 @@ from personal_data_warehouse.source_sla import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [entry for entry in PIPELINES if entry.kind == "source"]
 PIPELINES_BY_ID = {entry.id: entry for entry in PIPELINES}
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 # --- the registry (pure) ------------------------------------------------------

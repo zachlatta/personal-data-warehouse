@@ -6,15 +6,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from personal_data_warehouse.timeline import adapter_by_name
-from tests.test_timeline import (  # noqa: F401
+from tests.test_timeline import (
     _NOW,
     _TYPED,
     _away_reply,
     _engine,
-    provision_every_table,
     _gmail_tiers,
     _sent_by_zach,
-    warehouse,
 )
 from tests.warehouse_setup import provision_every_table
 

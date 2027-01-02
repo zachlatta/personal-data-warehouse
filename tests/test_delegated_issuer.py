@@ -14,23 +14,12 @@ import re
 
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.warehouse_source import warehouse_source
 
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 ROOT = Path(__file__).resolve().parents[1]
 
 ISSUER_COLUMNS = {"parent_token_id", "principal", "labels_json", "allowed_principals_json"}
-
-
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("issuer"))
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 def _normalize(text: str) -> str:

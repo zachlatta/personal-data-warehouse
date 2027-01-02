@@ -12,7 +12,6 @@ import hashlib
 from io import BytesIO
 import zipfile
 
-import pytest
 
 from personal_data_warehouse.alice_voice_recordings_transcript_import import (
     DOCX_CONTENT_TYPE,
@@ -30,20 +29,10 @@ from personal_data_warehouse.schema import (
     ALICE_VOICE_RECORDING_ARTIFACT_COLUMNS,
     ALICE_VOICE_RECORDING_COLUMNS,
 )
-from tests.conftest import cleanup_test_warehouse, make_test_schema
-from tests.test_marts_layering import _postgres_url, _row
+from tests.test_marts_layering import _row
 
 RECORDED_AT = datetime(2025, 3, 14, 9, 30, tzinfo=UTC)
 NOW = datetime(2026, 11, 11, 12, tzinfo=UTC)
-
-
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("alice_transcript"))
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class Logger:

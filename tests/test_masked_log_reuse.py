@@ -20,8 +20,6 @@ from personal_data_warehouse import screen_timelapse_enrichment as screens
 from personal_data_warehouse.agent_runner import AgentRunRequest, AgentRunResult
 from personal_data_warehouse.file_attachment_enrichment import GMAIL_SOURCE, STATUS_OK, FileAttachmentEnrichmentRunner
 from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, make_test_schema
-from tests.test_marts_layering import _postgres_url
 
 NOW = datetime(2026, 6, 11, 12, 0, tzinfo=UTC)
 LEASE = 300
@@ -189,13 +187,9 @@ class ScreenPass(Pass):
 
 
 @pytest.fixture
-def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("masked_log"))
-    try:
-        wh.ensure_agent_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+def warehouse(warehouse):
+    warehouse.ensure_agent_tables()
+    return warehouse
 
 
 def _tax_id() -> str:

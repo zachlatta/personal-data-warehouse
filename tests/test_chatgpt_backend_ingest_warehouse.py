@@ -11,37 +11,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import hashlib
-import os
 
-import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.chatgpt_backend import ConversationRef
 from personal_data_warehouse.chatgpt_backend_ingest import ChatGPTBackendIngestRunner
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 INGESTED_AT = datetime(2026, 6, 22, 18, tzinfo=UTC)
 ACCOUNT = "user@example.com"
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class FakeLogger:

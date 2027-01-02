@@ -9,13 +9,10 @@ The timeline adapter contract for photos is covered by tests/test_timeline.py.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
 from personal_data_warehouse.relations import (
@@ -25,24 +22,6 @@ from personal_data_warehouse.relations import (
     relation,
 )
 from personal_data_warehouse.schema import PHOTO_SOURCE_FILE_COLUMNS
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 _TS = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)

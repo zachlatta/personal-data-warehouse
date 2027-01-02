@@ -13,7 +13,7 @@ from personal_data_warehouse.claude_duet import (
     sync,
     should_wait,
 )
-from tests.test_timeline import _engine, warehouse
+from tests.test_timeline import _engine
 from tests.warehouse_setup import provision_every_table
 from personal_data_warehouse.timeline import adapter_by_name
 

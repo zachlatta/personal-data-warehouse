@@ -16,7 +16,6 @@ import pytest
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.whoop_private_api import WhoopPrivateAuthError, WhoopPrivateRateLimitedError
 from personal_data_warehouse.whoop_private_sync import document_substance, plan_windows
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.test_whoop_private_sync import (
     ACCOUNT,
     EPOCH_UTC,
@@ -26,7 +25,6 @@ from tests.test_whoop_private_sync import (
     _run,
     _session_row,
 )
-from tests.test_whoop_private_warehouse import _postgres_url
 
 TICK = timedelta(minutes=15)
 DAY = timedelta(days=1)
@@ -398,16 +396,6 @@ class PostgresDocuments(StatefulWarehouse):
         return self.postgres.whoop_private_document_collected_at(account=account, kind=kind)
 
 
-@pytest.fixture()
-def postgres():
-    warehouse = PostgresWarehouse(_postgres_url(), schema=make_test_schema())
-    try:
-        warehouse.ensure_whoop_private_tables()
-        yield warehouse
-    finally:
-        cleanup_test_warehouse(warehouse)
-
-
 @pytest.mark.parametrize(
     "in_postgres",
     [pytest.param(False, id="fake"), pytest.param(True, id="postgres", marks=pytest.mark.local_integration)],
@@ -417,7 +405,9 @@ def test_an_empty_answer_on_the_second_read_keeps_the_half_finished_day(
 ) -> None:
     account = Account(monkeypatch)
     if in_postgres:
-        account.warehouse = PostgresDocuments(request.getfixturevalue("postgres"))
+        warehouse = request.getfixturevalue("warehouse")
+        warehouse.ensure_whoop_private_tables()
+        account.warehouse = PostgresDocuments(warehouse)
     account.tick(DARK)
     half_finished = (DARK - timedelta(hours=4)).date().isoformat()
     never_stored = (DARK + DAY).date().isoformat()

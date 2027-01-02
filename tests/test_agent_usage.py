@@ -722,6 +722,7 @@ from personal_data_warehouse.agent_usage import (
     CLI_SCHEMA_RE,
     CLI_SEARCH_RE,
 )
+from tests.conftest import postgres_url
 
 
 def _pg_to_python(pattern: str) -> str:
@@ -1686,10 +1687,9 @@ def test_ensure_upgrades_both_views_from_before_the_reasons_and_keeps_them_reada
     and recreates both views. The query role must be able to read the new ones."""
     import psycopg2
 
-    from tests.test_postgres_warehouse import _postgres_url
 
     def read_as_query_role() -> dict[str, list[dict]]:
-        connection = psycopg2.connect(_postgres_url())
+        connection = psycopg2.connect(postgres_url())
         try:
             with connection.cursor() as cursor:
                 cursor.execute(f'SET LOCAL ROLE "{warehouse.query_role}"')
@@ -1715,7 +1715,7 @@ def test_ensure_upgrades_both_views_from_before_the_reasons_and_keeps_them_reada
     assert all(len(rows) == 1 and "no_search_first" not in rows[0] for rows in before.values())
 
     # A deploy opens a new connection on the new code and runs its ensure path.
-    upgraded = PostgresWarehouse(_postgres_url(), schema=warehouse.schema_namespace)
+    upgraded = PostgresWarehouse(postgres_url(), schema=warehouse.schema_namespace)
     try:
         upgraded.ensure_pipeline_health_tables()
         # And again: the ensure path runs on every tick.

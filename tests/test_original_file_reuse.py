@@ -23,8 +23,8 @@ from personal_data_warehouse.file_attachment_enrichment import (
     normalized_model_image,
 )
 from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.test_photos_warehouse import _link_row, _photo_asset_row, _photo_file_row, _postgres_url
+from tests.conftest import postgres_url
+from tests.test_photos_warehouse import _link_row, _photo_asset_row, _photo_file_row
 from tests.warehouse_setup import provision_every_table
 
 NOW = datetime(2026, 6, 11, 12, 0, tzinfo=UTC)
@@ -177,13 +177,9 @@ class World:
 
 
 @pytest.fixture
-def world():
-    warehouse = open_test_warehouse(_postgres_url())
-    try:
-        provision_every_table(warehouse)
-        yield World(warehouse)
-    finally:
-        cleanup_test_warehouse(warehouse)
+def world(warehouse):
+    provision_every_table(warehouse)
+    return World(warehouse)
 
 
 attachments = pytest.mark.parametrize(
@@ -235,7 +231,7 @@ def test_both_at_once_pay_once(world, first, second) -> None:
     world.add_gmail(original)
     world.add_imessage(original)
     # The second worker, on its own connection, runs while the first is paying.
-    other = PostgresWarehouse(_postgres_url(), schema=world.warehouse._schema)
+    other = PostgresWarehouse(postgres_url(), schema=world.warehouse._schema)
     try:
         world.during_run = lambda: world.sync(second, warehouse=other)
         world.sync(first)

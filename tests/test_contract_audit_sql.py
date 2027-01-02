@@ -15,7 +15,6 @@ import pytest
 
 from personal_data_warehouse.relations import CANONICAL_RELATIONS
 from scripts import contract_audit
-from tests.test_schema_reorg_contract import warehouse as warehouse  # noqa: F401
 from tests.warehouse_setup import provision_every_table
 
 _PHYSICAL = {f"{relation.schema}.{relation.name}": logical for logical, relation in CANONICAL_RELATIONS.items()}

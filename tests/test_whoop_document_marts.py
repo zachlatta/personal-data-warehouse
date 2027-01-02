@@ -13,7 +13,7 @@ import pytest
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.whoop_private_sync import document_to_row
-from tests.test_marts_layering import _dicts, warehouse  # noqa: F401 - fixture
+from tests.test_marts_layering import _dicts
 
 ACCOUNT = "zach"
 NOW = datetime(2026, 10, 14, 2, 0, tzinfo=UTC)

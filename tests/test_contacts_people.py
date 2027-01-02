@@ -15,13 +15,10 @@ whose names disagree is reported as shared and links nothing. Names only ever
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.postgres import JSONB_ARRAY_COLUMNS_BY_TABLE, PostgresWarehouse
 from personal_data_warehouse.relations import CATALOG
@@ -32,24 +29,10 @@ PERSONAL = "zach@zachlatta.com"
 WORK = "zach@hackclub.com"
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        if os.environ.get("CI"):
-            pytest.fail("POSTGRES_DATABASE_URL must be configured in CI")
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("contacts_people"))
-    try:
-        wh.ensure_contacts_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_contacts_tables()
+    return warehouse
 
 
 def _card(book: str, card_id: str, name: str, *, emails=(), phones=(), deleted: int = 0) -> tuple[str, dict]:

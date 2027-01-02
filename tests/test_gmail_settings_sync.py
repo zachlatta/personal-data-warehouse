@@ -2,39 +2,23 @@
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from dotenv import load_dotenv
 from google.auth.exceptions import RefreshError
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.gmail_settings_sync import (
     GmailSettingsSyncRunner,
     filter_row,
     label_row,
 )
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema())
-    try:
-        wh.ensure_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_tables()
+    return warehouse
 
 
 class _Request:

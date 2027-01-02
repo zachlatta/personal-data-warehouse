@@ -7,11 +7,9 @@ uploader join whose absence caused the 2026-08-16 fabricated answer.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from dotenv import load_dotenv
 
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
 from personal_data_warehouse.photo_fingerprint import HASH_VERSION
@@ -23,7 +21,6 @@ from personal_data_warehouse.slack_file_fingerprints import (
     STATUS_TOO_LARGE,
 )
 from personal_data_warehouse.slack_image_lookup import build_lookup_sql, parse_matches
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
 
 NOW = datetime(2026, 8, 18, 12, 0, tzinfo=UTC)
@@ -32,22 +29,10 @@ NEAR_DHASH = "f0e1d2c3b4a59687" * 3 + "f0e1d2c3b4a59686"  # 1 bit away
 FAR_DHASH = "0" * 64
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def file_row(**overrides) -> dict:

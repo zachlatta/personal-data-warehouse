@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from contextlib import contextmanager
 from dataclasses import fields
@@ -20,11 +19,9 @@ from urllib.parse import urlsplit
 import httplib2
 import pytest
 from dagster import build_asset_context, build_schedule_context
-from dotenv import load_dotenv
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse import google_reconciliation as module
@@ -268,18 +265,10 @@ def _status(warehouse, source):
     return warehouse._query_dicts("SELECT * FROM @marts_google_reconciliation WHERE source = %s", (source,))
 
 
-@pytest.fixture()
-def warehouse():
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    wh = open_test_warehouse(url)
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def _hold_mail(

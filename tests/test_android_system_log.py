@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import json
-import os
 from pathlib import Path
 import re
 
@@ -18,7 +17,6 @@ from personal_data_warehouse.android_notifications_drive_ingest import (
 )
 from personal_data_warehouse.android_system_log import reread_system_log_record
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "android_system_log_lines.json").read_text())
 GO_READER = Path(__file__).parents[1] / "app/internal/uploaders/androidnotifications/systemlog.go"
@@ -42,13 +40,9 @@ class Logger:
 
 
 @pytest.fixture
-def warehouse():
-    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
-    try:
-        wh.ensure_android_notifications_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+def warehouse(warehouse):
+    warehouse.ensure_android_notifications_tables()
+    return warehouse
 
 
 def version_1_record(line: str, event_id: str, at_ms: int = FIRST_AT_MS) -> dict[str, object]:

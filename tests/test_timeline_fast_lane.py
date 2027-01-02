@@ -9,12 +9,10 @@ import pytest
 
 from personal_data_warehouse import timeline_fast_lane
 from personal_data_warehouse.timeline import AdapterSyncStats
-from tests.test_timeline import (  # noqa: F401 - `warehouse` is the DB fixture
+from tests.test_timeline import (
     _NOW,
     _engine,
-    provision_every_table,
     _seed_sources,
-    warehouse,
 )
 from tests.warehouse_setup import provision_every_table
 

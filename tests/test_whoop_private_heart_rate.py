@@ -15,7 +15,6 @@ from personal_data_warehouse.whoop_private_api import (
 )
 from personal_data_warehouse.whoop_private_heart_rate import assemble_second_series, whole_seconds
 from personal_data_warehouse.whoop_private_sync import WhoopPrivateSyncRunner
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.test_whoop_private_sync import (
     ACCOUNT,
     FakeWhoopPrivateClient,
@@ -24,7 +23,6 @@ from tests.test_whoop_private_sync import (
     _session_row,
     _settings,
 )
-from tests.test_whoop_private_warehouse import _postgres_url
 from tests.warehouse_setup import provision_every_table
 
 HOUR = 3_600_000
@@ -420,13 +418,9 @@ def test_the_backfill_is_on_by_default(monkeypatch):
 
 
 @pytest.fixture
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def strap(at: datetime, bpm: int, *, source: str = "ble", device: str = "phone-a") -> dict:

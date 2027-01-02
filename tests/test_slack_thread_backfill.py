@@ -7,7 +7,6 @@ latest reply counted as complete whatever was missing below it.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -23,7 +22,6 @@ from personal_data_warehouse.slack_sync import (
     SlackSyncRunner,
     message_to_row,
 )
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
 
 ACCOUNT, TEAM = "zrl", "T1"
@@ -31,14 +29,10 @@ NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 OLD = NOW - timedelta(days=200)
 
 
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 class _Logger:

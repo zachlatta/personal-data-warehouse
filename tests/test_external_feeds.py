@@ -19,7 +19,7 @@ from personal_data_warehouse.schema import (
 pytestmark = pytest.mark.local_integration
 
 from tests.test_marts_layering import _row
-from tests.test_voice_memo_continuity import warehouse, _seed, _transcribe
+from tests.test_voice_memo_continuity import _seed, _transcribe
 
 
 def test_feed_only_exposes_recent_transcribed_and_enriched_recordings(warehouse):

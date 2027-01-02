@@ -20,7 +20,6 @@ from personal_data_warehouse.whoop_private_sync import (
     WhoopPrivateActionRequiredError,
     WhoopPrivateSyncRunner,
 )
-from tests.test_marts_layering import warehouse  # noqa: F401
 from tests.test_whoop_private_sync import ACCOUNT, FakeAnswer, NullLogger, _settings
 from tests.warehouse_setup import provision_every_table
 

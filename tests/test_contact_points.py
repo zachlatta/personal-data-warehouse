@@ -26,7 +26,7 @@ from personal_data_warehouse.schema import (
     APPLE_MESSAGE_HANDLE_COLUMNS,
     CONTACT_CARD_COLUMNS,
 )
-from tests.test_marts_layering import TS, _columns, _dicts, _row, warehouse  # noqa: F401
+from tests.test_marts_layering import TS, _columns, _dicts, _row
 
 PHONE_CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "contact_phone_keys.json").read_text()

@@ -11,7 +11,6 @@ from personal_data_warehouse import duet_backfill
 from personal_data_warehouse.agent_sessions_drive_ingest import _base_row
 from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
 from tests.credential_redaction_properties import expand
-from tests.test_timeline import warehouse  # noqa: F401
 
 KEY = expand("<<apx>>")
 MASK = expand("<<mask:apx_key:apx>>")

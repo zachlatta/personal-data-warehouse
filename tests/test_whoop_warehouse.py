@@ -1,35 +1,14 @@
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import BACKFILL_CURSOR_START, TIMELINE_ADAPTERS
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 def test_whoop_timeline_adapter_queries_execute_against_real_schema(warehouse: PostgresWarehouse) -> None:

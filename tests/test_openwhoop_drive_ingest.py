@@ -8,10 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import gzip
 import json
-import os
 
-from dotenv import load_dotenv
-import pytest
 
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.openwhoop_drive_ingest import (
@@ -23,23 +20,8 @@ from personal_data_warehouse.openwhoop_drive_ingest import (
     record_to_sample_row,
     record_to_strap_event_row,
 )
-from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 EPOCH = datetime.fromtimestamp(0, tz=UTC)
-
-
-@pytest.fixture()
-def warehouse():
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    wh = PostgresWarehouse(url, schema=make_test_schema())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class FakeLogger:

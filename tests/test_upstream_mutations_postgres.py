@@ -4,14 +4,11 @@ from collections.abc import Mapping, Sequence
 import copy
 from datetime import UTC, datetime, timedelta
 import json
-import os
 from pathlib import Path
 from typing import Any
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.schema import (
@@ -47,22 +44,10 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 CONTACT_MUTATION_CONTRACT_PATH = Path(__file__).parent / "contracts" / "google_contacts_mutation_operations.json"
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def _seed_mutation_request(

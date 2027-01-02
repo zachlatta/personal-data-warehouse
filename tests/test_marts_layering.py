@@ -20,14 +20,12 @@ from __future__ import annotations
 
 import hashlib
 import math
-import os
 import struct
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.conftest import postgres_url
 from tests.local_test_runtime import active_database
 from tests.warehouse_setup import provision_every_table
 
@@ -99,25 +97,6 @@ def _row(columns: tuple[str, ...], *, table: str = "", **overrides):
             row[column] = ""
     row.update(overrides)
     return row
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        if os.environ.get("CI"):
-            pytest.fail("POSTGRES_DATABASE_URL must be configured in CI")
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 def _rows(wh: PostgresWarehouse, logical: str, order_by: str = "") -> list[tuple]:
@@ -2169,7 +2148,7 @@ def _live_connection():
     import psycopg2
 
     connection = psycopg2.connect(
-        _postgres_url(), options="-c default_transaction_read_only=on"
+        postgres_url(), options="-c default_transaction_read_only=on"
     )
     connection.autocommit = True
     return connection
@@ -2178,7 +2157,7 @@ def _live_connection():
 def _provision_canonical_warehouse() -> None:
     """Provision the full warehouse into canonical schemas in a disposable DB."""
 
-    wh = PostgresWarehouse(_postgres_url())
+    wh = PostgresWarehouse(postgres_url())
     try:
         provision_every_table.__wrapped__(wh)
     finally:

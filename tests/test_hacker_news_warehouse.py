@@ -10,12 +10,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import hashlib
-import os
 
-import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.pipeline_health import PIPELINES, TABLE_PIPELINES
 from personal_data_warehouse.postgres import (
@@ -52,24 +48,6 @@ EXPECTED_TABLES = {
     "hacker_news_sync_state": ("ops", "hacker_news_sync_state", ("account", "list_name")),
     "hacker_news_sessions": ("private", "hacker_news_sessions", ("account", "session_key")),
 }
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 # ---------------------------------------------------------------------------

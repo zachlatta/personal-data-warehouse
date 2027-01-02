@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import os
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.conftest import postgres_url
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.agent_sessions_drive_ingest import (
@@ -19,23 +17,6 @@ from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
 from personal_data_warehouse.timeline import TimelineSyncEngine
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
-
-
 class FakeLogger:
     def info(self, *args, **kwargs) -> None:
         pass
@@ -46,7 +27,7 @@ class FakeLogger:
 
 def _sync_timeline(warehouse: PostgresWarehouse) -> None:
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=warehouse._schema,
     )

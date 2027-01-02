@@ -12,7 +12,7 @@ from personal_data_warehouse.schema import (
     VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
 )
 from personal_data_warehouse.timeline import BACKFILL_CURSOR_START, TIMELINE_NORMALIZED_COLUMNS, adapter_by_name
-from tests.test_marts_layering import _row, warehouse  # noqa: F401  (fixture)
+from tests.test_marts_layering import _row
 
 
 def _voicemail(now, **overrides):

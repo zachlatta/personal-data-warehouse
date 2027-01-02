@@ -5,7 +5,6 @@ browser sessions left one. All data here is invented."""
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from personal_data_warehouse.agent_sessions_drive_ingest import raw_json
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_source import warehouse_method_source
 from tests.warehouse_setup import provision_every_table
 
@@ -34,14 +32,10 @@ def test_python_declares_exactly_the_go_ddl() -> None:
     assert [s for s in declared if s.startswith("CREATE")] == statements
 
 
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def _event(wh, session: str, *, at: datetime, tool: str = "Bash", command: str = "", raw: str = "", table="claude_code_events"):

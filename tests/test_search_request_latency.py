@@ -1,21 +1,10 @@
 """C6 grades every real request, including failures, against its own host sample."""
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(os.environ['POSTGRES_DATABASE_URL'])
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 def seed(wh, durations, *, age=timedelta(hours=1), client='pdw', **over):

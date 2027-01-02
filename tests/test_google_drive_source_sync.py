@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import os
 import zipfile
 from datetime import UTC, datetime
 from io import BytesIO
 from types import SimpleNamespace
 
-import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.conftest import postgres_url
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.config import GoogleDriveSourceConfig, Settings
@@ -41,7 +38,7 @@ def test_incremental_sync_backfills_existing_folders_without_replaying_files(war
     assert client.export_calls == client.download_calls == []
     adapter = next(a for a in TIMELINE_ADAPTERS if a.name == "drive_file")
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema, adapters=(adapter,)
+        source_url=postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema, adapters=(adapter,)
     )
     try:
         engine.run()
@@ -119,23 +116,6 @@ def test_incremental_folder_changes_rename_and_trash_without_text_extraction(war
     _runner(warehouse, client).sync_all()
     assert warehouse._query("SELECT trashed FROM @google_drive_files WHERE file_id='folder'") == [(1,)]
     assert warehouse._query("SELECT count(*) FROM @google_drive_file_texts") == [(0,)]
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 # --- Fake Drive client -----------------------------------------------------

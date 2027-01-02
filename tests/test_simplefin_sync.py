@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import base64
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.config import SimpleFINConfig, load_settings
-from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.simplefin_sync import (
     SIMPLEFIN_CONNECTION_STATE_ID,
     SIMPLEFIN_STATUS_ACTION_REQUIRED,
@@ -24,24 +20,6 @@ from personal_data_warehouse.simplefin_sync import (
     claim_setup_token,
     redact_access_url,
 )
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 ACCESS_URL = "https://user1:secret2@bridge.example/simplefin"

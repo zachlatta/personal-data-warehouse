@@ -4,15 +4,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema, reap_stale_test_schemas
-from tests.test_postgres_warehouse import _postgres_url
+from tests.conftest import cleanup_test_warehouse, make_test_schema, postgres_url, reap_stale_test_schemas
 
 
 @pytest.fixture()
 def connection():
     import psycopg2
 
-    conn = psycopg2.connect(_postgres_url())
+    conn = psycopg2.connect(postgres_url())
     conn.autocommit = True
     try:
         yield conn

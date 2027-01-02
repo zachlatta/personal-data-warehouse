@@ -17,7 +17,7 @@ from personal_data_warehouse.whoop_private_stress import (
     parse_whoop_stress_samples,
 )
 from personal_data_warehouse.whoop_private_sync import document_to_row
-from tests.test_marts_layering import _column_types, _dicts, warehouse  # noqa: F401 - fixture
+from tests.test_marts_layering import _column_types, _dicts
 
 ACCOUNT = "member-1"
 SYNCED_AT = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)

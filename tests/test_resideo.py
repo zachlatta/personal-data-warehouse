@@ -15,7 +15,7 @@ from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import make_test_schema
 from tests.lock_waits import waits_for_a_lock
 
 from personal_data_warehouse.defs.upstream_mutations import (
@@ -496,14 +496,10 @@ def _ensure(wh: PostgresWarehouse) -> None:
     wh.ensure_resideo_tables()
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("resideo"))
-    try:
-        _ensure(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    _ensure(warehouse)
+    return warehouse
 
 
 def test_readings_round_trip_with_only_changes_stored(warehouse) -> None:

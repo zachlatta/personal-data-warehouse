@@ -15,18 +15,13 @@ from personal_data_warehouse.scrub_conversation_cards import scrub
 from personal_data_warehouse.scrub_conversation_jsonl import scrub_jsonl
 from personal_data_warehouse.scrub_conversation_objects import scrub_objects
 from personal_data_warehouse.card_redaction import redact_row
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_setup import provision_every_table
 
 
 @pytest.fixture
-def warehouse():
-    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def event():

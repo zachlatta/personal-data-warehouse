@@ -15,7 +15,6 @@ from personal_data_warehouse.duet_client import Client, ProtocolError, RateLimit
 from personal_data_warehouse.duet_details import note_version, rebuild_notes, routine_record
 from personal_data_warehouse.duet_store import DUET_TABLES
 from tests.test_claude_duet import LATER, WHEN, WorkSample, message
-from tests.test_timeline import warehouse
 from tests.warehouse_setup import provision_every_table
 
 SLUG = "00000000-0000-4000-8000-000000000001"

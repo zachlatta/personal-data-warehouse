@@ -15,21 +15,14 @@ from personal_data_warehouse.file_attachment_enrichment import (
     STATUS_OK,
     FileAttachmentEnrichmentRunner,
 )
-from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, make_test_schema
-from tests.test_marts_layering import _postgres_url
 
 NOW = datetime(2026, 6, 11, 12, 0, tzinfo=UTC)
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("ai_claims"))
-    try:
-        wh.ensure_agent_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_agent_tables()
+    return warehouse
 
 
 def _png_bytes() -> bytes:

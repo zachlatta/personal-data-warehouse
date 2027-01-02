@@ -7,7 +7,7 @@ import shlex
 import pytest
 
 from personal_data_warehouse.timeline import adapter_by_name
-from tests.test_timeline import _NOW, _engine, warehouse
+from tests.test_timeline import _NOW, _engine
 from tests.warehouse_setup import provision_every_table
 
 PROMPT = (

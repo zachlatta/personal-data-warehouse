@@ -10,40 +10,19 @@ timestamps.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
-from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
+from personal_data_warehouse.postgres import POSTGRES_TABLES
 from personal_data_warehouse.relations import DERIVED_SCHEMAS, relation
 from personal_data_warehouse.schema import (
     FINANCE_ACCOUNT_COLUMNS,
     FINANCE_ACCOUNT_LINK_COLUMNS,
     FINANCE_OBSERVATION_COLUMNS,
 )
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 _TS = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)

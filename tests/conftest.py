@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -497,6 +498,25 @@ def cleanup_test_warehouse(warehouse: PostgresWarehouse) -> None:
             warehouse._raw_command(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
     finally:
         warehouse.close()
+
+
+@opens_test_database
+def postgres_url() -> str:
+    return os.environ["POSTGRES_DATABASE_URL"]
+
+
+@pytest.fixture
+def warehouse() -> Iterator[PostgresWarehouse]:
+    """The warehouse the constructor sets up, with no table yet.
+
+    A file whose tests all need tables overrides this one:
+    ``def warehouse(warehouse): provision_every_table(warehouse); return warehouse``.
+    """
+    opened = open_test_warehouse(postgres_url())
+    try:
+        yield opened
+    finally:
+        cleanup_test_warehouse(opened)
 
 
 def reap_stale_test_schemas(connection) -> list[str]:

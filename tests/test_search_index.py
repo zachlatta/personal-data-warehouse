@@ -10,9 +10,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.conftest import postgres_url
 from tests.lock_waits import waits_for_a_lock
 from tests.local_test_runtime import reserved_parallel_workers
 
@@ -39,30 +38,13 @@ from personal_data_warehouse.search_index import (
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
-
-
 def _pgvector_usable(wh: PostgresWarehouse) -> bool:
     return wh.pgvector_available()
 
 
 def _sync_timeline(wh: PostgresWarehouse, *, adapters=None) -> None:
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=wh._schema,
         dest_schema=wh._schema,
         **({"adapters": adapters} if adapters is not None else {}),
@@ -1763,7 +1745,7 @@ def test_a_chunk_and_its_first_vector_committing_together_still_meet(
     provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
-    other = PostgresWarehouse(_postgres_url(), schema=warehouse._schema)
+    other = PostgresWarehouse(postgres_url(), schema=warehouse._schema)
     try:
         warehouse._command("BEGIN")
         _insert_chunk(

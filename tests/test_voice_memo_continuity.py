@@ -28,20 +28,10 @@ from personal_data_warehouse.voice_memo_continuity import (
     continuity_task_input,
     load_continuity_pair_candidates,
 )
-from tests.conftest import cleanup_test_warehouse, make_test_schema
-from tests.test_marts_layering import _postgres_url, _row
+from tests.test_marts_layering import _row
 
 START = datetime(2026, 10, 20, 20, 0, tzinfo=UTC)
 NOW = START + timedelta(hours=3)
-
-
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("continuity"))
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class Logger:

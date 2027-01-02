@@ -6,7 +6,6 @@ the Python worker's claim-time revocation check."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-import os
 import threading
 import time
 from pathlib import Path
@@ -17,7 +16,6 @@ import psycopg2
 import psycopg2.errors
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.lock_waits import waits_for_a_lock
 from tests.warehouse_source import warehouse_method_source
 
@@ -83,14 +81,10 @@ def test_the_catalog_keeps_the_secrets_private_and_the_rest_app_only() -> None:
     assert "sha256" in go
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("approvaltok"))
-    try:
-        wh.ensure_upstream_mutation_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_upstream_mutation_tables()
+    return warehouse
 
 
 @pytest.mark.local_integration

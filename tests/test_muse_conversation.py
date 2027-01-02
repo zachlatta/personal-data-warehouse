@@ -18,7 +18,7 @@ from personal_data_warehouse.pipeline_health import (
     PipelineHealthCollector,
 )
 from tests.test_agent_sessions_drive_ingest import claude_record, envelope
-from tests.test_timeline import _engine, warehouse  # noqa: F401 - fixture
+from tests.test_timeline import _engine
 from tests.warehouse_setup import provision_every_table
 
 CHAT = "11111111-2222-4333-8444-555555555555"

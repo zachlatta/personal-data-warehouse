@@ -16,9 +16,8 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import postgres_url
 
 from personal_data_warehouse.manual_finance_extraction import (
     PROMPT_VERSION,
@@ -40,24 +39,6 @@ from personal_data_warehouse.file_attachment_enrichment import AttachmentPrepara
 from personal_data_warehouse.postgres import PostgresWarehouse
 
 _TS = datetime(2026, 7, 13, 12, 0, tzinfo=UTC)
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 def _document_row(**overrides) -> dict:
@@ -592,7 +573,7 @@ def test_runner_parallel_workers_extract_all_candidates(warehouse):
         provider="codex",
         now=lambda: _TS,
         workers=3,
-        warehouse_factory=lambda: PostgresWarehouse(_postgres_url(), schema=warehouse.schema_namespace),
+        warehouse_factory=lambda: PostgresWarehouse(postgres_url(), schema=warehouse.schema_namespace),
     ).sync(limit=None)
     assert summary.documents_seen == 5
     assert summary.documents_extracted == 5

@@ -2,15 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
+from tests.conftest import make_test_schema, postgres_url
 from tests.local_test_runtime import active_database
 from tests.warehouse_setup import provision_every_table
 
@@ -46,23 +44,6 @@ from personal_data_warehouse.timeline import (
     timeline_context_branch_sql,
     timeline_upsert_sql,
 )
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 # --- coverage registry (pure) -------------------------------------------------
@@ -820,7 +801,7 @@ def test_adapter_queries_run_against_the_real_schema(warehouse):
 
 def _engine(warehouse, dest_schema: str | None = None, **kwargs) -> TimelineSyncEngine:
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=dest_schema or warehouse._schema,
         **kwargs,
@@ -6758,7 +6739,7 @@ def test_the_move_fails_the_run_on_a_held_lock_and_never_leaks_its_timeout(wareh
     _restore_old_shape(warehouse, "alias")
     monkeypatch.setattr(schema_migrations_module, "EVENT_TS_RENAME_LOCK_TIMEOUT", "200ms")
     session_timeout = warehouse._query("SHOW lock_timeout")
-    holder = psycopg2.connect(_postgres_url())
+    holder = psycopg2.connect(postgres_url())
     try:
         with holder.cursor() as cursor:
             cursor.execute(f"LOCK TABLE {warehouse.sql_relation('timeline_events')} IN ACCESS SHARE MODE")

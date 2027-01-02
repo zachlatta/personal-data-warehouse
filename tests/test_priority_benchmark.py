@@ -9,7 +9,6 @@ from personal_data_warehouse import priority_benchmark as benchmark
 from scripts import priority_benchmark as script
 from scripts.priority_benchmark import proposed_sql, replace_required
 from tests.test_timeline import (
-    warehouse,
     provision_every_table,
     _seed_sources,
     _engine,

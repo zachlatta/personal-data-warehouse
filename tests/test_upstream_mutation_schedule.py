@@ -5,12 +5,10 @@ writes the rows)."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-import os
 import uuid
 
 import pytest
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.defs.upstream_mutations import (
     CLOUD_MUTATION_PROVIDERS,
@@ -24,15 +22,11 @@ CLAIMER = "resident:test:upstream_mutation_worker"
 HOME = {"PDW_HOME_LATITUDE": "40.0", "PDW_HOME_LONGITUDE": "-75.0", "PDW_HOME_RADIUS_METERS": "1000"}
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("mutsched"))
-    try:
-        wh.ensure_upstream_mutation_tables()
-        wh.ensure_resideo_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_upstream_mutation_tables()
+    warehouse.ensure_resideo_tables()
+    return warehouse
 
 
 def _seed(

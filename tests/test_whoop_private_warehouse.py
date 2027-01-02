@@ -15,15 +15,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
-import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from threading import Event
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.conftest import postgres_url
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.postgres import (
@@ -108,23 +106,6 @@ DATA_TABLES: tuple[str, ...] = tuple(
     for table in EXPECTED_TABLES
     if table not in {"whoop_private_sync_state", "whoop_private_sessions"} | SLIM_TABLES
 )
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 # ---------------------------------------------------------------------------
@@ -1346,6 +1327,6 @@ def test_index_definition_ownership_comes_from_the_deployment_env(monkeypatch):
     from personal_data_warehouse.postgres import PostgresWarehouse
 
     monkeypatch.delenv("PDW_INDEX_DEFINITION_OWNER", raising=False)
-    assert PostgresWarehouse(_postgres_url()).owns_index_definitions is False
+    assert PostgresWarehouse(postgres_url()).owns_index_definitions is False
     monkeypatch.setenv("PDW_INDEX_DEFINITION_OWNER", "1")
-    assert PostgresWarehouse(_postgres_url()).owns_index_definitions is True
+    assert PostgresWarehouse(postgres_url()).owns_index_definitions is True

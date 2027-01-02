@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import os
 from datetime import UTC, date, datetime
 
 import psycopg2
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import postgres_url
 
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
 from personal_data_warehouse.postgres_readonly import PostgresReadOnlyRunner
@@ -27,24 +25,6 @@ def test_plaid_table_specs_define_idempotent_upsert_keys() -> None:
     assert POSTGRES_TABLES["plaid_transactions"].primary_key == ("account", "transaction_id")
     assert POSTGRES_TABLES["plaid_investment_holdings"].primary_key == ("account", "account_id", "security_id")
     assert POSTGRES_TABLES["plaid_sync_state"].primary_key == ("account", "item_id", "product")
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema("plaid")
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 def _relation_exists(warehouse: PostgresWarehouse, logical_name: str) -> bool:
@@ -102,7 +82,7 @@ def test_ensure_plaid_tables_creates_raw_private_and_finance_mart_views(warehous
 
 def test_plaid_query_role_can_read_source_tables_but_not_private_tokens(warehouse: PostgresWarehouse) -> None:
     warehouse.ensure_plaid_tables()
-    connection = psycopg2.connect(_postgres_url())
+    connection = psycopg2.connect(postgres_url())
     try:
         with connection.cursor() as cursor:
             cursor.execute(f'SET LOCAL ROLE "{warehouse.query_role}"')

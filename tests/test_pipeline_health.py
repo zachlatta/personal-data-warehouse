@@ -8,13 +8,11 @@ suite instead of shipping invisible.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.conftest import postgres_url
 from tests.test_postgres_warehouse import (
     provision_every_table,
     _health_conversation_row,
@@ -56,23 +54,6 @@ from personal_data_warehouse.relations import CANONICAL_RELATIONS, CATALOG, rela
 from personal_data_warehouse.schema import voice_memo_transcription_failure_status
 from personal_data_warehouse.timeline import RAW_DDL_TABLES, TIMELINE_TABLE_COVERAGE
 from personal_data_warehouse_whatsapp.client import client_outdated_message
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 # --- coverage registry (pure) -------------------------------------------------
@@ -1320,7 +1301,7 @@ def test_timeline_adapter_health_exposes_every_adapter_to_the_query_role(warehou
     provision_every_table(warehouse)
     PipelineHealthCollector(warehouse).run()
     TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=warehouse._schema,
     ).run()

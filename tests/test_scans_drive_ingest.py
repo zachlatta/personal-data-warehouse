@@ -3,32 +3,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import gzip
 import json
-import os
 
-from dotenv import load_dotenv
-import pytest
 
 from personal_data_warehouse.objectstore import ObjectListing
-from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.scans_drive_ingest import (
     INBOX,
     record_to_row,
     ScansDriveIngestRunner,
 )
-from tests.conftest import cleanup_test_warehouse, make_test_schema
-
-
-@pytest.fixture()
-def warehouse():
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    wh = PostgresWarehouse(url, schema=make_test_schema())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class FakeLogger:

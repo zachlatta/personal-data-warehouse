@@ -2,39 +2,14 @@
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 
-import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import make_test_schema
 from tests.test_photos_warehouse import _photo_asset_row
 
 from personal_data_warehouse.photo_context import photo_enrichment_context
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 _TS = datetime(2026, 6, 1, 21, 30, tzinfo=UTC)  # 14:30 local at -07:00
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        for schema_name in wh.physical_schema_names(include_hidden=True) + [schema]:
-            wh._raw_command(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
-        wh.close()
 
 
 def _calendar_event(warehouse, *, event_id, summary, start, end, location="", status="confirmed"):

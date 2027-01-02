@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import gzip
 import json
-import os
 
 
 from personal_data_warehouse.browser_history_drive_ingest import (
@@ -12,27 +11,11 @@ from personal_data_warehouse.browser_history_drive_ingest import (
     record_to_visit_row,
 )
 from personal_data_warehouse.objectstore import ObjectListing
-from personal_data_warehouse.postgres import PostgresWarehouse
-from dotenv import load_dotenv
 import psycopg2
 import pytest
 
 from personal_data_warehouse.search_index import SearchChunkBuilder
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
-from tests.conftest import cleanup_test_warehouse, make_test_schema
-
-
-@pytest.fixture()
-def warehouse():
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    wh = PostgresWarehouse(url, schema=make_test_schema())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class FakeLogger:

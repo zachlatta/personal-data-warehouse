@@ -10,10 +10,7 @@ reposters and quoters recorded per post.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import os
 
-from dotenv import load_dotenv
-import pytest
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.x_drive_ingest import (
@@ -24,7 +21,6 @@ from personal_data_warehouse.x_drive_ingest import (
     XDriveIngestRunner,
 )
 from personal_data_warehouse.x_metric_snapshot_backfill import XMetricSnapshotBackfill, format_summary
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.test_x_drive_ingest import (
     FakeLogger,
     FakeObjectStore,
@@ -36,19 +32,6 @@ from tests.test_x_drive_ingest import (
 )
 
 POST = "1900000000000000001"
-
-
-@pytest.fixture()
-def warehouse():
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    wh = PostgresWarehouse(url, schema=make_test_schema())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 def own_post(post_id: str = POST, *, exported_at: str, **counts):

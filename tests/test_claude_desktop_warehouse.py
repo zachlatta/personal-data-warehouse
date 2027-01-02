@@ -1,18 +1,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-import os
 
-import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 
 from personal_data_warehouse.agent_sessions_drive_ingest import (
     AgentSessionsDriveIngestRunner,
     claude_desktop_event_row,
 )
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 INGESTED = datetime(2026, 6, 22, 18, tzinfo=UTC)
 
@@ -106,24 +101,6 @@ def test_human_message_includes_attachment_text() -> None:
 
 
 # --- DB-backed tests --------------------------------------------------------
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class FakeLogger:

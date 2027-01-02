@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-import os
 
 import psycopg2
 import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, make_test_schema, postgres_url
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.postgres_readonly import PostgresReadOnlyRunner, tsv_value
@@ -22,17 +20,9 @@ def test_tsv_value_formats_postgres_values_stably() -> None:
     assert tsv_value({"b": 2, "a": 1}) == '{"a":1,"b":2}'
 
 
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
 def test_postgres_readonly_runner_uses_dedicated_read_only_connection(query_login) -> None:
     schema = make_test_schema("readonly")
-    warehouse = PostgresWarehouse(_postgres_url(), schema=schema)
+    warehouse = PostgresWarehouse(postgres_url(), schema=schema)
     query_login(warehouse)
     runner = PostgresReadOnlyRunner(warehouse)
     try:
@@ -60,8 +50,8 @@ def test_postgres_readonly_runner_uses_dedicated_read_only_connection(query_logi
 
 def test_python_untrusted_reader_refuses_superuser_url(monkeypatch) -> None:
     schema = make_test_schema("readonly")
-    warehouse = PostgresWarehouse(_postgres_url(), schema=schema)
-    monkeypatch.setenv("PDW_QUERY_POSTGRES_URL", _postgres_url())
+    warehouse = PostgresWarehouse(postgres_url(), schema=schema)
+    monkeypatch.setenv("PDW_QUERY_POSTGRES_URL", postgres_url())
     try:
         with pytest.raises(ValueError, match="unsafe query database login"):
             warehouse.read_only_connection()

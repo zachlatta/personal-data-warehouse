@@ -25,7 +25,6 @@ import pytest
 from personal_data_warehouse.agent_runner import AgentRunEvent, AgentRunRequest, AgentRunResult
 from personal_data_warehouse.file_attachment_enrichment import sniff_content_type
 from personal_data_warehouse.objectstore.base import StoredObject
-from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.screen_timelapse_enrichment import (
     SCREEN_DESCRIPTION_PROMPT_VERSION,
     SCREEN_DESCRIPTION_TASK_TYPE,
@@ -36,20 +35,15 @@ from personal_data_warehouse.screen_timelapse_enrichment import (
     load_screen_description_candidates,
     screen_description_schema,
 )
-from tests.conftest import cleanup_test_warehouse, make_test_schema
-from tests.test_marts_layering import _postgres_url
+from tests.conftest import postgres_url
 
 NOW = datetime(2026, 10, 24, 14, 0, tzinfo=UTC)
 
 
-@pytest.fixture()
-def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("screen_enrich"))
-    try:
-        wh.ensure_screen_timelapse_tables()
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    warehouse.ensure_screen_timelapse_tables()
+    return warehouse
 
 
 class Logger:
@@ -1002,7 +996,7 @@ def test_screen_capture_and_photo_mask_credentials_and_cards_in_timeline_and_chu
 
     by_name = {a.name: a for a in TIMELINE_ADAPTERS}
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=warehouse._schema,
         adapters=[by_name["screen_capture"], by_name["photo"]],

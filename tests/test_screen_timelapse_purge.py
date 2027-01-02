@@ -39,9 +39,8 @@ from personal_data_warehouse.screen_timelapse_purge import (
     plan_moment_purge,
 )
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TimelineSyncEngine
-from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
+from tests.conftest import make_test_schema, postgres_url
 from tests.lock_waits import waits_for_a_lock
-from tests.test_marts_layering import _postgres_url
 from tests.test_upstream_mutations_postgres import _seed_mutation_request
 from tests.warehouse_setup import provision_every_table
 
@@ -83,14 +82,10 @@ def _lock(acquired: bool = True) -> Iterator[bool]:
     yield acquired
 
 
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        provision_every_table(wh)
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
+@pytest.fixture
+def warehouse(warehouse):
+    provision_every_table(warehouse)
+    return warehouse
 
 
 def _screenshot(wh, captured_at, display, *, sha, file_id) -> None:
@@ -198,7 +193,7 @@ def _seed_moments(wh) -> None:
 
 def _sync_timeline(wh) -> None:
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(), source_schema=wh._schema, dest_schema=wh._schema, adapters=[SCREEN_CAPTURE]
+        source_url=postgres_url(), source_schema=wh._schema, dest_schema=wh._schema, adapters=[SCREEN_CAPTURE]
     )
     try:
         engine.run()
@@ -326,7 +321,7 @@ def test_a_purge_clears_what_the_agent_runs_that_read_the_moment_kept(warehouse)
     neighbour = _seed_run(warehouse, NEIGHBOUR, 1)
     other_task = _seed_run(warehouse, MOMENT, 1, run_id="agent-other-task", task_type="photo_caption")
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema,
+        source_url=postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema,
         adapters=[SCREEN_CAPTURE, ENRICHMENT_RUN],
     )
     try:
@@ -487,7 +482,7 @@ def test_a_reading_written_after_its_frame_was_purged_is_dropped(warehouse) -> N
 
 def test_a_reading_racing_the_purge_waits_for_it_and_then_writes_nothing(warehouse) -> None:
     _seed_moments(warehouse)
-    enrichment = PostgresWarehouse(_postgres_url(), schema=warehouse._schema)
+    enrichment = PostgresWarehouse(postgres_url(), schema=warehouse._schema)
     written = threading.Event()
     try:
         with warehouse._connection.cursor() as cursor:
@@ -935,7 +930,7 @@ def test_purge_cli_main_runs_read_only_plan_and_refuses_writes(warehouse, capsys
             "--captured-at",
             MOMENT.isoformat(),
             "--database-url",
-            _postgres_url(),
+            postgres_url(),
             "--schema",
             warehouse.schema_namespace,
             "--format",

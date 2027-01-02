@@ -19,7 +19,7 @@ from personal_data_warehouse.schema import (
 )
 from personal_data_warehouse.whoop_private_healthspan import lab_result_rows, parse_healthspan
 from tests import whoop_healthspan_fixtures as fixtures
-from tests.test_marts_layering import _column_types, _dicts, _row, warehouse  # noqa: F401 - fixture
+from tests.test_marts_layering import _column_types, _dicts, _row
 
 NOW = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
 

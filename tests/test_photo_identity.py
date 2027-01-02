@@ -10,13 +10,9 @@ cross-source path is proven before a second real source exists.
 from __future__ import annotations
 
 import hashlib
-import os
 from datetime import UTC, datetime, timedelta
 
-import pytest
-from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
 from tests.test_photo_fingerprint import image_bytes, synthetic_photo
 from tests.test_photos_warehouse import _photo_file_row
 
@@ -31,7 +27,6 @@ from personal_data_warehouse.photo_identity import (
     resolve_merge,
     stable_photo_id,
 )
-from personal_data_warehouse.postgres import PostgresWarehouse
 
 _TS = datetime(2026, 6, 1, 21, 30, tzinfo=UTC)
 
@@ -186,24 +181,6 @@ def test_stable_photo_id_is_deterministic():
 
 
 # --- the runner against live Postgres --------------------------------------------
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 class _Logger:

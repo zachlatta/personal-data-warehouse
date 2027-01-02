@@ -2,7 +2,7 @@
 from datetime import UTC, datetime, timedelta
 import json
 
-from tests.test_marts_layering import warehouse, _row
+from tests.test_marts_layering import _row
 from personal_data_warehouse.schema import ANDROID_CALL_RECORDINGS_RECORDING_COLUMNS, UPLOADER_HEARTBEAT_COLUMNS, VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS
 from personal_data_warehouse.apple_voice_memos_enrichment import load_enrichment_candidates
 from personal_data_warehouse.timeline import adapter_by_name, BACKFILL_CURSOR_START, TIMELINE_NORMALIZED_COLUMNS

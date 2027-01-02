@@ -18,17 +18,15 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from dotenv import load_dotenv
 
 from tests.warehouse_source import WAREHOUSE_SOURCE_FILES, warehouse_source
-from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
+from tests.conftest import make_test_schema, postgres_url
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
@@ -50,23 +48,6 @@ from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TIMELINE_TABLE_C
 from personal_data_warehouse_alice_voice_recordings.sync import SOURCE as ALICE_VOICE_RECORDINGS_SOURCE
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _postgres_url() -> str:
-    load_dotenv()
-    url = os.environ.get("POSTGRES_DATABASE_URL")
-    if not url:
-        pytest.skip("POSTGRES_DATABASE_URL is not set")
-    return url
-
-
-@pytest.fixture()
-def warehouse():
-    wh = open_test_warehouse(_postgres_url())
-    try:
-        yield wh
-    finally:
-        cleanup_test_warehouse(wh)
 
 
 # ---------------------------------------------------------------------------
@@ -1415,7 +1396,7 @@ def test_ensure_gives_up_adding_a_column_behind_a_held_lock(warehouse: PostgresW
     warehouse.ensure_resideo_tables()
     table = warehouse.sql_relation("resideo_thermostats")
     warehouse._command(f'ALTER TABLE {table} DROP COLUMN "schedule_enabled"')
-    holder = psycopg2.connect(_postgres_url())
+    holder = psycopg2.connect(postgres_url())
     try:
         with holder.cursor() as cursor:
             cursor.execute(f"LOCK TABLE {table} IN ACCESS SHARE MODE")

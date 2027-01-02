@@ -28,8 +28,9 @@ from personal_data_warehouse.timeline import (
     agent_environment_preamble_sql,
 )
 from tests.lock_waits import waits_for_a_lock
-from tests.test_postgres_warehouse import _default_row, _postgres_url, warehouse  # noqa: F401 - fixture
+from tests.test_postgres_warehouse import _default_row
 from tests.warehouse_setup import provision_every_table
+from tests.conftest import postgres_url
 
 SOURCES = tuple(_AI_EVENT_TABLE_BY_SOURCE)
 T0 = datetime(2026, 12, 1, 9, tzinfo=UTC)
@@ -414,8 +415,8 @@ def test_concurrent_writers_of_one_session_both_land(warehouse):
                 ("codex", "shared", f"shared-{seq}", seq, T0, "assistant", T0 + timedelta(hours=seq)),
             )
 
-    first = psycopg2.connect(_postgres_url())
-    second = psycopg2.connect(_postgres_url())
+    first = psycopg2.connect(postgres_url())
+    second = psycopg2.connect(postgres_url())
     second.autocommit = True
     try:
         insert(first, 1)  # holds the session's lock until it commits
@@ -455,7 +456,7 @@ def test_mart_health_still_judges_every_agent_source():
 
 def _sync(warehouse) -> None:
     engine = TimelineSyncEngine(
-        source_url=_postgres_url(),
+        source_url=postgres_url(),
         source_schema=warehouse._schema,
         dest_schema=warehouse._schema,
         adapters=(adapter_by_name("agent_session"),),
