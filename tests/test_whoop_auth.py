@@ -21,7 +21,6 @@ def _config() -> WhoopConfig:
         token_json="{}",
         client_id="client-id",
         client_secret="client-secret",
-        redirect_uri="http://localhost:8080/callback",
     )
 
 

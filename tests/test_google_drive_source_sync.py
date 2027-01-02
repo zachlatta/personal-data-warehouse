@@ -229,21 +229,14 @@ def _settings(**overrides) -> Settings:
         **overrides,
     )
     return Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
         gmail_scopes=(),
         gmail_page_size=100,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
         gmail_attachment_max_bytes=0,
         gmail_attachment_text_max_chars=0,
         gmail_attachment_backfill_batch_size=0,
-        slack_accounts=(),
         slack_page_size=0,
         slack_lookback_days=0,
         slack_thread_audit_days=0,
-        slack_force_full_sync=False,
         google_drive_source=config,
     )
 

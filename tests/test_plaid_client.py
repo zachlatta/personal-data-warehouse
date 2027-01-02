@@ -36,8 +36,6 @@ def _config() -> PlaidConfig:
         secret="secret",
         environment="sandbox",
         products=("transactions", "investments"),
-        country_codes=("US",),
-        client_name="Personal Data Warehouse",
         request_timeout_seconds=12,
     )
 

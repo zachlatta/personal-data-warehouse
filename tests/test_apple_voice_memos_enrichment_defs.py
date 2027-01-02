@@ -231,16 +231,10 @@ class FakeSettings:
     agent = AgentConfig(
         provider="codex",
         model="gpt-agent",
-        reasoning_effort="medium",
         docker_image="pdw-agent:latest",
         auth_volume="auth-vol",
         runs_volume="runs-vol",
         runs_dir="/tmp/runs",
-        docker_network="bridge",
-        docker_memory="4g",
-        docker_cpus="2",
-        docker_pids_limit=512,
-        timeout_seconds=1800,
         tool_proxy_bind_host="127.0.0.1",
         tool_proxy_public_host="127.0.0.1",
     )

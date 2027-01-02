@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import personal_data_warehouse.defs.slack_sync as slack_defs
 from personal_data_warehouse.config import Settings
 from personal_data_warehouse.defs.slack_sync import (
@@ -49,6 +51,35 @@ class _NullLogger:
     def error(self, *args, **kwargs):
         pass
 
+
+#: Nothing here reads a setting; the two without a default have to be given.
+SETTINGS = Settings(gmail_scopes=(), gmail_attachment_max_bytes=0)
+
+
+@pytest.fixture
+def run_stage(monkeypatch):
+    """Run one stage and return what it built each of its runners with."""
+
+    def run(stage, **options) -> list[dict]:
+        calls: list[dict] = []
+        summary = SlackSyncSummary(
+            account="zrl", team_id="T1", sync_type="test",
+            conversations_seen=1, messages_written=2, users_written=0, files_written=0,
+        )
+
+        class FakeRunner:
+            def __init__(self, **kwargs):
+                calls.append(kwargs)
+
+            def sync_all(self):
+                return [summary]
+
+        monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
+        summaries = stage(settings=SETTINGS, warehouse=SimpleNamespace(), logger=_NullLogger(), **options)
+        assert summaries == [summary] * len(calls), "every runner's summary reaches the run"
+        return calls
+
+    return run
 
 
 def test_advisory_lock_ids_are_unique() -> None:
@@ -110,50 +141,8 @@ def test_slack_sync_schedule_runs_every_five_minutes_by_default() -> None:
     assert slack_workspace_public_sweep_sync_every_five_minutes.default_status.value == "RUNNING"
 
 
-def test_slack_freshness_sync_runs_priority_cycle(monkeypatch) -> None:
-    calls = []
-
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="test",
-                    conversations_seen=1,
-                    messages_written=2,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_freshness_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
+def test_slack_freshness_sync_runs_priority_cycle(run_stage) -> None:
+    calls = run_stage(run_slack_freshness_sync)
 
     # ONE freshness runner over all four types, not four. Each runner pays a
     # fixed preamble (ensure_slack_tables, the full sync-state read, auth.test,
@@ -161,7 +150,7 @@ def test_slack_freshness_sync_runs_priority_cycle(monkeypatch) -> None:
     # 2026-09-16 that was ~4 minutes per type, so a 5-minute cron ran 8-23
     # minutes and DM landing p95 sat at ~30 minutes. The per-type windows and
     # limits survive as maps the runner applies per priority group.
-    assert len(summaries) == 2
+    assert len(calls) == 2
     freshness = calls[0]
     assert freshness["conversation_types"] == ("im", "mpim", "private_channel", "public_channel")
     assert freshness["freshness_priority"]
@@ -201,114 +190,20 @@ def test_slack_freshness_sync_runs_priority_cycle(monkeypatch) -> None:
     assert freshness["skip_known_errors"] is True
 
 
-def test_slack_freshness_sync_piggybacks_read_state(monkeypatch) -> None:
-    calls = []
+def test_slack_freshness_sync_piggybacks_read_state(run_stage) -> None:
+    calls = run_stage(run_slack_freshness_sync)
 
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="test",
-                    conversations_seen=1,
-                    messages_written=2,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_freshness_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
-
-    assert len(summaries) == 2
+    assert len(calls) == 2
     assert calls[-1]["sync_conversation_info_only"] is True
     assert calls[-1]["conversation_limit"] == 25
 
 
-def _coverage_test_settings() -> Settings:
-    return Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-
-def _record_coverage_runner_calls(monkeypatch) -> list[dict]:
-    calls: list[dict] = []
-
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="test",
-                    conversations_seen=1,
-                    messages_written=2,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    return calls
-
-
-def test_slack_coverage_sync_runs_current_stage(monkeypatch) -> None:
-    calls = _record_coverage_runner_calls(monkeypatch)
-    settings = _coverage_test_settings()
-
+def test_slack_coverage_sync_runs_current_stage(run_stage) -> None:
     # The coverage job fires every 7 minutes, so stages rotate over minute // 7.
     # Fire-slot 1 (minutes 7..13) is the mpim stage.
-    summaries = run_slack_coverage_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-        now=datetime(2026, 4, 24, 17, 7, tzinfo=UTC),
-    )
+    calls = run_stage(run_slack_coverage_sync, now=datetime(2026, 4, 24, 17, 7, tzinfo=UTC))
 
-    assert len(summaries) == 1
+    assert len(calls) == 1
     coverage_call = calls[0]
     assert coverage_call["use_existing_conversations"] is True
     assert coverage_call["conversation_types"] == ("mpim",)
@@ -319,25 +214,17 @@ def test_slack_coverage_sync_runs_current_stage(monkeypatch) -> None:
     # below its oldest one, not from the top again. Forcing full sync
     # on every coverage pass exhausted the rate-limit budget on huge channels
     # before any progress could be recorded.
-    assert coverage_call["settings"] is settings
+    assert coverage_call["settings"] is SETTINGS
     assert coverage_call["settings"].slack_force_full_sync is False
 
 
-def test_slack_coverage_sync_includes_im_backfill_stage(monkeypatch) -> None:
+def test_slack_coverage_sync_includes_im_backfill_stage(run_stage) -> None:
     # IMs (DMs) have no path other than coverage to backfill history that predates
     # the freshness window, so the rotation must include an `im` stage. Fire-slot 5
     # (minutes 35..41) is that stage.
-    calls = _record_coverage_runner_calls(monkeypatch)
-    settings = _coverage_test_settings()
+    calls = run_stage(run_slack_coverage_sync, now=datetime(2026, 4, 24, 17, 35, tzinfo=UTC))
 
-    summaries = run_slack_coverage_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-        now=datetime(2026, 4, 24, 17, 35, tzinfo=UTC),
-    )
-
-    assert len(summaries) == 1
+    assert len(calls) == 1
     coverage_call = calls[0]
     assert coverage_call["conversation_types"] == ("im",)
     assert coverage_call["unconfirmed_start_only"] is True
@@ -345,22 +232,15 @@ def test_slack_coverage_sync_includes_im_backfill_stage(monkeypatch) -> None:
     assert coverage_call["conversation_limit"] == 50
 
 
-def test_slack_coverage_rotation_reaches_every_stage_under_seven_minute_cron(monkeypatch) -> None:
+def test_slack_coverage_rotation_reaches_every_stage_under_seven_minute_cron(run_stage) -> None:
     # Regression: stage selection must rotate across all conversation kinds when
     # driven by the */7 cron. A naive minute % 7 collapses to a single stage (every
     # */7 fire-minute is congruent to 0 mod 7); minute // 7 cycles through them.
-    settings = _coverage_test_settings()
     fire_minutes = [m for m in range(60) if m % 7 == 0]  # 0,7,14,...,56
     seen: set[tuple[tuple[str, ...], bool]] = set()
 
     for minute in fire_minutes:
-        calls = _record_coverage_runner_calls(monkeypatch)
-        run_slack_coverage_sync(
-            settings=settings,
-            warehouse=SimpleNamespace(),
-            logger=_NullLogger(),
-            now=datetime(2026, 4, 24, 17, minute, tzinfo=UTC),
-        )
+        calls = run_stage(run_slack_coverage_sync, now=datetime(2026, 4, 24, 17, minute, tzinfo=UTC))
         seen.add((calls[0]["conversation_types"], calls[0]["archived_only"]))
 
     assert seen == {
@@ -373,42 +253,18 @@ def test_slack_coverage_rotation_reaches_every_stage_under_seven_minute_cron(mon
     }
 
 
-def test_slack_public_sweep_polls_public_channels_regardless_of_membership(monkeypatch) -> None:
+def test_slack_public_sweep_polls_public_channels_regardless_of_membership(run_stage, monkeypatch) -> None:
     # The sweep is the only stage that reaches a public channel Zach is not in
     # once its backfill is complete: the change feed reports only conversations
     # he participates in, and coverage drops a channel the moment its history is
     # marked full. Its per-run limits are the sustained API call rate it adds.
-    calls = []
-
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="public_sweep",
-                    conversations_seen=50,
-                    messages_written=7,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
     monkeypatch.delenv("SLACK_ASSET_SWEEP_HOT_LIMIT", raising=False)
     monkeypatch.delenv("SLACK_ASSET_SWEEP_COLD_LIMIT", raising=False)
     monkeypatch.delenv("SLACK_ASSET_SWEEP_HOT_DAYS", raising=False)
 
-    summaries = run_slack_public_sweep_sync(
-        settings=_coverage_test_settings(),
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
+    calls = run_stage(run_slack_public_sweep_sync)
 
-    assert len(summaries) == 1
+    assert len(calls) == 1
     call = calls[0]
     assert call["sync_public_sweep_only"] is True
     # Thirty polls a run (giving ten calls per pass back to the freshness pass
@@ -454,79 +310,22 @@ def test_slack_public_sweep_runs_in_its_own_lane(monkeypatch) -> None:
     assert captured["postgres_lock_id"] != slack_defs.SLACK_SYNC_POSTGRES_LOCK_ID
 
 
-def test_slack_public_sweep_limits_are_tunable_for_a_catch_up(monkeypatch) -> None:
-    calls = []
-
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return []
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
+def test_slack_public_sweep_limits_are_tunable_for_a_catch_up(run_stage, monkeypatch) -> None:
     monkeypatch.setenv("SLACK_ASSET_SWEEP_HOT_LIMIT", "80")
     monkeypatch.setenv("SLACK_ASSET_SWEEP_COLD_LIMIT", "120")
     monkeypatch.setenv("SLACK_ASSET_SWEEP_HOT_DAYS", "3")
 
-    run_slack_public_sweep_sync(
-        settings=_coverage_test_settings(),
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
+    calls = run_stage(run_slack_public_sweep_sync)
 
     assert calls[0]["sweep_hot_limit"] == 80
     assert calls[0]["sweep_cold_limit"] == 120
     assert calls[0]["sweep_hot_within_days"] == 3
 
 
-def test_slack_metadata_sync_refreshes_one_conversation_type(monkeypatch) -> None:
-    calls = []
+def test_slack_metadata_sync_refreshes_one_conversation_type(run_stage) -> None:
+    calls = run_stage(run_slack_metadata_sync, now=datetime(2026, 4, 24, 17, 15, tzinfo=UTC))
 
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="test",
-                    conversations_seen=1,
-                    messages_written=0,
-                    users_written=1,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_metadata_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-        now=datetime(2026, 4, 24, 17, 15, tzinfo=UTC),
-    )
-
-    assert len(summaries) == 1
+    assert len(calls) == 1
     assert calls[0]["sync_conversations_only"] is True
     assert calls[0]["conversation_types"] == ("mpim",)
     # A bounded slice per run, but wide enough that a resumable walk cycles the
@@ -535,52 +334,10 @@ def test_slack_metadata_sync_refreshes_one_conversation_type(monkeypatch) -> Non
     assert calls[0]["conversation_page_limit"] == 5
 
 
-def test_slack_user_sync_refreshes_all_users_without_messages(monkeypatch) -> None:
-    calls = []
+def test_slack_user_sync_refreshes_all_users_without_messages(run_stage) -> None:
+    calls = run_stage(run_slack_user_sync)
 
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="test",
-                    conversations_seen=0,
-                    messages_written=0,
-                    users_written=1,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_user_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
-
-    assert len(summaries) == 1
+    assert len(calls) == 1
     assert calls[0]["sync_users"] is True
     assert "user_page_limit" not in calls[0]
     assert calls[0]["use_existing_conversations"] is True
@@ -651,52 +408,10 @@ def test_user_sync_lock_wait_seconds_default_and_override(monkeypatch) -> None:
     assert slack_defs._user_sync_lock_wait_seconds() == 600
 
 
-def test_slack_thread_sync_backfills_known_threads_conservatively(monkeypatch) -> None:
-    calls = []
+def test_slack_thread_sync_backfills_known_threads_conservatively(run_stage) -> None:
+    calls = run_stage(run_slack_thread_sync)
 
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="thread_replies",
-                    conversations_seen=1,
-                    messages_written=2,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_thread_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
-
-    assert len(summaries) == 1
+    assert len(calls) == 1
     assert calls[0]["sync_users"] is False
     assert calls[0]["sync_members"] is False
     assert calls[0]["sync_thread_replies_only"] is True
@@ -707,52 +422,10 @@ def test_slack_thread_sync_backfills_known_threads_conservatively(monkeypatch) -
     assert calls[0]["thread_since_days"] == 30
 
 
-def test_slack_thread_backfill_is_bounded_and_yields_to_freshness(monkeypatch) -> None:
-    calls = []
+def test_slack_thread_backfill_is_bounded_and_yields_to_freshness(run_stage) -> None:
+    calls = run_stage(run_slack_thread_backfill_sync)
 
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="thread_replies",
-                    conversations_seen=1,
-                    messages_written=2,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_thread_backfill_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
-
-    assert len(summaries) == 1
+    assert len(calls) == 1
     assert calls[0]["sync_thread_replies_only"] is True
     assert calls[0]["thread_missing_replies_only"] is True
     # The limit bounds calls as well as threads, so one long thread cannot turn
@@ -764,52 +437,10 @@ def test_slack_thread_backfill_is_bounded_and_yields_to_freshness(monkeypatch) -
     assert calls[0]["skip_known_errors"] is True
 
 
-def test_slack_member_sync_refreshes_private_members_conservatively(monkeypatch) -> None:
-    calls = []
+def test_slack_member_sync_refreshes_private_members_conservatively(run_stage) -> None:
+    calls = run_stage(run_slack_member_sync)
 
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="members",
-                    conversations_seen=1,
-                    messages_written=0,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_member_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
-
-    assert len(summaries) == 1
+    assert len(calls) == 1
     assert calls[0]["sync_users"] is False
     assert calls[0]["sync_members"] is False
     assert calls[0]["sync_members_only"] is True
@@ -819,52 +450,10 @@ def test_slack_member_sync_refreshes_private_members_conservatively(monkeypatch)
     assert calls[0]["sync_thread_replies"] is False
 
 
-def test_slack_read_state_sync_refreshes_recent_conversation_info(monkeypatch) -> None:
-    calls = []
+def test_slack_read_state_sync_refreshes_recent_conversation_info(run_stage) -> None:
+    calls = run_stage(run_slack_read_state_sync)
 
-    class FakeRunner:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def sync_all(self):
-            return [
-                SlackSyncSummary(
-                    account="zrl",
-                    team_id="T1",
-                    sync_type="conversation_info",
-                    conversations_seen=1,
-                    messages_written=0,
-                    users_written=0,
-                    files_written=0,
-                )
-            ]
-
-    monkeypatch.setattr(slack_defs, "SlackSyncRunner", FakeRunner)
-    settings = Settings(
-        gmail_accounts=(),
-        gmail_oauth_client_secrets_json=None,
-        gmail_scopes=(),
-        gmail_page_size=500,
-        gmail_include_spam_trash=True,
-        gmail_force_full_sync=False,
-        gmail_full_sync_query=None,
-        gmail_attachment_max_bytes=25 * 1024 * 1024,
-        gmail_attachment_text_max_chars=1_000_000,
-        gmail_attachment_backfill_batch_size=100,
-        slack_accounts=(),
-        slack_page_size=200,
-        slack_lookback_days=14,
-        slack_thread_audit_days=30,
-        slack_force_full_sync=False,
-    )
-
-    summaries = run_slack_read_state_sync(
-        settings=settings,
-        warehouse=SimpleNamespace(),
-        logger=_NullLogger(),
-    )
-
-    assert len(summaries) == 1
+    assert len(calls) == 1
     assert calls[0]["sync_users"] is False
     assert calls[0]["sync_members"] is False
     assert calls[0]["sync_conversation_info_only"] is True

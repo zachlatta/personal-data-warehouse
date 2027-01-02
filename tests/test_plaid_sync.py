@@ -254,10 +254,6 @@ def test_plaid_sync_runner_pulls_all_supported_plaid_products() -> None:
         client_id="client-id",
         secret="secret",
         environment="sandbox",
-        products=("transactions", "investments", "liabilities"),
-        country_codes=("US",),
-        client_name="Personal Data Warehouse",
-        transactions_lookback_days=730,
     )
     warehouse = FakePlaidWarehouse()
 
@@ -313,9 +309,6 @@ def test_plaid_sync_skips_products_not_available_for_item() -> None:
         client_id="client-id",
         secret="secret",
         environment="sandbox",
-        products=("transactions", "investments", "liabilities"),
-        country_codes=("US",),
-        client_name="Personal Data Warehouse",
     )
     warehouse = FakePlaidWarehouse()
 
@@ -349,9 +342,6 @@ def test_plaid_sync_records_product_failure_without_token_leak_and_continues_oth
         client_id="client-id",
         secret="secret",
         environment="sandbox",
-        products=("transactions", "investments", "liabilities"),
-        country_codes=("US",),
-        client_name="Personal Data Warehouse",
     )
     warehouse = FakePlaidWarehouse()
 
@@ -381,9 +371,6 @@ def _plaid_config() -> PlaidConfig:
         client_id="client-id",
         secret="secret",
         environment="sandbox",
-        products=("transactions", "investments", "liabilities"),
-        country_codes=("US",),
-        client_name="Personal Data Warehouse",
     )
 
 
@@ -531,10 +518,6 @@ def _investments_config() -> PlaidConfig:
         client_id="client-id",
         secret="secret",
         environment="sandbox",
-        products=("transactions", "investments", "liabilities"),
-        country_codes=("US",),
-        client_name="Personal Data Warehouse",
-        transactions_lookback_days=730,
     )
 
 
