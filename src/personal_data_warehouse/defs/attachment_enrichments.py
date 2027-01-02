@@ -11,7 +11,6 @@ from dataclasses import dataclass
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -22,7 +21,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
@@ -48,7 +46,7 @@ from personal_data_warehouse.file_attachment_enrichment import (
     FileEnrichmentSource,
     has_file_enrichment_candidate,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -228,15 +226,7 @@ def _definitions(row: AttachmentJob) -> Definitions:
         return row.materialize(context, agent)
 
     job = define_asset_job(f"{row.name}_job", selection=[enrichment])
-
-    @schedule(
-        name=f"{row.name}_hourly",
-        cron_schedule=f"{row.minute} * * * *",
-        job=job,
-        default_status=DefaultScheduleStatus.RUNNING,
-    )
-    def hourly(context):
-        return skip_if_job_active(context, job_name=f"{row.name}_job")
+    hourly = schedule_unless_active(job, f"{row.name}_hourly", f"{row.minute} * * * *")
 
     @sensor(
         name=f"{row.name}_backlog_sensor",

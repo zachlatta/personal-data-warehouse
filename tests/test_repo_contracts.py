@@ -23,6 +23,7 @@ load-bearing and unenforced:
 
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import re
@@ -1557,6 +1558,137 @@ def test_postgres_py_does_not_grow_back() -> None:
         "inherits, as finance_views.py does, and list it in tests/warehouse_source.py. If the code must be in "
         "postgres.py (a table spec, an ensure method), move at least as many lines out in the same change."
     )
+
+
+def test_every_drive_inbox_is_a_row_of_one_table() -> None:
+    """Eighteen modules once repeated the same asset, job and sensor.
+
+    Agent sessions keep their own: their landing worker ingests the same inbox
+    between sensor ticks, and the sensor has to leave it the fresh batches. Alice
+    recordings come from an archive that PDW does not own and never promotes.
+    """
+    from personal_data_warehouse.definitions import defs
+    from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES
+
+    repository = defs().get_repository_def()
+    sources = {*DRIVE_INBOXES, "agent_sessions"}
+    suffix = "_drive_inbox_sensor"
+    assert {s.name.removesuffix(suffix) for s in repository.sensor_defs if s.name.endswith(suffix)} == sources
+    readers = {
+        path.name
+        for path in (SRC_ROOT / "defs").glob("*.py")
+        if re.search(r"DriveIngestRunner|ExportBatchRunner|MergedExportRunner|has_(?:metadata|batches|inbox)", path.read_text())
+    }
+    assert readers == {"drive_inboxes.py", "agent_sessions_drive_ingest.py", "alice_voice_recordings.py"}, (
+        "add a row to DRIVE_INBOXES in defs/drive_inboxes.py instead of a module for one source's inbox"
+    )
+
+
+#: Dagster modules that build the shared attachment runner. Each of the last four
+#: does something the table cannot state as a value: a second pass, a photo's
+#: context, or a provider's own file store.
+ATTACHMENT_RUNNER_MODULES = {
+    "attachment_enrichments.py",
+    "apple_notes_attachment_enrichment.py",
+    "claude_duet_file_enrichment.py",
+    "photo_enrichment.py",
+    "scan_enrichment.py",
+}
+
+
+def test_attachment_enrichment_jobs_are_rows_of_one_table() -> None:
+    """Gmail, WhatsApp and Messages each had a module, for files and for audio."""
+    building = {
+        str(path.relative_to(SRC_ROOT / "defs"))
+        for path in (SRC_ROOT / "defs").glob("*.py")
+        if re.search(r"(?:File|Audio)AttachmentEnrichmentRunner|AudioAttachmentTranscriptionRunner", path.read_text())
+    }
+    assert building == ATTACHMENT_RUNNER_MODULES, (
+        "add a row to ATTACHMENT_JOBS in defs/attachment_enrichments.py instead of a module for one source"
+    )
+    subclasses = {
+        path.name
+        for path in SRC_ROOT.rglob("*.py")
+        if re.search(r"^class \w+\((?:\w+, )*AttachmentEnrichmentRunner\)", path.read_text(), re.M)
+    }
+    assert subclasses == {"file_attachment_enrichment.py", "audio_attachment_enrichment.py"}
+
+
+def test_every_published_session_is_a_row_of_one_table() -> None:
+    """Four Go packages once held the same signed endpoint and the same store.
+
+    Claude's two credentials are not here: the app's own pollers spend them, so
+    they have endpoints that check more than a signature.
+    """
+    sites = "app/internal/sessionpublish/sites.go"
+    serving, creating = set(), set()
+    for path in (REPO_ROOT / "app").rglob("*.go"):
+        name = str(path.relative_to(REPO_ROOT))
+        if path.name.endswith("_test.go") or name.startswith("app/internal/ingestclient/"):
+            continue
+        source = path.read_text(encoding="utf-8")
+        if re.search(r'"/ingest/[\w/-]+/session"', source):
+            serving.add(name)
+        if re.search(r"(?i)CREATE TABLE IF NOT EXISTS\s+\S*_sessions\b", source) or re.search(r"session_token\s+text", source):
+            creating.add(name)
+    message = f"add a Site to {sites} instead of an endpoint and a table for one site"
+    assert serving == {sites}, message
+    assert creating == {sites}, message
+
+
+def _called_names(node: ast.AST) -> set[str]:
+    return {
+        getattr(call.func, "id", getattr(call.func, "attr", ""))
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call)
+    }
+
+
+def test_a_schedule_is_guarded_and_a_plain_guard_is_one_line() -> None:
+    """Thirty-six schedules once repeated the decorator and the same guard.
+
+    A schedule written out by hand must do something more than that guard, and
+    must still have one: test_every_schedule_skips_while_its_own_job_runs runs them.
+    """
+    problems = []
+    for path in sorted((SRC_ROOT / "defs").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if "ScheduleDefinition" in _called_names(tree):
+            problems.append(f"{path.name}: ScheduleDefinition has no guard")
+        for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+            if not any("schedule" in _called_names(decorator) for decorator in function.decorator_list):
+                continue
+            if not _called_names(function) & {"skip_if_job_active", "skip_if_job_in_progress"}:
+                problems.append(f"{path.name}: {function.name} has no guard")
+            only = function.body[0] if len(function.body) == 1 else None
+            if isinstance(only, ast.Return) and getattr(getattr(only.value, "func", None), "id", "") == "skip_if_job_active":
+                problems.append(f"{path.name}: {function.name} repeats schedule_unless_active")
+    assert problems == [], f"declare it with schedule_guards.schedule_unless_active: {problems}"
+
+
+#: Tests that build the warehouse's tables themselves, in seconds rather than
+#: milliseconds. Everywhere else the harness refuses it at run time
+#: (tests/local_test_runtime.py); this is the list of those it lets through.
+#: test_marts_layering.py also builds the production layout, which no template has.
+TESTS_THAT_BUILD_THE_SCHEMA = {
+    "test_screen_timelapse_purge.py": 1,
+    "test_warehouse_templates.py": 1,
+}
+
+
+def test_no_other_test_builds_the_schema_instead_of_cloning_it() -> None:
+    marked, unwrapped = {}, set()
+    for path in sorted((REPO_ROOT / "tests").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        attributes = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
+        if path.name in {"conftest.py", "local_test_runtime.py", "test_local_test_runtime.py"}:
+            continue
+        if count := attributes.count("builds_schema"):
+            marked[path.name] = count
+        if "__wrapped__" in attributes and "provision" in path.read_text(encoding="utf-8"):
+            unwrapped.add(path.name)
+    assert marked == TESTS_THAT_BUILD_THE_SCHEMA, "take the `warehouse` fixture, which clones the template"
+    assert unwrapped == {"test_warehouse_templates.py", "test_marts_layering.py"}, "call the template helper, not the function under it"
 
 
 def test_repo_credentials_works_offline_in_partial_clone_and_catches_outgoing_leaks(tmp_path: Path) -> None:
