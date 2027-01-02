@@ -157,21 +157,28 @@ def test_option_identity_uses_expiry_when_the_document_prints_it():
     assert resolver.key_for(a) != resolver.key_for(b)
 
 
+def _transaction(**fields):
+    defaults = dict(
+        date="2020-03-11",
+        direction="out",
+        ticker="ACME",
+        cusip="",
+        quantity="1",
+        price_per_share="",
+        trade_side="buy",
+        fees="",
+    )
+    return defaults | fields
+
+
 def test_document_trade_entry_classifies_option_contracts():
     entry = document_trade_entry(
-        {
-            "date": "2020-03-11",
-            "description": "ACME 01/17/2025 Call $50.00",
-            "amount": "20.00",
-            "direction": "out",
-            "security_name": "ACME 01/17/2025 Call $50.00",
-            "ticker": "ACME",
-            "cusip": "",
-            "quantity": "1",
-            "price_per_share": "0.20",
-            "trade_side": "buy",
-            "fees": "",
-        }
+        _transaction(
+            description="ACME 01/17/2025 Call $50.00",
+            amount="20.00",
+            security_name="ACME 01/17/2025 Call $50.00",
+            price_per_share="0.20",
+        )
     )
     assert entry is not None
     assert entry["identity"].asset_class == "option"
@@ -183,19 +190,11 @@ def test_document_trade_entry_classifies_option_contracts():
 
 def test_document_option_derives_the_same_per_share_quote_the_statement_uses():
     entry = document_trade_entry(
-        {
-            "date": "2020-03-11",
-            "description": "ACME 01/17/2025 Call $50.00",
-            "amount": "20.00",
-            "direction": "out",
-            "security_name": "ACME 01/17/2025 Call $50.00",
-            "ticker": "ACME",
-            "cusip": "",
-            "quantity": "1",
-            "price_per_share": "",
-            "trade_side": "buy",
-            "fees": "",
-        }
+        _transaction(
+            description="ACME 01/17/2025 Call $50.00",
+            amount="20.00",
+            security_name="ACME 01/17/2025 Call $50.00",
+        )
     )
     assert entry is not None
     assert entry["price"] == D("0.2000")
@@ -205,19 +204,7 @@ def test_document_option_derives_the_same_per_share_quote_the_statement_uses():
 def test_plain_equity_rows_are_not_mistaken_for_options():
     for name in ("Acme Networks", "Callaway Golf", "Putnam Municipal Opportunities", "Alphabet Class C"):
         entry = document_trade_entry(
-            {
-                "date": "2020-03-11",
-                "description": name,
-                "amount": "10.00",
-                "direction": "out",
-                "security_name": name,
-                "ticker": "X",
-                "cusip": "",
-                "quantity": "1",
-                "price_per_share": "10.00",
-                "trade_side": "buy",
-                "fees": "",
-            }
+            _transaction(description=name, amount="10.00", security_name=name, ticker="X", price_per_share="10.00")
         )
         assert entry is not None and entry["identity"].asset_class == "spot", name
 
@@ -248,19 +235,16 @@ def test_plaid_trade_side_maps_only_real_share_movements():
 
 def test_document_trade_entry_reads_statement_trade_detail():
     entry = document_trade_entry(
-        {
-            "date": "2020-03-07",
-            "description": "Bluebox Unsolicited, CUSIP: 333333CC3",
-            "amount": "1.62",
-            "direction": "out",
-            "security_name": "Bluebox",
-            "ticker": "BLUE",
-            "cusip": "333333CC3",
-            "quantity": "0.081234",
-            "price_per_share": "20.00",
-            "trade_side": "buy",
-            "fees": "",
-        }
+        _transaction(
+            date="2020-03-07",
+            description="Bluebox Unsolicited, CUSIP: 333333CC3",
+            amount="1.62",
+            security_name="Bluebox",
+            ticker="BLUE",
+            cusip="333333CC3",
+            quantity="0.081234",
+            price_per_share="20.00",
+        )
     )
     assert entry is not None
     assert entry["side"] == "buy"
@@ -273,19 +257,16 @@ def test_document_trade_entry_reads_statement_trade_detail():
 def test_document_trade_entry_ignores_plain_cash_flows():
     assert (
         document_trade_entry(
-            {
-                "date": "2020-03-03",
-                "description": "ACH Deposit",
-                "amount": "1000.00",
-                "direction": "in",
-                "security_name": "",
-                "ticker": "",
-                "cusip": "",
-                "quantity": "",
-                "price_per_share": "",
-                "trade_side": "",
-                "fees": "",
-            }
+            _transaction(
+                date="2020-03-03",
+                description="ACH Deposit",
+                amount="1000.00",
+                direction="in",
+                security_name="",
+                ticker="",
+                quantity="",
+                trade_side="",
+            )
         )
         is None
     )
@@ -293,19 +274,15 @@ def test_document_trade_entry_ignores_plain_cash_flows():
 
 def test_document_trade_entry_infers_side_from_direction_when_unstated():
     entry = document_trade_entry(
-        {
-            "date": "2021-01-04",
-            "description": "Apple Buy",
-            "amount": "10.00",
-            "direction": "out",
-            "security_name": "Apple",
-            "ticker": "AAPL",
-            "cusip": "",
-            "quantity": "0.1",
-            "price_per_share": "",
-            "trade_side": "",
-            "fees": "",
-        }
+        _transaction(
+            date="2021-01-04",
+            description="Apple Buy",
+            amount="10.00",
+            security_name="Apple",
+            ticker="AAPL",
+            quantity="0.1",
+            trade_side="",
+        )
     )
     assert entry is not None and entry["side"] == "buy"
     # Price is derived only when the statement omitted it, and is marked so.
@@ -315,19 +292,16 @@ def test_document_trade_entry_infers_side_from_direction_when_unstated():
 
 def test_document_trade_entry_preserves_security_transfers_without_inventing_basis():
     entry = document_trade_entry(
-        {
-            "date": "2021-01-04",
-            "description": "ACATS transfer received",
-            "amount": "",
-            "direction": "in",
-            "security_name": "Acme Networks",
-            "ticker": "ACME",
-            "cusip": "111111AA1",
-            "quantity": "10",
-            "price_per_share": "",
-            "trade_side": "transfer_in",
-            "fees": "",
-        }
+        _transaction(
+            date="2021-01-04",
+            description="ACATS transfer received",
+            amount="",
+            direction="in",
+            security_name="Acme Networks",
+            cusip="111111AA1",
+            quantity="10",
+            trade_side="transfer_in",
+        )
     )
     assert entry is not None
     assert entry["side"] == "transfer_in"

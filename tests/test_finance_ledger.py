@@ -694,6 +694,19 @@ def test_pending_row_merges_into_posted_successor_and_reconciles(warehouse):
     assert links == {"z@x.test|tx-p2": "pending_id"}
 
 
+def _investment_transaction(**fields):
+    defaults = dict(
+        investment_transaction_id="itx-buy",
+        name="ACME buy",
+        type="buy",
+        subtype="buy",
+        amount=400.0,
+        quantity=10.0,
+        price=40.0,
+    )
+    return _plaid_investment_transaction_row(**defaults | fields)
+
+
 def test_plaid_investment_transactions_become_signed_ledger_rows(warehouse):
     # Brokerage accounts (cash-management brokerages et al.) report ALL their
     # activity through the investments product; those flows are ledger facts
@@ -702,11 +715,9 @@ def test_plaid_investment_transactions_become_signed_ledger_rows(warehouse):
     warehouse.insert_plaid_investment_transactions(
         [
             _plaid_investment_transaction_row(),  # deposit: -100 = cash in
-            _plaid_investment_transaction_row(
+            _investment_transaction(
                 investment_transaction_id="itx-2",
                 name="FDIC PURCHASE INTO CORE ACCOUNT",
-                type="buy",
-                subtype="buy",
                 amount=100.0,
                 quantity=100.0,
                 price=1.0,
@@ -1527,17 +1538,7 @@ def test_security_trades_dedup_against_the_plaid_overlap(warehouse):
     warehouse.insert_plaid_investment_securities([_security_row()])
     warehouse.insert_plaid_investment_transactions(
         [
-            _plaid_investment_transaction_row(
-                investment_transaction_id="itx-buy",
-                security_id="sec-net",
-                name="ACME buy",
-                type="buy",
-                subtype="buy",
-                quantity=10.0,
-                price=40.0,
-                amount=400.0,
-                transaction_at=_TS,
-            )
+            _investment_transaction(security_id="sec-net", transaction_at=_TS)
         ]
     )
     _seed_document(
@@ -1614,14 +1615,12 @@ def test_crypto_relink_converges_to_the_same_state_as_a_full_replay(warehouse):
     )
     warehouse.insert_plaid_investment_transactions(
         [
-            _plaid_investment_transaction_row(
+            _investment_transaction(
                 account_id="acc-crypto",
                 investment_transaction_id="itx-btc",
                 security_id="sec-btc",
                 name="BTC buy",
-                type="buy",
-                subtype="buy",
-                quantity=0.002143,  # six decimals is all plaid prints
+                quantity=0.002143,
                 price=50000.0,
                 amount=107.152,
                 transaction_at=_TS,
@@ -1777,7 +1776,7 @@ def test_transferred_in_shares_never_invent_a_cost_basis(warehouse):
     warehouse.insert_plaid_investment_securities([_security_row()])
     warehouse.insert_plaid_investment_transactions(
         [
-            _plaid_investment_transaction_row(
+            _investment_transaction(
                 investment_transaction_id="itx-xfer",
                 security_id="sec-net",
                 name="ACME transfer",
@@ -1806,16 +1805,7 @@ def test_position_coverage_surfaces_independent_basis_disagreement(warehouse):
     warehouse.insert_plaid_investment_holdings([_holding_row(cost_basis=450.0)])
     warehouse.insert_plaid_investment_transactions(
         [
-            _plaid_investment_transaction_row(
-                investment_transaction_id="itx-buy",
-                security_id="sec-net",
-                name="ACME buy",
-                type="buy",
-                subtype="buy",
-                quantity=10.0,
-                price=40.0,
-                amount=400.0,
-            )
+            _investment_transaction(security_id="sec-net")
         ]
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
@@ -1910,16 +1900,7 @@ def test_position_coverage_excludes_plaid_cash_securities(warehouse):
     )
     warehouse.insert_plaid_investment_transactions(
         [
-            _plaid_investment_transaction_row(
-                investment_transaction_id="itx-buy",
-                security_id="sec-net",
-                name="ACME buy",
-                type="buy",
-                subtype="buy",
-                quantity=10.0,
-                price=40.0,
-                amount=400.0,
-            )
+            _investment_transaction(security_id="sec-net")
         ]
     )
     FinanceLedgerRunner(warehouse=warehouse, now=_TS).sync()
@@ -1933,16 +1914,7 @@ def test_security_ledger_replays_identically(warehouse):
     warehouse.insert_plaid_investment_securities([_security_row()])
     warehouse.insert_plaid_investment_transactions(
         [
-            _plaid_investment_transaction_row(
-                investment_transaction_id="itx-buy",
-                security_id="sec-net",
-                name="ACME buy",
-                type="buy",
-                subtype="buy",
-                quantity=10.0,
-                price=40.0,
-                amount=400.0,
-            )
+            _investment_transaction(security_id="sec-net")
         ]
     )
     _seed_document(

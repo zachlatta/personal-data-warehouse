@@ -113,6 +113,25 @@ def test_python_readonly_runner_cannot_read_private_plaid_tokens(warehouse: Post
         runner.close()
 
 
+def _plaid_account(**fields):
+    defaults = dict(
+        account="zach@example.com",
+        item_id="item-1",
+        mask="4242",
+        type="credit",
+        subtype="credit card",
+        available_balance=0.0,
+        current_balance=10.0,
+        limit_balance=0.0,
+        iso_currency_code="USD",
+        unofficial_currency_code="",
+        is_removed=0,
+        raw_json={},
+        sync_version=1,
+    )
+    return defaults | fields
+
+
 def test_plaid_rows_and_unrelated_root_finance_relations_both_survive_ensure(warehouse: PostgresWarehouse) -> None:
     warehouse.ensure_plaid_tables()
     warehouse.upsert_plaid_item_token(
@@ -125,25 +144,18 @@ def test_plaid_rows_and_unrelated_root_finance_relations_both_survive_ensure(war
     )
     warehouse.insert_plaid_accounts(
         [
-            {
-                "account": "zach@example.com",
-                "item_id": "item-1",
-                "account_id": "acc-1",
-                "name": "Checking",
-                "official_name": "Plaid Checking",
-                "mask": "0000",
-                "type": "depository",
-                "subtype": "checking",
-                "available_balance": 100.0,
-                "current_balance": 110.0,
-                "limit_balance": 0.0,
-                "iso_currency_code": "USD",
-                "unofficial_currency_code": "",
-                "is_removed": 0,
-                "raw_json": {"account_id": "acc-1"},
-                "synced_at": datetime(2026, 7, 9, 12, tzinfo=UTC),
-                "sync_version": 1,
-            }
+            _plaid_account(
+                account_id="acc-1",
+                name="Checking",
+                official_name="Plaid Checking",
+                mask="0000",
+                type="depository",
+                subtype="checking",
+                available_balance=100.0,
+                current_balance=110.0,
+                raw_json={"account_id": "acc-1"},
+                synced_at=datetime(2026, 7, 9, 12, tzinfo=UTC),
+            )
         ]
     )
 
@@ -176,25 +188,17 @@ def test_plaid_snapshot_reconciliation_tombstones_accounts_and_deletes_absent_ro
     now = datetime(2026, 7, 9, 12, tzinfo=UTC)
 
     def account_row(account_id: str) -> dict:
-        return {
-            "account": "zach@example.com",
-            "item_id": "item-1",
-            "account_id": account_id,
-            "name": "Account",
-            "official_name": "Account",
-            "mask": "0000",
-            "type": "brokerage",
-            "subtype": "brokerage",
-            "available_balance": 0.0,
-            "current_balance": 0.0,
-            "limit_balance": 0.0,
-            "iso_currency_code": "USD",
-            "unofficial_currency_code": "",
-            "is_removed": 0,
-            "raw_json": {"account_id": account_id, "balances": {}},
-            "synced_at": now,
-            "sync_version": 1,
-        }
+        return _plaid_account(
+            account_id=account_id,
+            name="Account",
+            official_name="Account",
+            mask="0000",
+            type="brokerage",
+            subtype="brokerage",
+            current_balance=0.0,
+            raw_json={"account_id": account_id, "balances": {}},
+            synced_at=now,
+        )
 
     def holding_row(account_id: str, security_id: str) -> dict:
         return {
@@ -301,25 +305,13 @@ def _seed_item(warehouse: PostgresWarehouse, item_id: str, *, account_id: str, t
     )
     warehouse.insert_plaid_accounts(
         [
-            {
-                "account": "zach@example.com",
-                "item_id": item_id,
-                "account_id": account_id,
-                "name": "Rewards Card",
-                "official_name": "Rewards Card",
-                "mask": "4242",
-                "type": "credit",
-                "subtype": "credit card",
-                "available_balance": 0.0,
-                "current_balance": 10.0,
-                "limit_balance": 0.0,
-                "iso_currency_code": "USD",
-                "unofficial_currency_code": "",
-                "is_removed": 0,
-                "raw_json": {},
-                "synced_at": now,
-                "sync_version": 1,
-            }
+            _plaid_account(
+                item_id=item_id,
+                account_id=account_id,
+                name="Rewards Card",
+                official_name="Rewards Card",
+                synced_at=now,
+            )
         ]
     )
     warehouse.insert_plaid_transactions(
@@ -427,25 +419,7 @@ def _item_row(item_id: str, *, now: datetime, error: dict | None = None) -> dict
 
 
 def _plaid_account_row(item_id: str, account_id: str, name: str, *, now: datetime) -> dict:
-    return {
-        "account": "zach@example.com",
-        "item_id": item_id,
-        "account_id": account_id,
-        "name": name,
-        "official_name": name,
-        "mask": "4242",
-        "type": "credit",
-        "subtype": "credit card",
-        "available_balance": 0.0,
-        "current_balance": 10.0,
-        "limit_balance": 0.0,
-        "iso_currency_code": "USD",
-        "unofficial_currency_code": "",
-        "is_removed": 0,
-        "raw_json": {},
-        "synced_at": now,
-        "sync_version": 1,
-    }
+    return _plaid_account(item_id=item_id, account_id=account_id, name=name, official_name=name, synced_at=now)
 
 
 def test_plaid_item_health_names_the_broken_item(warehouse: PostgresWarehouse) -> None:

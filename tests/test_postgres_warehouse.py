@@ -5804,6 +5804,18 @@ def test_postgres_replace_slack_conversation_members_tombstones_missing_members(
     ]
 
 
+def _insert_slack_sync_state(warehouse, **fields):
+    defaults = dict(
+        account="zrl",
+        team_id="T1",
+        object_type="conversation",
+        status="ok",
+        error="",
+        sync_version=1,
+    )
+    return warehouse.insert_slack_sync_state(**defaults | fields)
+
+
 def test_postgres_slack_sync_state_preserves_cursor_ts_when_error_write_has_empty_cursor(
     warehouse: PostgresWarehouse,
 ) -> None:
@@ -5812,19 +5824,18 @@ def test_postgres_slack_sync_state_preserves_cursor_ts_when_error_write_has_empt
     key = ("zrl", "T1", "conversation", "C-cursor")
     provision_every_table(warehouse)
 
-    warehouse.insert_slack_sync_state(
+    _insert_slack_sync_state(
+        warehouse,
         account=key[0],
         team_id=key[1],
         object_type=key[2],
         object_id=key[3],
         cursor_ts="1700.0001",
         last_sync_type="messages",
-        status="ok",
-        error="",
         updated_at=first_sync,
-        sync_version=1,
     )
-    warehouse.insert_slack_sync_state(
+    _insert_slack_sync_state(
+        warehouse,
         account=key[0],
         team_id=key[1],
         object_type=key[2],
@@ -5875,27 +5886,20 @@ def test_postgres_member_sync_candidates_prioritize_never_synced_private_channel
             ),
         ]
     )
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
+    _insert_slack_sync_state(
+        warehouse,
         object_type="conversation_members",
         object_id="G2",
         cursor_ts="",
         last_sync_type="members",
-        status="ok",
-        error="",
         updated_at=old_sync,
-        sync_version=1,
     )
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
+    _insert_slack_sync_state(
+        warehouse,
         object_type="conversation_members",
         object_id="C1",
         cursor_ts="",
         last_sync_type="members",
-        status="ok",
-        error="",
         updated_at=newer_sync,
         sync_version=2,
     )
@@ -6144,17 +6148,12 @@ def test_postgres_public_sweep_offers_hot_channels_then_the_least_recently_polle
         ]
     )
     # C-cold-polled was looked at recently; C-cold has never been polled at all.
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
-        object_type="conversation",
+    _insert_slack_sync_state(
+        warehouse,
         object_id="C-cold-polled",
         cursor_ts="1770000000.000003",
         last_sync_type="full",
-        status="ok",
-        error="",
         updated_at=datetime.now(tz=UTC),
-        sync_version=1,
     )
 
     hot_only = warehouse.load_slack_public_sweep_candidate_payloads(
@@ -6208,17 +6207,14 @@ def test_postgres_a_gone_verdict_holds_only_while_the_conversation_is_archived(
         ]
     )
     for conversation_id in ("C-relisted", "C-archived", "G-relisted"):
-        warehouse.insert_slack_sync_state(
-            account="zrl",
-            team_id="T1",
-            object_type="conversation",
+        _insert_slack_sync_state(
+            warehouse,
             object_id=conversation_id,
             cursor_ts="",
             last_sync_type="partial",
             status="gone",
             error="conversations.history failed: channel_not_found",
             updated_at=datetime(2026, 5, 28, tzinfo=UTC),
-            sync_version=1,
         )
 
     swept = warehouse.load_slack_public_sweep_candidate_payloads(
@@ -6246,17 +6242,12 @@ def test_postgres_touch_slack_conversation_sync_state_keeps_the_cursor_and_moves
     # claiming history it did not fetch: the cursor, sync type and status are the
     # sweep's input on the next pass and overwriting them would lose progress.
     provision_every_table(warehouse)
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
-        object_type="conversation",
+    _insert_slack_sync_state(
+        warehouse,
         object_id="C1",
         cursor_ts="1770000000.000009",
         last_sync_type="full",
-        status="ok",
-        error="",
         updated_at=datetime(2026, 4, 24, tzinfo=UTC),
-        sync_version=1,
     )
 
     polled_at = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -6301,17 +6292,14 @@ def test_postgres_touch_slack_conversation_sync_state_keeps_the_cursor_and_moves
     # verdict from an earlier channel_not_found is cleared -- otherwise the
     # tombstone outlives the conversation's return. The cursor and sync type
     # are still preserved.
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
-        object_type="conversation",
+    _insert_slack_sync_state(
+        warehouse,
         object_id="C3",
         cursor_ts="1770000000.000011",
         last_sync_type="partial",
         status="gone",
         error="conversations.history failed: channel_not_found",
         updated_at=datetime(2026, 5, 1, tzinfo=UTC),
-        sync_version=1,
     )
     warehouse.touch_slack_conversation_sync_state(
         account="zrl",
@@ -6344,17 +6332,14 @@ def test_postgres_a_poll_that_answered_clears_a_transient_conversation_error(
     state_error_rows=19. The cursor and sync type are still preserved.
     """
     provision_every_table(warehouse)
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
-        object_type="conversation",
+    _insert_slack_sync_state(
+        warehouse,
         object_id="C-revoked",
         cursor_ts="1770000000.000012",
         last_sync_type="sweep",
         status="error",
         error="conversations.history failed: token_revoked",
         updated_at=datetime(2026, 11, 23, 18, 44, tzinfo=UTC),
-        sync_version=1,
     )
 
     polled_at = datetime(2026, 12, 2, 19, tzinfo=UTC)
@@ -6421,17 +6406,14 @@ def test_postgres_public_sweep_retries_a_failed_channel_before_its_rotation_come
         "C-hot-failed": ("error", "conversations.history failed: token_revoked", now - timedelta(hours=2)),
     }
     for conversation_id, (status, error, updated_at) in states.items():
-        warehouse.insert_slack_sync_state(
-            account="zrl",
-            team_id="T1",
-            object_type="conversation",
+        _insert_slack_sync_state(
+            warehouse,
             object_id=conversation_id,
             cursor_ts="1770000000.000001",
             last_sync_type="sweep",
             status=status,
             error=error,
             updated_at=updated_at,
-            sync_version=1,
         )
 
     swept = warehouse.load_slack_public_sweep_candidate_payloads(
@@ -6700,9 +6682,8 @@ def _insert_sync_state(
     status: str,
     error: str = "",
 ) -> None:
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
+    _insert_slack_sync_state(
+        warehouse,
         object_type=object_type,
         object_id=object_id,
         cursor_ts="",
@@ -6710,7 +6691,6 @@ def _insert_sync_state(
         status=status,
         error=error,
         updated_at=datetime(2026, 5, 19, 12, tzinfo=UTC),
-        sync_version=1,
     )
 
 
@@ -6736,10 +6716,15 @@ def test_slack_sync_state_loads_every_non_thread_row_and_only_the_threads_asked_
         ("thread", "C2:1700.0003"),
     ):
         _insert_sync_state(warehouse, object_type=object_type, object_id=object_id, status="ok")
-    warehouse.insert_slack_sync_state(
-        account="zrl", team_id="T-other", object_type="thread", object_id="C1:1700.0001",
-        cursor_ts="", last_sync_type="thread_replies", status="gone", error="",
-        updated_at=datetime(2026, 5, 19, 12, tzinfo=UTC), sync_version=1,
+    _insert_slack_sync_state(
+        warehouse,
+        team_id="T-other",
+        object_type="thread",
+        object_id="C1:1700.0001",
+        cursor_ts="",
+        last_sync_type="thread_replies",
+        status="gone",
+        updated_at=datetime(2026, 5, 19, 12, tzinfo=UTC),
     )
 
     run_wide = warehouse.load_slack_non_thread_sync_state()
@@ -10645,10 +10630,14 @@ def _poll_every_health_conversation(warehouse: PostgresWarehouse) -> None:
     for account, team_id, conversation_id in warehouse._query(
         "SELECT account, team_id, conversation_id FROM @slack_conversations"
     ):
-        warehouse.insert_slack_sync_state(
-            account=account, team_id=team_id, object_type="conversation", object_id=conversation_id,
-            cursor_ts="1770000000.000001", last_sync_type="partial", status="ok", error="",
-            updated_at=now - timedelta(minutes=1), sync_version=1,
+        _insert_slack_sync_state(
+            warehouse,
+            account=account,
+            team_id=team_id,
+            object_id=conversation_id,
+            cursor_ts="1770000000.000001",
+            last_sync_type="partial",
+            updated_at=now - timedelta(minutes=1),
         )
         warehouse.touch_slack_read_state_sync_state(
             account=account, team_id=team_id, conversation_ids=[conversation_id],
@@ -10772,30 +10761,20 @@ def test_slack_conversation_health_catches_public_channels_discovered_but_never_
             _health_conversation_row("D_QUIET", "im", synced_at=fresh),
         ]
     )
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
-        object_type="conversation",
+    _insert_slack_sync_state(
+        warehouse,
         object_id="C_POLLED",
         cursor_ts="1770000000.000001",
         last_sync_type="full",
-        status="ok",
-        error="",
         updated_at=fresh,
-        sync_version=1,
     )
     for frozen in ("C_FROZEN_A", "C_FROZEN_B"):
-        warehouse.insert_slack_sync_state(
-            account="zrl",
-            team_id="T1",
-            object_type="conversation",
+        _insert_slack_sync_state(
+            warehouse,
             object_id=frozen,
             cursor_ts="1770000000.000001",
             last_sync_type="full",
-            status="ok",
-            error="",
             updated_at=now - timedelta(days=60),
-            sync_version=1,
         )
 
     rows = {
@@ -10887,17 +10866,12 @@ def test_slack_conversation_health_judges_dm_landing_latency(
     )
     # Polling is not this test's subject; every conversation was just polled.
     _poll_every_health_conversation(warehouse)
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
-        object_type="conversation",
+    _insert_slack_sync_state(
+        warehouse,
         object_id="C_SWEPT",
         cursor_ts="1770000000.000001",
         last_sync_type="full",
-        status="ok",
-        error="",
         updated_at=fresh,
-        sync_version=1,
     )
     _landed_slack_messages(
         warehouse,
@@ -11053,17 +11027,13 @@ def test_slack_conversation_health_reports_the_discovery_cursor(
     )
     # Polling is not this test's subject; every conversation was just polled.
     _poll_every_health_conversation(warehouse)
-    warehouse.insert_slack_sync_state(
-        account="zrl",
-        team_id="T1",
+    _insert_slack_sync_state(
+        warehouse,
         object_type="conversation_list",
         object_id="mpim",
         cursor_ts="page12",
         last_sync_type="conversation_refresh",
-        status="ok",
-        error="",
         updated_at=now - timedelta(minutes=5),
-        sync_version=1,
     )
 
     rows = warehouse._query(
@@ -11498,10 +11468,12 @@ def test_slack_conversation_health_judges_every_type_on_how_recently_it_was_poll
         ("D_FORGOTTEN", now - timedelta(days=3)),
         ("G_POLLED", now - timedelta(hours=5)),
     ):
-        warehouse.insert_slack_sync_state(
-            account="zrl", team_id="T1", object_type="conversation", object_id=conversation_id,
-            cursor_ts="1770000000.000001", last_sync_type="partial", status="ok", error="",
-            updated_at=polled, sync_version=1,
+        _insert_slack_sync_state(
+            warehouse,
+            object_id=conversation_id,
+            cursor_ts="1770000000.000001",
+            last_sync_type="partial",
+            updated_at=polled,
         )
     rows = {
         row[0]: row[1:]

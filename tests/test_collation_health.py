@@ -386,6 +386,19 @@ def test_probe_budget_is_bounded(warehouse):
     assert AMCHECK_STATEMENT_TIMEOUT_MS >= PROBE_STATEMENT_TIMEOUT_MS
 
 
+def _finding(**fields):
+    defaults = dict(
+        scope=SCOPE_INDEX,
+        provider="",
+        recorded_version="",
+        actual_version="",
+        dependent_indexes=0,
+        finding=FINDING_OK,
+        detail="",
+    )
+    return CollationFinding(**defaults | fields)
+
+
 def test_amcheck_pass_is_recorded_independently_of_the_count_probe() -> None:
     class FakeWarehouse:
         def __init__(self) -> None:
@@ -401,14 +414,9 @@ def test_amcheck_pass_is_recorded_independently_of_the_count_probe() -> None:
 
     fake = FakeWarehouse()
     collector = CollationHealthCollector(fake, run_amcheck=True)
-    finding = CollationFinding(
+    finding = _finding(
         object_id="index:derived_search.chunks_pkey",
-        scope=SCOPE_INDEX,
         object_name="derived_search.chunks_pkey",
-        provider="",
-        recorded_version="",
-        actual_version="",
-        dependent_indexes=0,
         finding="skipped_large",
         detail="count probe skipped",
     )
@@ -468,17 +476,7 @@ def test_amcheck_rotation_is_bounded_and_prioritizes_failures_never_checked_and_
 
 def test_unvisited_index_retains_its_last_rigorous_result() -> None:
     collector = object.__new__(CollationHealthCollector)
-    finding = CollationFinding(
-        object_id="index:base_gmail.messages_date_idx",
-        scope=SCOPE_INDEX,
-        object_name="base_gmail.messages_date_idx",
-        provider="",
-        recorded_version="",
-        actual_version="",
-        dependent_indexes=0,
-        finding=FINDING_OK,
-        detail="",
-    )
+    finding = _finding(object_id="index:base_gmail.messages_date_idx", object_name="base_gmail.messages_date_idx")
     checked_at = datetime(2026, 8, 24, tzinfo=UTC)
     collector._restore_amcheck(
         finding,
@@ -625,16 +623,9 @@ def test_a_stale_unavailable_row_is_relabelled_on_the_first_run_with_amcheck(war
     name = f"{candidates[0]['index_schema']}.{candidates[0]['index_name']}"
     warehouse.write_collation_health(
         [
-            CollationFinding(
+            _finding(
                 object_id=f"index:{name}",
-                scope=SCOPE_INDEX,
                 object_name=name,
-                provider="",
-                recorded_version="",
-                actual_version="",
-                dependent_indexes=0,
-                finding=FINDING_OK,
-                detail="",
                 amcheck_status="unavailable",
                 amcheck_detail="amcheck extension/function is not installed",
             )
@@ -659,29 +650,15 @@ def test_the_read_view_reads_unavailable_as_a_gap_once_amcheck_exists(warehouse)
     _require_amcheck(warehouse)
     warehouse.write_collation_health(
         [
-            CollationFinding(
+            _finding(
                 object_id="index:base_gmail.messages_pkey",
-                scope=SCOPE_INDEX,
                 object_name="base_gmail.messages_pkey",
-                provider="",
-                recorded_version="",
-                actual_version="",
-                dependent_indexes=0,
-                finding=FINDING_OK,
-                detail="",
                 amcheck_status="unavailable",
                 amcheck_detail="amcheck extension/function is not installed",
             ),
-            CollationFinding(
+            _finding(
                 object_id="index:base_gmail.messages_thread_idx",
-                scope=SCOPE_INDEX,
                 object_name="base_gmail.messages_thread_idx",
-                provider="",
-                recorded_version="",
-                actual_version="",
-                dependent_indexes=0,
-                finding=FINDING_OK,
-                detail="",
                 amcheck_status="error",
                 amcheck_detail="bt_index_check raised",
             ),
@@ -819,14 +796,9 @@ def test_duplicate_key_finding_is_classified_as_failing(warehouse):
 
     warehouse.write_collation_health(
         [
-            CollationFinding(
+            _finding(
                 object_id="index:base_slack.message_reactions_pkey",
-                scope=SCOPE_INDEX,
                 object_name="base_slack.message_reactions_pkey",
-                provider="",
-                recorded_version="",
-                actual_version="",
-                dependent_indexes=0,
                 finding=FINDING_DUPLICATE_KEYS,
                 detail="6622 row(s) beyond the distinct key count",
                 heap_rows=4_412_780,
@@ -1095,18 +1067,7 @@ def test_connections_rolling_peak_decays_after_burst_window_despite_ten_minute_r
 def _heap_finding(name: str = "base_gmail.messages") -> CollationFinding:
     from personal_data_warehouse.collation_health import SCOPE_HEAP
 
-    return CollationFinding(
-        object_id=f"heap:{name}",
-        scope=SCOPE_HEAP,
-        object_name=name,
-        provider="",
-        recorded_version="",
-        actual_version="",
-        dependent_indexes=0,
-        finding=FINDING_OK,
-        detail="",
-        table_name=name,
-    )
+    return _finding(object_id=f"heap:{name}", scope=SCOPE_HEAP, object_name=name, table_name=name)
 
 
 class _HeapCheckWarehouse:
@@ -1306,15 +1267,9 @@ def test_amcheck_classifies_corruption_by_pgcode_and_reads_failing(warehouse) ->
     assert "invariant" not in lp_len_msg.lower()
     assert "corrupt" not in lp_len_msg.lower()
 
-    corrupt_idx = CollationFinding(
+    corrupt_idx = _finding(
         object_id="index:timeline.timeline_events_priority_time_idx",
-        scope=SCOPE_INDEX,
         object_name="timeline.timeline_events_priority_time_idx",
-        provider="",
-        recorded_version="",
-        actual_version="",
-        dependent_indexes=0,
-        finding=FINDING_OK,
         detail="non-unique btree; duplicate-key corroboration is not applicable",
     )
     CollationHealthCollector(
@@ -1337,16 +1292,9 @@ def test_amcheck_classifies_corruption_by_pgcode_and_reads_failing(warehouse) ->
     )
     assert corrupt_heap.amcheck_status == "failed"
 
-    op_error_idx = CollationFinding(
+    op_error_idx = _finding(
         object_id="index:derived_search.some_other_idx",
-        scope=SCOPE_INDEX,
         object_name="derived_search.some_other_idx",
-        provider="",
-        recorded_version="",
-        actual_version="",
-        dependent_indexes=0,
-        finding=FINDING_OK,
-        detail="",
     )
     CollationHealthCollector(
         _ErrorRaisingWarehouse(
@@ -1410,14 +1358,9 @@ def test_partitioned_parent_indexes_are_excluded_and_stale_parent_row_is_pruned(
     # Seed a stale parent index row like derived_search.chunk_vectors_pkey in prod.
     warehouse.write_collation_health(
         [
-            CollationFinding(
+            _finding(
                 object_id=f"index:{parent_index}",
-                scope=SCOPE_INDEX,
                 object_name=parent_index,
-                provider="",
-                recorded_version="",
-                actual_version="",
-                dependent_indexes=0,
                 finding="timeout",
                 detail="canceling statement due to statement timeout",
                 amcheck_status="error",

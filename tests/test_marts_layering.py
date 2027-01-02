@@ -225,6 +225,60 @@ def test_catalog_comments_reach_postgres(warehouse: PostgresWarehouse) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _transcription_run(**fields):
+    defaults = dict(
+        source="apple_voice_memos",
+        account="zach",
+        recording_id="rec-1",
+        provider="assemblyai",
+        status="completed",
+        requested_at=TS,
+        completed_at=TS,
+        sync_version=1,
+    )
+    return _row(VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS, **defaults | fields)
+
+
+def _voice_enrichment(**fields):
+    defaults = dict(
+        source="apple_voice_memos",
+        account="zach",
+        recording_id="rec-1",
+        content_sha256="sha-1",
+        provider="agent",
+        model="m",
+        prompt_version="v2",
+        status="completed",
+        created_at=TS,
+        sync_version=1,
+    )
+    return _row(VOICE_MEMO_ENRICHMENT_COLUMNS, **defaults | fields)
+
+
+def _google_recording(**fields):
+    defaults = dict(
+        table="google_recorder_recordings",
+        account="zach",
+        raw_metadata_json="{}",
+        sync_version=1,
+    )
+    return _row(GOOGLE_RECORDER_RECORDING_COLUMNS, **defaults | fields)
+
+
+def _transcript_segment(**fields):
+    defaults = dict(
+        source="apple_voice_memos",
+        account="zach",
+        recording_id="rec-1",
+        provider="assemblyai",
+        segment_index=0,
+        start_ms=0,
+        created_at=TS,
+        sync_version=1,
+    )
+    return _row(VOICE_MEMO_TRANSCRIPT_SEGMENT_COLUMNS, **defaults | fields)
+
+
 def _seed_voice_memos(wh: PostgresWarehouse) -> None:
     provision_every_table(wh)
 
@@ -264,16 +318,8 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
     newer = datetime(2026, 8, 3, tzinfo=UTC)
     wh.insert_apple_voice_memos_enrichments(
         [
-            _row(
-                VOICE_MEMO_ENRICHMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-1",
-                content_sha256="sha-1",
-                provider="agent",
-                model="m",
+            _voice_enrichment(
                 prompt_version="v1",
-                status="completed",
                 calendar_event_id="cal-old",
                 calendar_confidence=0.4,
                 title="Stale title",
@@ -282,18 +328,8 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
                 participants_json='["a"]',
                 action_items_json="[]",
                 created_at=older,
-                sync_version=1,
             ),
-            _row(
-                VOICE_MEMO_ENRICHMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-1",
-                content_sha256="sha-1",
-                provider="agent",
-                model="m",
-                prompt_version="v2",
-                status="completed",
+            _voice_enrichment(
                 calendar_event_id="cal-1",
                 calendar_confidence=0.9,
                 title="Quarterly planning",
@@ -304,15 +340,9 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
                 created_at=newer,
                 sync_version=2,
             ),
-            _row(
-                VOICE_MEMO_ENRICHMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
+            _voice_enrichment(
                 recording_id="rec-2",
                 content_sha256="sha-2",
-                provider="agent",
-                model="m",
-                prompt_version="v2",
                 status="error",
                 error="boom",
                 title="Never use me",
@@ -323,46 +353,24 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
     )
     wh.insert_apple_voice_memos_transcription_runs(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
+            _transcription_run(
                 recording_id="rec-2",
                 content_sha256="sha-2",
-                provider="assemblyai",
                 provider_transcript_id="tid-2",
-                status="completed",
                 transcript_text="run transcript",
-                requested_at=TS,
-                completed_at=TS,
-                sync_version=1,
             )
         ]
     )
     wh.insert_apple_voice_memos_transcript_segments(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPT_SEGMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-1",
-                provider="assemblyai",
+            _transcript_segment(
                 provider_transcript_id="tid-1",
-                segment_index=0,
                 speaker_label="A",
-                start_ms=0,
                 end_ms=1000,
                 confidence=0.9,
                 text="hello",
-                created_at=TS,
-                sync_version=1,
             ),
-            _row(
-                VOICE_MEMO_TRANSCRIPT_SEGMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-1",
-                provider="assemblyai",
+            _transcript_segment(
                 provider_transcript_id="tid-1",
                 segment_index=1,
                 speaker_label="B",
@@ -370,8 +378,6 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
                 end_ms=61000,
                 confidence=0.9,
                 text="goodbye",
-                created_at=TS,
-                sync_version=1,
             ),
         ]
     )
@@ -396,10 +402,7 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
     )
     wh.insert_google_recorder_recordings(
         [
-            _row(
-                GOOGLE_RECORDER_RECORDING_COLUMNS,
-                table="google_recorder_recordings",
-                account="zach",
+            _google_recording(
                 recording_id="pixel-1",
                 device="pichu",
                 title="Jan 15 at 1:23 PM",
@@ -413,9 +416,7 @@ def _seed_voice_memos(wh: PostgresWarehouse) -> None:
                 content_sha256="sha-pixel-1",
                 storage_backend="google_drive",
                 storage_file_id="drive-pixel-1",
-                raw_metadata_json="{}",
                 ingested_at=TS,
-                sync_version=1,
             )
         ]
     )
@@ -444,10 +445,7 @@ def test_voice_memo_mart_drops_a_pixel_copy_of_an_iphone_memo(
     _seed_voice_memos(warehouse)
     warehouse.insert_google_recorder_recordings(
         [
-            _row(
-                GOOGLE_RECORDER_RECORDING_COLUMNS,
-                table="google_recorder_recordings",
-                account="zach",
+            _google_recording(
                 recording_id="pixel-copy-of-rec-1",
                 device="pichu",
                 title="Copied from the iPhone",
@@ -460,9 +458,7 @@ def test_voice_memo_mart_drops_a_pixel_copy_of_an_iphone_memo(
                 content_sha256="sha-1",
                 storage_backend="google_drive",
                 storage_file_id="drive-pixel-copy",
-                raw_metadata_json="{}",
                 ingested_at=TS,
-                sync_version=1,
             )
         ]
     )
@@ -486,10 +482,7 @@ def test_voice_memo_mart_keeps_the_first_copy_of_identical_audio_whatever_its_so
     earlier = TS - timedelta(days=1)
     warehouse.insert_google_recorder_recordings(
         [
-            _row(
-                GOOGLE_RECORDER_RECORDING_COLUMNS,
-                table="google_recorder_recordings",
-                account="zach",
+            _google_recording(
                 recording_id=recording_id,
                 device="pichu",
                 title="Pixel recording",
@@ -502,9 +495,7 @@ def test_voice_memo_mart_keeps_the_first_copy_of_identical_audio_whatever_its_so
                 content_sha256=sha,
                 storage_backend="google_drive",
                 storage_file_id=f"drive-{recording_id}",
-                raw_metadata_json="{}",
                 ingested_at=earlier,
-                sync_version=1,
             )
             for recording_id, sha in (("pixel-first-copy-of-rec-2", "sha-2"), ("pixel-unhashed", ""))
         ]
@@ -532,10 +523,7 @@ def test_voice_memo_mart_never_collapses_two_empty_recordings(
     empty_sha = hashlib.sha256(b"").hexdigest()
     warehouse.insert_google_recorder_recordings(
         [
-            _row(
-                GOOGLE_RECORDER_RECORDING_COLUMNS,
-                table="google_recorder_recordings",
-                account="zach",
+            _google_recording(
                 recording_id=recording_id,
                 device="pichu",
                 title="Empty",
@@ -546,9 +534,7 @@ def test_voice_memo_mart_never_collapses_two_empty_recordings(
                 content_type="audio/mp4",
                 size_bytes=0,
                 content_sha256=empty_sha,
-                raw_metadata_json="{}",
                 ingested_at=TS,
-                sync_version=1,
             )
             for recording_id in ("empty-a", "empty-b")
         ]
@@ -600,17 +586,12 @@ def _screenshot(wh: PostgresWarehouse, device: str, captured_at: datetime, file_
 def _pixel_recording(wh: PostgresWarehouse, recording_id: str, recorded_at: datetime) -> None:
     wh.insert_google_recorder_recordings(
         [
-            _row(
-                GOOGLE_RECORDER_RECORDING_COLUMNS,
-                table="google_recorder_recordings",
-                account="zach",
+            _google_recording(
                 recording_id=recording_id,
                 device="pichu",
                 recorded_at=recorded_at,
                 content_sha256=f"sha-{recording_id}",
-                raw_metadata_json="{}",
                 ingested_at=TS,
-                sync_version=1,
             )
         ]
     )
@@ -738,38 +719,23 @@ def test_voice_memo_mart_surfaces_a_second_sources_transcript_and_summary(
     _seed_voice_memos(warehouse)
     warehouse.insert_apple_voice_memos_transcription_runs(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
+            _transcription_run(
                 source="alice_voice_recordings",
-                account="zach",
                 recording_id="alice-1",
                 content_sha256="sha-3",
-                provider="assemblyai",
-                status="completed",
                 transcript_text="alice run transcript",
-                requested_at=TS,
-                completed_at=TS,
-                sync_version=1,
             )
         ]
     )
     warehouse.insert_apple_voice_memos_enrichments(
         [
-            _row(
-                VOICE_MEMO_ENRICHMENT_COLUMNS,
+            _voice_enrichment(
                 source="alice_voice_recordings",
-                account="zach",
                 recording_id="alice-1",
                 content_sha256="sha-3",
-                provider="agent",
-                model="m",
-                prompt_version="v2",
-                status="completed",
                 title="Morning walk debrief",
                 transcript="alice enriched transcript",
                 summary="alice summary",
-                created_at=TS,
-                sync_version=1,
             )
         ]
     )
@@ -806,18 +772,7 @@ def test_derived_voice_tables_are_keyed_by_source(
     ):
         warehouse.insert_apple_voice_memos_transcription_runs(
             [
-                _row(
-                    VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
-                    source=source,
-                    account="zach",
-                    recording_id="shared-id",
-                    provider="assemblyai",
-                    status="completed",
-                    transcript_text=text,
-                    requested_at=TS,
-                    completed_at=TS,
-                    sync_version=1,
-                )
+                _transcription_run(source=source, recording_id="shared-id", transcript_text=text)
             ]
         )
     rows = warehouse._query(
@@ -855,20 +810,11 @@ def test_voice_memo_marts_name_the_speech_model_that_transcribed_each_recording(
     _seed_voice_memos(warehouse)
     warehouse.insert_apple_voice_memos_transcription_runs(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-1",
+            _transcription_run(
                 content_sha256="sha-1",
-                provider="assemblyai",
                 provider_transcript_id="tid-1",
                 model="universal-3-5-pro",
-                status="completed",
                 transcript_text="run transcript",
-                requested_at=TS,
-                completed_at=TS,
-                sync_version=1,
             )
         ]
     )
@@ -894,20 +840,7 @@ def test_a_segment_from_a_superseded_transcript_does_not_borrow_the_new_runs_mod
     _seed_voice_memos(warehouse)
     warehouse.insert_apple_voice_memos_transcription_runs(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-1",
-                content_sha256="sha-1",
-                provider="assemblyai",
-                provider_transcript_id="tid-newer",
-                model="universal-3-5-pro",
-                status="completed",
-                requested_at=TS,
-                completed_at=TS,
-                sync_version=1,
-            )
+            _transcription_run(content_sha256="sha-1", provider_transcript_id="tid-newer", model="universal-3-5-pro")
         ]
     )
     segments = _dicts(warehouse, "marts_voice_memos_transcript_segments", "recording_id, segment_index")
@@ -961,20 +894,12 @@ def test_replacing_a_recordings_segments_drops_the_superseded_transcripts_segmen
         provider="assemblyai",
         provider_transcript_id="tid-new",
         rows=[
-            _row(
-                VOICE_MEMO_TRANSCRIPT_SEGMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-1",
-                provider="assemblyai",
+            _transcript_segment(
                 provider_transcript_id="tid-new",
-                segment_index=0,
                 speaker_label="C",
-                start_ms=0,
                 end_ms=500,
                 confidence=0.95,
                 text="fresh",
-                created_at=TS,
                 sync_version=2,
             )
         ],
@@ -1011,15 +936,9 @@ def test_a_recording_transcribed_again_after_its_enrichment_is_enriched_again(
     def transcribe(completed_at: datetime) -> None:
         warehouse.insert_apple_voice_memos_transcription_runs(
             [
-                _row(
-                    VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
-                    source="apple_voice_memos",
-                    account="zach",
-                    recording_id="rec-1",
+                _transcription_run(
                     content_sha256="sha-1",
-                    provider="assemblyai",
                     provider_transcript_id="tid-1",
-                    status="completed",
                     transcript_text="run transcript",
                     requested_at=completed_at,
                     completed_at=completed_at,
@@ -1116,16 +1035,10 @@ def test_calendar_voice_memo_views_cover_every_voice_source(
     _seed_voice_memos(warehouse)
     warehouse.insert_apple_voice_memos_enrichments(
         [
-            _row(
-                VOICE_MEMO_ENRICHMENT_COLUMNS,
+            _voice_enrichment(
                 source=source,
-                account="zach",
                 recording_id=recording_id,
                 content_sha256=sha,
-                provider="agent",
-                model="m",
-                prompt_version="v2",
-                status="completed",
                 calendar_event_id=event_id,
                 calendar_confidence=confidence,
                 title=f"{source} title",
@@ -1133,8 +1046,6 @@ def test_calendar_voice_memo_views_cover_every_voice_source(
                 summary=f"{source} summary",
                 participants_json="[]",
                 action_items_json="[]",
-                created_at=TS,
-                sync_version=1,
             )
             for source, recording_id, sha, event_id, confidence in (
                 ("google_recorder", "pixel-1", "sha-pixel-1", "cal-1", 0.8),
@@ -1227,19 +1138,13 @@ def _landed_memo(
         return
     wh.insert_apple_voice_memos_transcription_runs(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
+            _transcription_run(
                 recording_id=recording_id,
                 content_sha256=f"sha-{recording_id}",
-                provider="assemblyai",
                 provider_transcript_id=f"tid-{recording_id}",
-                status="completed",
                 transcript_text="hello",
                 requested_at=arrived,
                 completed_at=arrived + timedelta(seconds=landing_seconds),
-                sync_version=1,
             )
         ]
     )
@@ -1286,10 +1191,7 @@ def _landed_pixel_memo(
     recorded = ended - timedelta(seconds=duration_seconds)
     wh.insert_google_recorder_recordings(
         [
-            _row(
-                GOOGLE_RECORDER_RECORDING_COLUMNS,
-                table="google_recorder_recordings",
-                account="zach",
+            _google_recording(
                 recording_id=recording_id,
                 filename=f"{recording_id}.m4a",
                 content_type="audio/mp4",
@@ -1297,9 +1199,7 @@ def _landed_pixel_memo(
                 size_bytes=1000,
                 recorded_at=recorded,
                 duration_seconds=duration_seconds,
-                raw_metadata_json="{}",
                 ingested_at=ended + timedelta(seconds=upload_seconds),
-                sync_version=1,
             )
         ]
     )
@@ -1307,19 +1207,14 @@ def _landed_pixel_memo(
         return
     wh.insert_apple_voice_memos_transcription_runs(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
+            _transcription_run(
                 source="google_recorder",
-                account="zach",
                 recording_id=recording_id,
                 content_sha256=f"sha-{recording_id}",
-                provider="assemblyai",
                 provider_transcript_id=f"tid-{recording_id}",
-                status="completed",
                 transcript_text="hello",
                 requested_at=ended + timedelta(seconds=upload_seconds),
                 completed_at=ended + timedelta(seconds=transcript_seconds),
-                sync_version=1,
             )
         ]
     )
@@ -1451,6 +1346,33 @@ def test_voice_memo_landing_health_keeps_a_quiet_source_with_its_last_active_wee
     assert pixel["last_active_pdw_landing_p50_seconds"] is None
 
 
+def _whatsapp_message(**fields):
+    defaults = dict(
+        account="zach",
+        chat_id="123@g.us",
+        message_id="w-sentinel",
+        sender_jid="15550002222@s.whatsapp.net",
+        message_kind="text",
+        ingested_at=TS,
+        sync_version=1,
+    )
+    return _row(WHATSAPP_MESSAGE_COLUMNS, **defaults | fields)
+
+
+def _apple_message(**fields):
+    defaults = dict(
+        account="zach",
+        message_id="m-sentinel",
+        message_rowid=3,
+        handle_id="h1",
+        service="iMessage",
+        body_text="never read, never delivered, no send time",
+        ingested_at=TS,
+        sync_version=1,
+    )
+    return _row(APPLE_MESSAGE_COLUMNS, **defaults | fields)
+
+
 def _seed_messages(wh: PostgresWarehouse) -> None:
     provision_every_table(wh)
 
@@ -1523,35 +1445,23 @@ def _seed_messages(wh: PostgresWarehouse) -> None:
     )
     wh.insert_apple_messages(
         [
-            _row(
-                APPLE_MESSAGE_COLUMNS,
-                account="zach",
+            _apple_message(
                 message_id="m1",
                 message_rowid=1,
-                handle_id="h1",
-                service="iMessage",
                 body_text="hi there",
                 body_source="text",
                 body_decode_status="ok",
                 is_from_me=0,
                 message_at=TS,
-                ingested_at=TS,
-                sync_version=1,
             ),
-            _row(
-                APPLE_MESSAGE_COLUMNS,
-                account="zach",
+            _apple_message(
                 message_id="m2",
                 message_rowid=2,
-                handle_id="h1",
-                service="iMessage",
                 body_text="sounds good",
                 body_source="text",
                 body_decode_status="ok",
                 is_from_me=1,
                 message_at=TS,
-                ingested_at=TS,
-                sync_version=1,
             ),
         ]
     )
@@ -1593,24 +1503,14 @@ def _seed_messages(wh: PostgresWarehouse) -> None:
     )
     wh.insert_whatsapp_messages(
         [
-            _row(
-                WHATSAPP_MESSAGE_COLUMNS,
-                account="zach",
-                chat_id="123@g.us",
+            _whatsapp_message(
                 message_id="w1",
-                sender_jid="15550002222@s.whatsapp.net",
                 push_name="Group Member One",
                 is_from_me=0,
                 body_text="see you soon",
-                message_kind="text",
                 message_at=TS,
-                ingested_at=TS,
-                sync_version=1,
             ),
-            _row(
-                WHATSAPP_MESSAGE_COLUMNS,
-                account="zach",
-                chat_id="123@g.us",
+            _whatsapp_message(
                 message_id="w2",
                 sender_jid="15550003333@s.whatsapp.net",
                 push_name="Group Member Two",
@@ -1619,8 +1519,6 @@ def _seed_messages(wh: PostgresWarehouse) -> None:
                 media_type="audio/ogg",
                 quoted_message_id="w1",
                 message_at=TS,
-                ingested_at=TS,
-                sync_version=1,
             ),
         ]
     )
@@ -1695,35 +1593,12 @@ def test_unified_messages_mart_reports_every_sentinel_timestamp_as_null(
     _seed_messages(warehouse)
     warehouse.insert_apple_messages(
         [
-            _row(
-                APPLE_MESSAGE_COLUMNS,
-                account="zach",
-                message_id="m-sentinel",
-                message_rowid=3,
-                handle_id="h1",
-                service="iMessage",
-                body_text="never read, never delivered, no send time",
-                is_from_me=0,
-                # every timestamp left at the epoch default
-                ingested_at=TS,
-                sync_version=1,
-            )
+            _apple_message(is_from_me=0)
         ]
     )
     warehouse.insert_whatsapp_messages(
         [
-            _row(
-                WHATSAPP_MESSAGE_COLUMNS,
-                account="zach",
-                chat_id="123@g.us",
-                message_id="w-sentinel",
-                sender_jid="15550002222@s.whatsapp.net",
-                is_from_me=0,
-                body_text="never edited",
-                message_kind="text",
-                ingested_at=TS,
-                sync_version=1,
-            )
+            _whatsapp_message(is_from_me=0, body_text="never edited")
         ]
     )
 
@@ -1773,17 +1648,7 @@ def test_apple_messages_view_reports_every_sentinel_timestamp_as_null(
     _seed_messages(warehouse)
     warehouse.insert_apple_messages(
         [
-            _row(
-                APPLE_MESSAGE_COLUMNS,
-                account="zach",
-                message_id="m-sentinel",
-                message_rowid=3,
-                handle_id="h1",
-                service="iMessage",
-                body_text="never read, never delivered, no send time",
-                ingested_at=TS,
-                sync_version=1,
-            ),
+            _apple_message(),
             _row(
                 APPLE_MESSAGE_COLUMNS,
                 account="zach",
@@ -1842,30 +1707,8 @@ def test_whatsapp_messages_view_reports_sentinel_timestamps_as_null(
     _seed_messages(warehouse)
     warehouse.insert_whatsapp_messages(
         [
-            _row(
-                WHATSAPP_MESSAGE_COLUMNS,
-                account="zach",
-                chat_id="123@g.us",
-                message_id="w-sentinel",
-                sender_jid="15550002222@s.whatsapp.net",
-                body_text="never edited, no send time",
-                message_kind="text",
-                ingested_at=TS,
-                sync_version=1,
-            ),
-            _row(
-                WHATSAPP_MESSAGE_COLUMNS,
-                account="zach",
-                chat_id="123@g.us",
-                message_id="w-edited",
-                sender_jid="15550002222@s.whatsapp.net",
-                body_text="edited",
-                message_kind="text",
-                message_at=TS,
-                edited_at=TS,
-                ingested_at=TS,
-                sync_version=1,
-            ),
+            _whatsapp_message(body_text="never edited, no send time"),
+            _whatsapp_message(message_id="w-edited", body_text="edited", message_at=TS, edited_at=TS),
         ]
     )
 
@@ -1988,20 +1831,11 @@ def test_voice_memo_mart_reports_every_sentinel_timestamp_as_null(
     )
     warehouse.insert_apple_voice_memos_enrichments(
         [
-            _row(
-                VOICE_MEMO_ENRICHMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
+            _voice_enrichment(
                 recording_id="rec-undated",
                 content_sha256="sha-4",
-                provider="agent",
-                model="m",
                 prompt_version="v1",
-                status="completed",
                 title="No meeting window",
-                # start_at / end_at left at the epoch default
-                created_at=TS,
-                sync_version=1,
             )
         ]
     )
@@ -2020,34 +1854,12 @@ def test_voice_memo_mart_reports_every_sentinel_timestamp_as_null(
     )
     warehouse.insert_google_recorder_recordings(
         [
-            _row(
-                GOOGLE_RECORDER_RECORDING_COLUMNS,
-                table="google_recorder_recordings",
-                account="zach",
-                recording_id="pixel-undated",
-                filename="undated.m4a",
-                content_sha256="sha-6",
-                raw_metadata_json="{}",
-                # recorded_at and ingested_at left at the epoch default
-                sync_version=1,
-            )
+            _google_recording(recording_id="pixel-undated", filename="undated.m4a", content_sha256="sha-6")
         ]
     )
     warehouse.insert_apple_voice_memos_transcript_segments(
         [
-            _row(
-                VOICE_MEMO_TRANSCRIPT_SEGMENT_COLUMNS,
-                source="apple_voice_memos",
-                account="zach",
-                recording_id="rec-undated",
-                provider="assemblyai",
-                segment_index=0,
-                start_ms=5000,
-                end_ms=6000,
-                text="who knows when",
-                created_at=TS,
-                sync_version=1,
-            )
+            _transcript_segment(recording_id="rec-undated", start_ms=5000, end_ms=6000, text="who knows when")
         ]
     )
 
@@ -3115,14 +2927,7 @@ def test_enrichment_failures_against_an_older_transcript_do_not_block_a_new_one(
     def fail(at: datetime, attempt: int) -> None:
         warehouse.insert_apple_voice_memos_enrichments(
             [
-                _row(
-                    VOICE_MEMO_ENRICHMENT_COLUMNS,
-                    source="apple_voice_memos",
-                    account="zach",
-                    recording_id="rec-1",
-                    content_sha256="sha-1",
-                    provider="agent",
-                    model="m",
+                _voice_enrichment(
                     prompt_version=f"failed-{at.isoformat()}-{attempt}",
                     status="error",
                     error="boom",
@@ -3135,15 +2940,9 @@ def test_enrichment_failures_against_an_older_transcript_do_not_block_a_new_one(
     def transcribe(completed_at: datetime) -> None:
         warehouse.insert_apple_voice_memos_transcription_runs(
             [
-                _row(
-                    VOICE_MEMO_TRANSCRIPTION_RUN_COLUMNS,
-                    source="apple_voice_memos",
-                    account="zach",
-                    recording_id="rec-1",
+                _transcription_run(
                     content_sha256="sha-1",
-                    provider="assemblyai",
                     provider_transcript_id="tid-1",
-                    status="completed",
                     transcript_text="run transcript",
                     requested_at=completed_at,
                     completed_at=completed_at,

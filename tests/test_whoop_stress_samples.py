@@ -279,6 +279,17 @@ def test_missing_anchor_or_null_graph_or_bad_label_returns_no_rows() -> None:
     assert r3.rows == [] and r3.skip_reason == "unparseable_label"
 
 
+def _stress_row(**fields):
+    defaults = dict(
+        account=ACCOUNT,
+        kind="stress",
+        doc_key="2026-11-28",
+        collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
+        synced_at=SYNCED_AT,
+    )
+    return document_to_row(**defaults | fields)
+
+
 def test_insert_document_materializes_and_replaces_stress_samples_and_mart_view(
     warehouse: PostgresWarehouse, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -297,14 +308,7 @@ def test_insert_document_materializes_and_replaces_stress_samples_and_mart_view(
     )
     warehouse.insert_whoop_private_documents(
         [
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
-                doc_key="2026-11-28",
-                payload=doc_v1,
-                collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
-                synced_at=SYNCED_AT,
-            )
+            _stress_row(payload=doc_v1)
         ]
     )
 
@@ -337,14 +341,7 @@ def test_insert_document_materializes_and_replaces_stress_samples_and_mart_view(
     )
     warehouse.insert_whoop_private_documents(
         [
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
-                doc_key="2026-11-28",
-                payload=doc_v2,
-                collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
-                synced_at=SYNCED_AT + timedelta(minutes=5),
-            )
+            _stress_row(payload=doc_v2, synced_at=SYNCED_AT + timedelta(minutes=5))
         ]
     )
 
@@ -358,13 +355,10 @@ def test_insert_document_materializes_and_replaces_stress_samples_and_mart_view(
     with caplog.at_level(logging.WARNING):
         warehouse.insert_whoop_private_documents(
             [
-                document_to_row(
-                    account=ACCOUNT,
-                    kind="stress",
+                _stress_row(
                     doc_key="2026-11-29",
                     payload={"extended24_hour_graph": None},
                     collected_at=datetime(2026, 11, 29, 0, 0, tzinfo=UTC),
-                    synced_at=SYNCED_AT,
                 )
             ]
         )
@@ -394,14 +388,7 @@ def test_a_stress_answer_without_a_graph_keeps_the_stored_day(
     for payload, synced_at in ((good, SYNCED_AT), (answer, asked_again)):
         warehouse.insert_whoop_private_documents(
             [
-                document_to_row(
-                    account=ACCOUNT,
-                    kind="stress",
-                    doc_key="2026-11-28",
-                    payload=payload,
-                    collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
-                    synced_at=synced_at,
-                )
+                _stress_row(payload=payload, synced_at=synced_at)
             ]
         )
 
@@ -433,21 +420,11 @@ def test_backfill_is_idempotent_and_rebuilds_from_stored_documents(
     warehouse._insert_rows(
         "whoop_private_documents",
         [
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
-                doc_key="2026-11-28",
-                payload=doc_ok,
-                collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
-                synced_at=SYNCED_AT,
-            ),
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
+            _stress_row(payload=doc_ok),
+            _stress_row(
                 doc_key="2026-11-29",
                 payload=doc_empty,
                 collected_at=datetime(2026, 11, 29, 0, 0, tzinfo=UTC),
-                synced_at=SYNCED_AT,
             ),
         ],
         (
@@ -501,14 +478,7 @@ def test_backfill_cli_entry_point_builds_its_warehouse_and_prints_the_summary(
     warehouse._insert_rows(
         "whoop_private_documents",
         [
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
-                doc_key="2026-11-28",
-                payload=doc_ok,
-                collected_at=datetime(2026, 11, 28, 0, 0, tzinfo=UTC),
-                synced_at=SYNCED_AT,
-            )
+            _stress_row(payload=doc_ok)
         ],
         ("account", "kind", "doc_key", "collected_at", "raw_json", "synced_at", "sync_version"),
     )
@@ -569,33 +539,21 @@ def test_in_progress_day_overlap_does_not_steal_or_delete_previous_day_rows(
     )
     warehouse.insert_whoop_private_documents(
         [
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
-                doc_key="2026-11-30",
-                payload=day1,
-                collected_at=datetime(2026, 11, 30, 0, 0, tzinfo=UTC),
-                synced_at=SYNCED_AT,
-            )
+            _stress_row(doc_key="2026-11-30", payload=day1, collected_at=datetime(2026, 11, 30, 0, 0, tzinfo=UTC))
         ]
     )
     warehouse.insert_whoop_private_documents(
         [
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
+            _stress_row(
                 doc_key="2026-12-01",
                 payload=day2_early,
                 collected_at=datetime(2026, 12, 1, 0, 0, tzinfo=UTC),
-                synced_at=SYNCED_AT,
             )
         ]
     )
     warehouse.insert_whoop_private_documents(
         [
-            document_to_row(
-                account=ACCOUNT,
-                kind="stress",
+            _stress_row(
                 doc_key="2026-12-01",
                 payload=day2_later,
                 collected_at=datetime(2026, 12, 1, 0, 0, tzinfo=UTC),

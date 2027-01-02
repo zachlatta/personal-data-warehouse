@@ -572,14 +572,24 @@ def test_attachment_parts_from_message_finds_real_attachment_parts() -> None:
     assert [part["partId"] for part in parts] == ["2", "3"]
 
 
+def _gmail_message(**fields):
+    return dict(id="gmail-id", threadId="thread-id", historyId="42", internalDate="1713875400000") | fields
+
+
+def _attachment_rows(**fields):
+    defaults = dict(
+        account="zach@example.com",
+        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
+        max_bytes=100,
+        text_max_chars=100,
+    )
+    return attachment_rows_for_message(**defaults | fields)
+
+
 def test_attachment_rows_for_message_extracts_inline_text_attachment() -> None:
     content = b"attachment body"
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "2",
@@ -590,17 +600,9 @@ def test_attachment_rows_for_message_extracts_inline_text_attachment() -> None:
                 }
             ]
         },
-    }
-
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
-        service=FakeGmailAttachmentService({}),
-        message=message,
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
-        existing_keys=set(),
-        max_bytes=100,
-        text_max_chars=100,
     )
+
+    rows = _attachment_rows(service=FakeGmailAttachmentService({}), message=message, existing_keys=set())
 
     assert len(rows) == 1
     row = rows[0]
@@ -618,12 +620,8 @@ def test_attachment_rows_for_message_extracts_inline_text_attachment() -> None:
 
 def test_attachment_rows_for_message_fetches_attachment_id_content() -> None:
     service = FakeGmailAttachmentService({"att-1": b"<p>Attachment <b>HTML</b></p>"})
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "2",
@@ -633,17 +631,9 @@ def test_attachment_rows_for_message_fetches_attachment_id_content() -> None:
                 }
             ]
         },
-    }
-
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
-        service=service,
-        message=message,
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
-        existing_keys=set(),
-        max_bytes=100,
-        text_max_chars=100,
     )
+
+    rows = _attachment_rows(service=service, message=message, existing_keys=set())
 
     assert service.requests == [("me", "gmail-id", "att-1")]
     assert rows[0]["text_extraction_status"] == "ok"
@@ -652,12 +642,8 @@ def test_attachment_rows_for_message_fetches_attachment_id_content() -> None:
 
 
 def _attachment_message(content: bytes, *, filename: str = "notes.txt", mime_type: str = "text/plain") -> dict:
-    return {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    return _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "2",
@@ -667,7 +653,7 @@ def _attachment_message(content: bytes, *, filename: str = "notes.txt", mime_typ
                 }
             ]
         },
-    }
+    )
 
 
 def test_attachment_part_to_row_uploads_blob_to_object_store() -> None:
@@ -675,14 +661,10 @@ def test_attachment_part_to_row_uploads_blob_to_object_store() -> None:
     object_store = FakeObjectStore()
     message = _attachment_message(content)
 
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
+    rows = _attachment_rows(
         service=FakeGmailAttachmentService({}),
         message=message,
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
         existing_keys=set(),
-        max_bytes=100,
-        text_max_chars=100,
         object_store=object_store,
     )
 
@@ -745,12 +727,8 @@ _FORWARDING_EMAIL = (
 
 
 def _part_without_bytes(*, part_id: str, mime_type: str) -> dict:
-    return {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    return _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": part_id,
@@ -761,18 +739,15 @@ def _part_without_bytes(*, part_id: str, mime_type: str) -> dict:
                 }
             ]
         },
-    }
+    )
 
 
 def _row_for_part_without_bytes(service, object_store, *, part_id: str, mime_type: str) -> dict:
-    [row] = attachment_rows_for_message(
-        account="zach@example.com",
+    [row] = _attachment_rows(
         service=service,
         message=_part_without_bytes(part_id=part_id, mime_type=mime_type),
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
         existing_keys=set(),
         max_bytes=10_000,
-        text_max_chars=100,
         object_store=object_store,
     )
     return row
@@ -857,14 +832,10 @@ def test_attachment_part_to_row_records_upload_error() -> None:
     object_store = FakeObjectStore(fail=True)
     message = _attachment_message(content)
 
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
+    rows = _attachment_rows(
         service=FakeGmailAttachmentService({}),
         message=message,
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
         existing_keys=set(),
-        max_bytes=100,
-        text_max_chars=100,
         object_store=object_store,
     )
 
@@ -880,14 +851,10 @@ def test_attachment_part_to_row_records_upload_error() -> None:
 
 
 def test_attachment_part_to_row_skips_upload_without_object_store() -> None:
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
+    rows = _attachment_rows(
         service=FakeGmailAttachmentService({}),
         message=_attachment_message(b"hello"),
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
         existing_keys=set(),
-        max_bytes=100,
-        text_max_chars=100,
     )
 
     row = rows[0]
@@ -900,14 +867,11 @@ def test_attachment_part_to_row_does_not_upload_oversized_attachment() -> None:
     content = b"x" * 200
     object_store = FakeObjectStore()
 
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
+    rows = _attachment_rows(
         service=FakeGmailAttachmentService({}),
         message=_attachment_message(content),
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
         existing_keys=set(),
         max_bytes=10,
-        text_max_chars=100,
         object_store=object_store,
     )
 
@@ -963,12 +927,8 @@ def test_gmail_attachment_extension_falls_back_to_mime_type() -> None:
 def test_attachment_rows_for_message_reuses_cached_text_enrichment_by_hash_without_ai() -> None:
     content = b"actual attachment text that should not be reparsed"
     content_sha256 = hashlib.sha256(content).hexdigest()
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "2",
@@ -978,15 +938,13 @@ def test_attachment_rows_for_message_reuses_cached_text_enrichment_by_hash_witho
                 }
             ]
         },
-    }
+    )
     cached = AttachmentTextExtraction(text="cached text enrichment", status="ok")
     cache = FakeAttachmentEnrichmentCache({content_sha256: cached})
 
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
+    rows = _attachment_rows(
         service=FakeGmailAttachmentService({}),
         message=message,
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
         existing_keys=set(),
         max_bytes=len(content) + 1,
         text_max_chars=1000,
@@ -1003,12 +961,8 @@ def test_attachment_rows_for_message_reuses_cached_text_enrichment_by_hash_witho
 def test_attachment_rows_for_message_caches_new_text_enrichment_for_duplicate_hashes_without_ai() -> None:
     content = b"duplicate plain text attachment"
     content_sha256 = hashlib.sha256(content).hexdigest()
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "1",
@@ -1024,14 +978,12 @@ def test_attachment_rows_for_message_caches_new_text_enrichment_for_duplicate_ha
                 },
             ]
         },
-    }
+    )
     cache = FakeAttachmentEnrichmentCache()
 
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
+    rows = _attachment_rows(
         service=FakeGmailAttachmentService({}),
         message=message,
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
         existing_keys=set(),
         max_bytes=len(content) + 1,
         text_max_chars=1000,
@@ -1064,12 +1016,8 @@ def test_warehouse_attachment_enrichment_cache_writes_text_extraction_to_enrichm
 
 
 def test_attachment_rows_for_message_skips_existing_and_tombstones_missing_attachment() -> None:
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "2",
@@ -1079,22 +1027,14 @@ def test_attachment_rows_for_message_skips_existing_and_tombstones_missing_attac
                 }
             ]
         },
-    }
+    )
     existing_keys = {
         ("gmail-id", "2", "current.txt"),
         ("gmail-id", "3", "old.txt"),
         ("other-message", "2", "other.txt"),
     }
 
-    rows = attachment_rows_for_message(
-        account="zach@example.com",
-        service=FakeGmailAttachmentService({}),
-        message=message,
-        synced_at=datetime(2026, 4, 23, tzinfo=UTC),
-        existing_keys=existing_keys,
-        max_bytes=100,
-        text_max_chars=100,
-    )
+    rows = _attachment_rows(service=FakeGmailAttachmentService({}), message=message, existing_keys=existing_keys)
 
     assert len(rows) == 1
     assert rows[0]["message_id"] == "gmail-id"
@@ -1127,12 +1067,8 @@ def test_deleted_attachment_rows_only_marks_deleted_message_attachments() -> Non
 def test_runner_backfills_attachment_candidates_and_marks_state(monkeypatch) -> None:
     monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
     monkeypatch.setenv("GMAIL_ATTACHMENT_BACKFILL_BATCH_SIZE", "10")
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "2",
@@ -1142,7 +1078,7 @@ def test_runner_backfills_attachment_candidates_and_marks_state(monkeypatch) -> 
                 }
             ]
         },
-    }
+    )
     warehouse = FakeAttachmentBackfillWarehouse(
         [message],
         existing_keys={("gmail-id", "2", "notes.txt")},
@@ -1173,12 +1109,8 @@ def test_runner_backfills_attachment_candidates_and_marks_state(monkeypatch) -> 
 def test_runner_backfill_stores_blobs_for_storage_pending_candidates(monkeypatch) -> None:
     monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
     monkeypatch.setenv("GMAIL_ATTACHMENT_BACKFILL_BATCH_SIZE", "10")
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "parts": [
                 {
                     "partId": "2",
@@ -1188,7 +1120,7 @@ def test_runner_backfill_stores_blobs_for_storage_pending_candidates(monkeypatch
                 }
             ]
         },
-    }
+    )
     # Already synced/enriched on a prior run, so this message is only a candidate
     # because its blob was never stored to Drive (e.g. processed before Drive
     # storage shipped). force_reprocess must still re-store the blob.
@@ -1219,13 +1151,7 @@ def test_runner_backfill_stores_blobs_for_storage_pending_candidates(monkeypatch
 def test_runner_marks_false_positive_attachment_candidates_as_processed(monkeypatch) -> None:
     monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.com")
     monkeypatch.setenv("GMAIL_ATTACHMENT_BACKFILL_BATCH_SIZE", "10")
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {"mimeType": "text/plain", "body": {"data": _gmail_data(b"plain body")}},
-    }
+    message = _gmail_message(payload={"mimeType": "text/plain", "body": {"data": _gmail_data(b"plain body")}})
     warehouse = FakeAttachmentBackfillWarehouse([message])
     settings = load_settings(require_postgres=False, require_gmail_client_secrets=False)
     runner = GmailSyncRunner(settings=settings, warehouse=warehouse, logger=FakeLogger())
@@ -1249,12 +1175,9 @@ def test_runner_backfills_attachment_candidates_in_parallel(monkeypatch) -> None
     monkeypatch.setenv("GMAIL_ATTACHMENT_BACKFILL_BATCH_SIZE", "10")
     monkeypatch.setenv("GMAIL_ATTACHMENT_BACKFILL_CONCURRENCY", "4")
     messages = [
-        {
-            "id": f"gmail-id-{index}",
-            "threadId": "thread-id",
-            "historyId": "42",
-            "internalDate": "1713875400000",
-            "payload": {
+        _gmail_message(
+            id=f"gmail-id-{index}",
+            payload={
                 "parts": [
                     {
                         "partId": "2",
@@ -1264,7 +1187,7 @@ def test_runner_backfills_attachment_candidates_in_parallel(monkeypatch) -> None
                     }
                 ]
             },
-        }
+        )
         for index in range(5)
     ]
     existing_keys = {(f"gmail-id-{index}", "2", f"notes-{index}.txt") for index in range(5)}
@@ -1500,19 +1423,15 @@ def test_message_to_row_tolerates_recursive_html_conversion(monkeypatch) -> None
         raise RecursionError("too deep")
 
     monkeypatch.setattr("personal_data_warehouse.gmail_sync.html_fragment_to_markdown", raise_recursion_error)
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {
+    message = _gmail_message(
+        payload={
             "mimeType": "multipart/alternative",
             "parts": [
                 {"mimeType": "text/plain", "body": {"data": "bGF0ZXN0Cg0KT24gVGh1LCBTb21lb25lIHdyb3RlOg0Kb2xk"}},
                 {"mimeType": "text/html", "body": {"data": "PGRpdj5sYXRlc3Q8L2Rpdj4"}},
             ],
         },
-    }
+    )
 
     row = message_to_row(
         account="zach@example.com",
@@ -1527,13 +1446,7 @@ def test_message_to_row_tolerates_recursive_html_conversion(monkeypatch) -> None
 
 def test_message_to_row_uses_collapsed_markdown_when_full_is_empty(monkeypatch) -> None:
     monkeypatch.setattr("personal_data_warehouse.gmail_sync.safe_message_body_to_markdown", lambda **_: "")
-    message = {
-        "id": "gmail-id",
-        "threadId": "thread-id",
-        "historyId": "42",
-        "internalDate": "1713875400000",
-        "payload": {"mimeType": "text/plain", "body": {"data": "bGF0ZXN0"}},
-    }
+    message = _gmail_message(payload={"mimeType": "text/plain", "body": {"data": "bGF0ZXN0"}})
 
     row = message_to_row(
         account="zach@example.com",
