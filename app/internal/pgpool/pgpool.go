@@ -1,6 +1,7 @@
 package pgpool
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -146,4 +147,19 @@ func ApplyLimits(db *sql.DB, spec Spec) {
 	}
 	db.SetConnMaxIdleTime(DefaultConnMaxIdleTime)
 	db.SetConnMaxLifetime(DefaultConnMaxLifetime)
+}
+
+// Connect is Open, plus a check within timeout that the database answers.
+func Connect(ctx context.Context, databaseURL string, spec Spec, timeout time.Duration) (*sql.DB, error) {
+	db, err := Open(databaseURL, spec)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
 }

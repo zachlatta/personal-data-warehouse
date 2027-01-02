@@ -53,14 +53,8 @@ func newSourceObservationStore(databaseURL string, timeout time.Duration) (*sour
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	db, err := pgpool.Open(databaseURL, pgpool.PoolSourceObsIngest)
+	db, err := pgpool.Connect(context.Background(), databaseURL, pgpool.PoolSourceObsIngest, timeout)
 	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	return &sourceObservationStore{

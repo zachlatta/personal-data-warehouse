@@ -50,14 +50,8 @@ func OpenPostgres(ctx context.Context, databaseURL string, timeout time.Duration
 	if databaseURL == "" {
 		return nil, errors.New("POSTGRES_DATABASE_URL must be set")
 	}
-	db, err := pgpool.Open(databaseURL, pgpool.PoolMutationWorker)
+	db, err := pgpool.Connect(ctx, databaseURL, pgpool.PoolMutationWorker, timeout)
 	if err != nil {
-		return nil, err
-	}
-	pingCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if err := db.PingContext(pingCtx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	return &PostgresStore{db: db, url: databaseURL, timeout: timeout, now: func() time.Time { return time.Now().UTC() }}, nil
