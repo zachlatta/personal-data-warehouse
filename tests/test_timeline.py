@@ -4828,24 +4828,27 @@ def test_agent_harness_provenance_and_short_daily_schedules_are_background(wareh
     for session, seq, text, raw, occurred in rows:
         if seq == min(row[1] for row in rows if row[0] == session):
             assert headlines[f"claude_code|{session}"] == (text[:300], text[:500])
-    # Even a later user turn must have an indexed route through the union
-    # view. Small fictional tables otherwise prefer sequential scans.
+    # Even a later user turn must have an indexed route through the union view.
+    # On a few rows every index costs the same, so give the table other turns.
     from personal_data_warehouse.timeline import _agent_broadcast_prompt
 
-    warehouse._command("SET enable_seqscan=off")
-    try:
-        plan = warehouse._query(
-            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT u.seq FROM @ai_conversation_events u "
-            "WHERE u.source='claude_code' AND u.session_id='late-broadcast-a' AND u.seq=20 "
-            f"AND {_agent_broadcast_prompt('u')}"
-        )[0][0][0]["Plan"]
-    finally:
-        warehouse._command("RESET enable_seqscan")
+    warehouse._command(
+        "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,role,text,ingested_at) "
+        "SELECT 'claude_code','filler-'||n/50,'filler-'||n,n%%50,%s::timestamptz - n * interval '1 second',"
+        "'assistant','filler answer '||n,%s FROM generate_series(1,5000) n",
+        (_NOW, _NOW),
+    )
+    warehouse._command("ANALYZE @claude_code_events")
+    plan = warehouse._query(
+        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT u.seq FROM @ai_conversation_events u "
+        "WHERE u.source='claude_code' AND u.session_id='late-broadcast-a' AND u.seq=20 "
+        f"AND {_agent_broadcast_prompt('u')}"
+    )[0][0][0]["Plan"]
 
     def indexed_probe(node):
         if (
             node.get("Index Name", "").endswith(
-                ("_broadcast_prompt_idx", "_first_prompt_idx")
+                ("claude_code_events_broadcast_prompt_idx", "claude_code_events_first_prompt_idx")
             )
             and node.get("Actual Loops", 0) > 0
         ):
