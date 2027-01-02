@@ -508,7 +508,9 @@ def test_android_wrapper_timeout_stops_process_tree_and_waits_for_pdw_exit(tmp_p
         text=True,
     )
     try:
-        deadline = time.monotonic() + 5.0
+        # Long enough for a busy host, and half the fake children's 60 s: a
+        # wrapper that waits for one of them still times out.
+        deadline = time.monotonic() + 30.0
         while not (fake_dir / "ready").exists():
             assert time.monotonic() < deadline, "fake pdw did not reach ready state"
             time.sleep(0.01)
@@ -518,7 +520,7 @@ def test_android_wrapper_timeout_stops_process_tree_and_waits_for_pdw_exit(tmp_p
         assert lock_file.exists()
 
         proc.send_signal(signal.SIGTERM)
-        proc.wait(timeout=5.0)
+        proc.wait(timeout=30.0)
         with (fake_dir / "events.log").open("a") as handle:
             handle.write("wrapper_exited\n")
     finally:
