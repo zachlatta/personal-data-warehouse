@@ -84,8 +84,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest muse: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	root := strings.TrimSpace(*home)
@@ -122,8 +121,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	client, err := ingestclient.FromEnv(env, cfg, logger)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest muse: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	uploadBatch := func(gzipBytes []byte, exportedAt time.Time) (ingestclient.StoredObject, error) {
 		return client.UploadAgentSessionsBatch(gzipBytes, common.ISOFormat(exportedAt))
@@ -137,8 +135,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if !*noTranscripts {
 		state, err := agentsessions.OpenState(filepath.Join(states, "muse-transcripts-state.sqlite"), account)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest muse: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		runner := &agentsessions.Runner{
 			Account:           account,
@@ -177,8 +174,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if !*noFiles {
 		state, err := OpenWorkspaceState(filepath.Join(states, "muse-workspace-state.sqlite"), account, root)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest muse: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		// Built after the transcripts above shipped, so it describes what
 		// this run uploaded.
@@ -192,8 +188,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			held, err := state.HoldsManifest()
 			if err != nil {
 				state.Close()
-				fmt.Fprintf(stderr, "pdw ingest muse: %v\n", err)
-				return common.ExitFailure
+				return common.Fail(fs, stderr, err)
 			}
 			if held {
 				missing = transcriptsMissingError(root, 0)
@@ -237,8 +232,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if missing != nil {
 		// Last, because the hook sends the output's last line as the
 		// heartbeat's error.
-		fmt.Fprintf(stderr, "pdw ingest muse: %v\n", missing)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, missing)
 	}
 	return 0
 }

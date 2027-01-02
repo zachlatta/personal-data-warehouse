@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
@@ -52,13 +51,7 @@ ENVIRONMENT
 
 const skipMessage = "Android photo upload skipped: another uploader run is active"
 
-// ExitCodeRunDeadline is the exit code of a run that hit --max-run-seconds.
-const ExitCodeRunDeadline = 124
-
 const defaultMaxRunSeconds = 900
-
-// exitProcess is replaced in tests.
-var exitProcess = os.Exit
 
 // Run is the `pdw ingest android-photos` entry point.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, cfg ingestclient.Config) int {
@@ -83,8 +76,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-photos: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	root := common.FirstNonEmpty(*mediaRoot, env.Env("ANDROID_PHOTOS_MEDIA_ROOT"), DefaultMediaRoot)
@@ -96,23 +88,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	logger := common.NewWriterLogger(stdout)
 
-	lockPath := *lockFile
-	if lockPath == "" {
-		lockPath = common.LockFileFor(*stateFile)
-	}
+	lockPath := common.FirstNonEmpty(*lockFile, common.LockFileFor(*stateFile))
 	lock, code, done := common.AcquireRunLock(lockPath, skipMessage, stdout, stderr)
 	if done {
 		return code
 	}
 	defer lock.Release()
-	if *maxRunSeconds > 0 {
-		limitDuration := time.Duration(*maxRunSeconds) * time.Second
-		timer := time.AfterFunc(limitDuration, func() {
-			fmt.Fprintf(stderr, "pdw ingest android-photos: run exceeded its %s deadline; exiting so the next run can start\n", limitDuration)
-			exitProcess(ExitCodeRunDeadline)
-		})
-		defer timer.Stop()
-	}
+	defer common.StartRunDeadline(fs.Name(), *maxRunSeconds, stderr)()
 
 	statePath := *stateFile
 	var client Uploader
@@ -125,8 +107,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		network = nil
 		scratch, err := os.MkdirTemp("", "pdw-android-photos-dry-run-")
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest android-photos: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		defer os.RemoveAll(scratch)
 		statePath = filepath.Join(scratch, "state.sqlite")
@@ -134,8 +115,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	} else {
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest android-photos: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		client = ingest
 		observe = ingest.PostSourceObservation
@@ -145,8 +125,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	state, err := OpenState(statePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-photos: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer state.Close()
 	summary, err := (&Runner{
@@ -164,8 +143,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	fmt.Fprintf(stdout, "Android photo upload complete: seen=%d uploaded=%d motion=%d motion_unreadable=%d already_landed=%d unsettled=%d missing=%d remaining=%d deferred=%t dry_run=%t\n",
 		summary.Seen, summary.Uploaded, summary.Motion, summary.MotionUnreadable, summary.Skipped, summary.Unsettled, summary.Missing, summary.Remaining, summary.Deferred, *dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-photos: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	return 0
 }

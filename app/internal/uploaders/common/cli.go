@@ -75,6 +75,12 @@ func UsageError(fs *flag.FlagSet, stderr io.Writer, format string, args ...any) 
 	return ExitUsage
 }
 
+// Fail reports the error that ended a run and returns ExitFailure.
+func Fail(fs *flag.FlagSet, stderr io.Writer, err error) int {
+	fmt.Fprintf(stderr, "%s: %v\n", fs.Name(), err)
+	return ExitFailure
+}
+
 // ValidateMode accepts the two upload modes every uploader has.
 func ValidateMode(mode string) error {
 	if mode != "incremental" && mode != "full" {

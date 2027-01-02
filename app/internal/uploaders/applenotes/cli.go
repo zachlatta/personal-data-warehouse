@@ -85,8 +85,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-notes: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	if *diagnostics {
 		fmt.Fprint(stdout, common.NetworkDiagnostics(common.NetworkPolicyFromEnv(env, networkPolicyPrefix+"_UPLOAD", "VOICE_MEMOS_UPLOAD")))
@@ -142,8 +141,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	client, err := ingestclient.FromEnv(env, cfg, logger)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-notes: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	saveState := func() {
 		if err := state.Save(*stateFile); err != nil {
@@ -165,8 +163,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}).Sync()
 	saveState()
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-notes: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	fmt.Fprintf(stdout, "Apple Notes upload complete: seen=%d selected=%d revisions=%d skipped=%d deferred=%d deleted=%d attachments=%d missing=%d\n",
 		summary.NotesSeen, summary.NotesSelected, summary.RevisionsUploaded, summary.NotesSkipped, summary.NotesDeferred, summary.NotesDeleted, summary.AttachmentsUploaded, summary.AttachmentsMissing)

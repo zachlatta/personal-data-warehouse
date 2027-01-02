@@ -76,8 +76,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest browser-history: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	account := env.BrowserHistoryAccount()
@@ -105,14 +104,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	} else {
 		state, err = OpenState(*stateFile, account, device)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest browser-history: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		defer state.Close()
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest browser-history: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		client = ingest
 		observe = ingest.PostSourceObservation

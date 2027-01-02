@@ -104,8 +104,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-photos: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	if *networkDiagnostics {
 		fmt.Fprint(stdout, common.NetworkDiagnostics(common.NetworkPolicyFromEnv(env, "VOICE_MEMOS_UPLOAD", "")))

@@ -3,8 +3,6 @@ package androidnotifications
 import (
 	"fmt"
 	"io"
-	"os"
-	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
@@ -59,13 +57,7 @@ ENVIRONMENT
 
 const skipMessage = "Android notification upload skipped: another uploader run is active"
 
-// ExitCodeRunDeadline is the exit code of a run that hit --max-run-seconds.
-const ExitCodeRunDeadline = 124
-
 const defaultMaxRunSeconds = 600
-
-// exitProcess is replaced in tests.
-var exitProcess = os.Exit
 
 // Run is the `pdw ingest android-notifications` entry point.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, cfg ingestclient.Config) int {
@@ -92,8 +84,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-notifications: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	dir := common.FirstNonEmpty(*spoolDir, env.Env("ANDROID_NOTIFICATIONS_SPOOL_DIR"), DefaultSpoolDir)
@@ -111,14 +102,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return code
 	}
 	defer lock.Release()
-	if *maxRunSeconds > 0 {
-		limitDuration := time.Duration(*maxRunSeconds) * time.Second
-		timer := time.AfterFunc(limitDuration, func() {
-			fmt.Fprintf(stderr, "pdw ingest android-notifications: run exceeded its %s deadline; exiting so the next run can start\n", limitDuration)
-			exitProcess(ExitCodeRunDeadline)
-		})
-		defer timer.Stop()
-	}
+	defer common.StartRunDeadline(fs.Name(), *maxRunSeconds, stderr)()
 
 	var client Uploader
 	guard := func() string { return "" }
@@ -127,8 +111,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	} else {
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest android-notifications: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		client = ingest
 		// Not UploadGuard: this runs on the phone (see common.PreflightGuard).
@@ -148,8 +131,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	fmt.Fprintf(stdout, "Android notification upload complete: pending=%d events=%d batches=%d rejected=%d deferred=%t dry_run=%t\n",
 		summary.Pending, summary.Uploaded, summary.Batches, summary.Rejected, summary.Deferred, *dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-notifications: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	return 0
 }

@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
@@ -34,13 +33,7 @@ ANDROID_VOICEMAILS_ACCOUNT override them.
 
 const skipMessage = "Android voicemails upload skipped: another uploader run is active"
 
-// ExitCodeRunDeadline is the exit code of a run that hit --max-run-seconds.
-const ExitCodeRunDeadline = 124
-
 const defaultMaxRunSeconds = 900
-
-// exitProcess is replaced in tests.
-var exitProcess = os.Exit
 
 // Run is the `pdw ingest android-voicemails` entry point.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, cfg ingestclient.Config) int {
@@ -64,8 +57,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-voicemails: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	dir := common.FirstNonEmpty(*providerDir, env.Env("ANDROID_VOICEMAILS_PROVIDER_DIR"), DefaultProviderDir)
@@ -74,28 +66,17 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	fmt.Fprintf(stdout, "heartbeat_device=%s\n", deviceName)
 	logger := common.NewWriterLogger(stdout)
 
-	lockPath := *lockFile
-	if lockPath == "" {
-		lockPath = common.LockFileFor(*stateFile)
-	}
+	lockPath := common.FirstNonEmpty(*lockFile, common.LockFileFor(*stateFile))
 	lock, code, done := common.AcquireRunLock(lockPath, skipMessage, stdout, stderr)
 	if done {
 		return code
 	}
 	defer lock.Release()
-	if *maxRunSeconds > 0 {
-		limitDuration := time.Duration(*maxRunSeconds) * time.Second
-		timer := time.AfterFunc(limitDuration, func() {
-			fmt.Fprintf(stderr, "pdw ingest android-voicemails: run exceeded its %s deadline; exiting so the next run can start\n", limitDuration)
-			exitProcess(ExitCodeRunDeadline)
-		})
-		defer timer.Stop()
-	}
+	defer common.StartRunDeadline(fs.Name(), *maxRunSeconds, stderr)()
 
 	scratch, err := os.MkdirTemp("", "pdw-android-voicemails-")
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-voicemails: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer os.RemoveAll(scratch)
 	statePath := *stateFile
@@ -107,8 +88,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	} else {
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest android-voicemails: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		client = ingest
 		// Not UploadGuard: its tethering policy is about a Mac on a phone's
@@ -117,8 +97,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	state, err := OpenState(statePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-voicemails: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer state.Close()
 	summary, err := (&Runner{
@@ -137,8 +116,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		summary.Seen, summary.AudioUploaded, summary.MetadataUploaded, summary.Skipped, summary.NotDownloaded,
 		summary.Missing, summary.Unsettled, summary.Invalid, summary.Remaining, summary.Deferred, *dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-voicemails: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	return 0
 }

@@ -121,8 +121,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest screen-timelapse: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	spec := common.FirstNonEmpty(*sourcesFlag, env.Env("SCREEN_TIMELAPSE_SOURCES"),
@@ -160,8 +159,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		// A scratch ledger: the dry run sees every file as unsent.
 		scratch, err := os.MkdirTemp("", "pdw-screen-timelapse-dry-run-")
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest screen-timelapse: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		defer os.RemoveAll(scratch)
 		statePath = filepath.Join(scratch, "state.sqlite")
@@ -169,8 +167,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	} else {
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest screen-timelapse: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		client = ingest
 		baseGuard := networkGuard(env, cfg.BaseURL)
@@ -185,8 +182,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	state, err := OpenState(statePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest screen-timelapse: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer state.Close()
 	summary, err := (&Runner{
@@ -206,8 +202,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	fmt.Fprintf(stdout, "Screen timelapse upload complete: sources=%d uploaded=%d already_stored=%d compressed=%d deleted=%d redacted=%d withheld=%d unsettled=%d held=%d remaining=%d deferred=%t dry_run=%t\n",
 		len(sources), summary.Uploaded, summary.Skipped, summary.Compressed, summary.Deleted, summary.Redacted, summary.Withheld, summary.Unsettled, summary.Held, summary.Remaining, summary.Deferred, *dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest screen-timelapse: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	return 0
 }

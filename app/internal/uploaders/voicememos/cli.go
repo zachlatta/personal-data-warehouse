@@ -27,30 +27,6 @@ const (
 	writebackQueryTimeout           = 30 * time.Second
 )
 
-// ExitCodeRunDeadline is the exit status of a run killed by its deadline
-// (timeout(1)'s convention), so the heartbeat reads it as a failed run.
-const ExitCodeRunDeadline = 124
-
-// exitProcess is os.Exit; a package var so the deadline is testable.
-var exitProcess = os.Exit
-
-// startRunDeadline exits the process when a run outlives limit. On
-// 2026-10-14 a run hung at "Scanning" for 10.9 hours, and launchd never
-// starts a job that is still running, so every memo waited behind it. A
-// hung syscall cannot be cancelled from Go, so the deadline exits rather
-// than cancels; the lock is an flock and dies with the process. A zero
-// limit is off. The returned func disarms it.
-func startRunDeadline(limit time.Duration, stderr io.Writer, exit func(int)) func() {
-	if limit <= 0 {
-		return func() {}
-	}
-	timer := time.AfterFunc(limit, func() {
-		fmt.Fprintf(stderr, "error: Voice Memos run exceeded its %s deadline; exiting so the next run can start\n", limit)
-		exit(ExitCodeRunDeadline)
-	})
-	return func() { timer.Stop() }
-}
-
 // Options are the parsed `pdw ingest voice-memos` flags.
 type Options struct {
 	Limit              int
@@ -256,8 +232,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	var summary *Summary
 	var writebackSummary *WritebackSummary
-	stopDeadline := startRunDeadline(time.Duration(opts.MaxRunSeconds)*time.Second, stderr, exitProcess)
-	defer stopDeadline()
+	defer common.StartRunDeadline("pdw ingest voice-memos", opts.MaxRunSeconds, stderr)()
 	code := func() int {
 		defer lock.Release()
 		if runUpload {

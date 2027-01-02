@@ -126,14 +126,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest scanner: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	host := strings.TrimSpace(common.FirstNonEmpty(*scannerFlag, env.Env("SCANNER_HOST")))
 	if err := checkHost(host); err != nil {
-		fmt.Fprintf(stderr, "pdw ingest scanner: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	accountName := common.FirstNonEmpty(*account, env.Env("SCANNER_ACCOUNT"), env.DefaultAccount())
 	if accountName == "" {
@@ -172,8 +170,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			}
 		}
 		if err := s.HandleScan(ctx, profile); err != nil {
-			fmt.Fprintf(stderr, "pdw ingest scanner: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		if *dryRun {
 			return 0
@@ -182,8 +179,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	ingest, err := ingestclient.FromEnv(env, cfg, logger)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest scanner: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	s.Uploader = ingest
 	if *scanOnce != "" {
@@ -213,8 +209,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	logger.Infof("Listening on %s for button presses from %s (registered as %s)", *listen, host, d.HostPort)
 	if err := d.Serve(ctx, conn); err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintf(stderr, "pdw ingest scanner: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	return 0
 }

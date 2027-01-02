@@ -107,8 +107,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest agent-sessions: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	account := env.AgentSessionsAccount()
@@ -126,8 +125,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	state, err := OpenState(*stateFile, account)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest agent-sessions: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer state.Close()
 
@@ -136,8 +134,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	// that: only the app URL and signing key.
 	client, err := ingestclient.FromEnv(env, cfg, logger)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest agent-sessions: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	runner := &Runner{
 		Account: account,
@@ -164,8 +161,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			fmt.Fprintf(stdout, "Agent sessions upload skipped: %s\n", blocked.Reason)
 			return 0
 		}
-		fmt.Fprintf(stderr, "pdw ingest agent-sessions: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	fmt.Fprintf(stdout, "Agent sessions upload complete: files=%d new=%d lines=%d skipped=%d batches=%d\n",
 		summary.FilesSeen, summary.FilesWithNewLines, summary.LinesSelected, summary.LinesSkipped, summary.BatchesUploaded)

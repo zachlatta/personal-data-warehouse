@@ -79,8 +79,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-messages: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	if *diagnostics {
 		fmt.Fprint(stdout, common.NetworkDiagnostics(common.NetworkPolicyFromEnv(env, networkPolicyPrefixWithSection, networkPolicyFallbackPrefix)))
@@ -121,15 +120,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	state, err := OpenState(*stateFile, account, storePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-messages: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer state.Close()
 
 	client, err := ingestclient.FromEnv(env, cfg, logger)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-messages: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	summary, err := (&Runner{
 		Account:               account,
@@ -145,8 +142,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		BeforeUploadCheck:     common.UploadGuard(env, networkPolicyPrefix, cfg.BaseURL),
 	}).Sync()
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-messages: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	fmt.Fprintf(stdout, "Apple Messages upload complete: messages=%d attachments=%d selected=%d skipped=%d batches=%d attachment_uploads=%d attachment_deferred=%d\n",
 		summary.MessagesSeen, summary.AttachmentsSeen, summary.RecordsSelected, summary.RecordsSkipped, summary.BatchesUploaded, summary.AttachmentsUploaded, summary.AttachmentsDeferred)

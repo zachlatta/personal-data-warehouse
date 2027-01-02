@@ -3,9 +3,7 @@ package openwhoop
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
-	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/uploaders/common"
@@ -65,15 +63,9 @@ ENVIRONMENT
 
 const skipMessage = "OpenWhoop upload skipped: another uploader run is active"
 
-// ExitCodeRunDeadline is the exit code of a run that hit --max-run-seconds.
-const ExitCodeRunDeadline = 124
-
 const defaultMaxRunSeconds = 300
 
 const defaultReconcileHours = 48
-
-// exitProcess is replaced in tests.
-var exitProcess = os.Exit
 
 // Run is the `pdw ingest openwhoop` entry point.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, cfg ingestclient.Config) int {
@@ -97,8 +89,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest openwhoop: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	accountName := common.FirstNonEmpty(*account, env.Env("OPENWHOOP_ACCOUNT"))
@@ -114,14 +105,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return code
 	}
 	defer lock.Release()
-	if *maxRunSeconds > 0 {
-		limitDuration := time.Duration(*maxRunSeconds) * time.Second
-		timer := time.AfterFunc(limitDuration, func() {
-			fmt.Fprintf(stderr, "pdw ingest openwhoop: run exceeded its %s deadline; exiting so the next run can start\n", limitDuration)
-			exitProcess(ExitCodeRunDeadline)
-		})
-		defer timer.Stop()
-	}
+	defer common.StartRunDeadline(fs.Name(), *maxRunSeconds, stderr)()
 
 	var client Uploader
 	var observe ingestclient.ObservationPoster // a dry run posts nothing
@@ -131,8 +115,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	} else {
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest openwhoop: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		client = ingest
 		observe = ingest.PostSourceObservation
@@ -164,8 +147,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		summary.FramesRead, summary.FramesSent, summary.Batches, newest,
 		strings.Join(summary.SkippedTables, ","), summary.Deferred, *dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest openwhoop: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	return 0
 }

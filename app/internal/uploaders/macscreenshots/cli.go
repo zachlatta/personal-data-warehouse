@@ -75,8 +75,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return common.UsageError(fs, stderr, "--limit must be greater than 0")
 	}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "pdw ingest mac-screenshots: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
@@ -99,10 +98,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		saved, foldersErr = saveLocation()
 		folders = DefaultFolders(common.HomeDir(), saved)
 	}
-	lockPath := *lockFile
-	if lockPath == "" {
-		lockPath = common.LockFileFor(*stateFile)
-	}
+	lockPath := common.FirstNonEmpty(*lockFile, common.LockFileFor(*stateFile))
 	lock, code, done := common.AcquireRunLock(lockPath, skipMessage, stdout, stderr)
 	if done {
 		return code

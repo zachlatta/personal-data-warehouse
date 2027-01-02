@@ -479,19 +479,16 @@ func RunTail(args []string, stdout, stderr io.Writer) int {
 	if raw, err := os.ReadFile(*cursorFile); err == nil {
 		cursor = strings.TrimSpace(string(raw))
 	} else if !errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(stderr, "pdw ingest android-notifications tail-system-log: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cmd := exec.Command(*logcat, logcatArgs(cursor)...)
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-notifications tail-system-log: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-notifications tail-system-log: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	logger.Infof("Following the events log from %s", common.FirstNonEmpty(cursor, "the start of the buffer"))
 	started := time.Now()
@@ -514,8 +511,7 @@ func RunTail(args []string, stdout, stderr io.Writer) int {
 	waitErr := cmd.Wait()
 	logger.Infof("logcat ended after %s; %d events written", time.Since(started).Round(time.Second), written)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-notifications tail-system-log: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	if replaced.Load() {
 		logger.Infof("pdw was replaced by another version; exiting so it starts")

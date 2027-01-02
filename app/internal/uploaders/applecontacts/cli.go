@@ -70,8 +70,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-contacts: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	account := env.AppleContactsAccount()
@@ -104,15 +103,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	state, err := OpenState(*stateFile, account, storePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-contacts: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer state.Close()
 
 	client, err := ingestclient.FromEnv(env, cfg, logger)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-contacts: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	summary, err := (&Runner{
 		Account:           account,
@@ -126,8 +123,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		Observe:           client.PostSourceObservation,
 	}).Sync()
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest apple-contacts: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	fmt.Fprintf(stdout, "Apple Contacts upload complete: seen=%d selected=%d skipped=%d deleted=%d deferred=%d batches=%d\n",
 		summary.ContactsSeen, summary.ContactsSelected, summary.ContactsSkipped, summary.ContactsDeleted, summary.ContactsDeferred, summary.BatchesUploaded)

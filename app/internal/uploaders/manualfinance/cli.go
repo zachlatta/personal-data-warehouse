@@ -69,8 +69,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest manual-finance: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	account := env.ManualFinanceAccount()
@@ -88,15 +87,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 	state, err := OpenState(*stateFile, account)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest manual-finance: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	defer state.Close()
 
 	client, err := ingestclient.FromEnv(env, cfg, logger)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest manual-finance: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	summary, err := (&Runner{
 		Account:      account,
@@ -110,8 +107,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		EvidenceOnly: *evidenceOnly,
 	}).Sync()
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest manual-finance: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	fmt.Fprintf(stdout, "Manual finance upload complete: seen=%d ignored=%d selected=%d uploaded=%d skipped=%d\n",
 		summary.FilesSeen, summary.FilesIgnored, summary.FilesSelected, summary.FilesUploaded, summary.FilesSkipped)

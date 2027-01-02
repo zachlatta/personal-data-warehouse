@@ -3,7 +3,6 @@ package androidmessages
 import (
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/zachlatta/personal-data-warehouse/app/internal/ingestclient"
@@ -57,13 +56,7 @@ ENVIRONMENT
 
 const skipMessage = "Android messages upload skipped: another uploader run is active"
 
-// ExitCodeRunDeadline is the exit code of a run that hit --max-run-seconds.
-const ExitCodeRunDeadline = 124
-
 const defaultMaxRunSeconds = 600
-
-// exitProcess is replaced in tests.
-var exitProcess = os.Exit
 
 // Run is the `pdw ingest android-messages` entry point.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, cfg ingestclient.Config) int {
@@ -84,8 +77,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	}
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-messages: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	sinceText := common.FirstNonEmpty(*since, env.Env("ANDROID_MESSAGES_SINCE"))
@@ -111,14 +103,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return code
 	}
 	defer lock.Release()
-	if *maxRunSeconds > 0 {
-		limitDuration := time.Duration(*maxRunSeconds) * time.Second
-		timer := time.AfterFunc(limitDuration, func() {
-			fmt.Fprintf(stderr, "pdw ingest android-messages: run exceeded its %s deadline; exiting so the next run can start\n", limitDuration)
-			exitProcess(ExitCodeRunDeadline)
-		})
-		defer timer.Stop()
-	}
+	defer common.StartRunDeadline(fs.Name(), *maxRunSeconds, stderr)()
 
 	var client Uploader
 	var observe ingestclient.ObservationPoster // a dry run posts nothing
@@ -129,8 +114,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	} else {
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest android-messages: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		client = ingest
 		observe = ingest.PostSourceObservation
@@ -154,8 +138,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	fmt.Fprintf(stdout, "Android messages upload complete: read=%d unchanged=%d messages=%d batches=%d attachments=%d attachment_bytes=%d deferred=%t dry_run=%t\n",
 		summary.Read, summary.Unchanged, summary.Uploaded, summary.Batches, summary.AttachmentsUploaded, summary.AttachmentBytes, summary.Deferred, *dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest android-messages: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	return 0
 }

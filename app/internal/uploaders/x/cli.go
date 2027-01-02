@@ -170,8 +170,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 
 	env, err := common.LoadProjectDotenv(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	cfg = cfg.WithEnvFallback(env)
 	account := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(env.Env("X_ACCOUNT")), "@"))
@@ -206,8 +205,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 	if !*dryRun {
 		state, err = OpenState(*stateFile, account)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		defer state.Close()
 		// After x.com refused or challenged the session, nothing calls it
@@ -215,14 +213,12 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 		// every 30 minutes is the pattern that gets an account locked.
 		if *clearCooldown {
 			if err := state.ClearCooldown(RunScope); err != nil {
-				fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
-				return common.ExitFailure
+				return common.Fail(fs, stderr, err)
 			}
 		}
 		until, reason, err := state.Cooldown(RunScope)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		if until.After(deps.Now()) && reason == "rate_limit" {
 			logger.Infof("X: cooling down after a rate limit until %s; not calling x.com", until.Format(time.RFC3339))
@@ -248,8 +244,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 
 	session, err := deps.Capture(*browser)
 	if err != nil {
-		fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
-		return common.ExitFailure
+		return common.Fail(fs, stderr, err)
 	}
 	logger.Infof("Using the x.com session from %s (login %s)", session.Browser, session.Fingerprint())
 	api := deps.NewAPI(session, env)
@@ -268,8 +263,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 		case state != nil && errors.As(err, &limit):
 			until := pacer.RateLimitCooldown(limit.Reset, deps.Now())
 			if cerr := state.SetCooldown(RunScope, until, "rate_limit"); cerr != nil {
-				fmt.Fprintf(stderr, "pdw ingest x: %v\n", cerr)
-				return common.ExitFailure
+				return common.Fail(fs, stderr, cerr)
 			}
 			logger.Warningf("X: rate limited before the streams; next request no sooner than %s", until.Format(time.RFC3339))
 			return 0
@@ -332,8 +326,7 @@ func RunWith(args []string, stdout, stderr io.Writer, getenv func(string) string
 	} else {
 		ingest, err := ingestclient.FromEnv(env, cfg, logger)
 		if err != nil {
-			fmt.Fprintf(stderr, "pdw ingest x: %v\n", err)
-			return common.ExitFailure
+			return common.Fail(fs, stderr, err)
 		}
 		runner.State = state
 		runner.Client = ingest
