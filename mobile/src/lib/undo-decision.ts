@@ -33,8 +33,6 @@ type Clock = {
   now?: () => number;
 };
 
-export type DecisionHolder = ReturnType<typeof createDecisionHolder>;
-
 export function createDecisionHolder(clock: Clock, windowMs: number = UNDO_WINDOW_MS) {
   const now = clock.now ?? (() => Date.now());
   let held: { decision: HeldDecision; deadline: number } | null = null;

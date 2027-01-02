@@ -21,7 +21,6 @@ import {
   approvalTokenTimeLabel,
   approvalTokenUseSummary,
   buildApprovalDecision,
-  delegationTierFor,
   draftHasHighRisk,
   draftHighRiskItems,
   draftIsModified,
@@ -314,13 +313,6 @@ test('a human or policy approval has no token badge', () => {
 });
 
 // --- tiers and operation choices --------------------------------------------------
-
-test('an operation the catalog does not classify is treated as explicit opt-in, as the server does', () => {
-  assert.equal(delegationTierFor('gmail.archive_threads', TIERS), 'standard');
-  assert.equal(delegationTierFor('gmail.send_email', TIERS), 'explicit_opt_in');
-  assert.equal(delegationTierFor('brand_new.operation', TIERS), 'explicit_opt_in');
-  assert.equal(delegationTierFor('gmail.archive_threads', []), 'explicit_opt_in');
-});
 
 test('requested operations including high-risk start pre-checked with Risk Banner active, and unchecking drops confirmed_high_risk', () => {
   const pending = token({

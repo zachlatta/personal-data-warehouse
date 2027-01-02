@@ -73,15 +73,6 @@ export function parseMarkdown(markdown: string): Block[] {
   return blocks;
 }
 
-/** The body as one line of plain text, for the card preview. */
-export function plainText(markdown: string): string {
-  return parseMarkdown(markdown)
-    .map((block) => (block.kind === 'code' ? block.text : block.spans.map((s) => s.text).join('')))
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 // A card's preview as one run of text that keeps its links (blue, tappable,
 // as Muse's feed shows them) and bold, with blocks joined by spaces.
 export function previewSpans(markdown: string): Span[] {

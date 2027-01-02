@@ -1,17 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Linking, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { useMemo } from 'react';
+import { Image, Linking, Pressable, StyleSheet, View } from 'react-native';
 
 import { Avatar } from '@/components/avatar';
-import { ComposeMeta } from '@/components/compose-meta';
+import { MessageEditor, type MessageCardProps } from '@/components/message-editor';
 import { ThemedText } from '@/components/themed-text';
 import { Palette, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { useReviewDraftState } from '@/hooks/use-review-draft-state';
-import type { Mutation } from '@/lib/api';
 import { formatWhen } from '@/lib/format';
-import { textMessageReview, type MessageEditFields } from '@/lib/mutation-review';
-
-const TEXT_MAX = 4000;
+import { textMessageReview } from '@/lib/mutation-review';
 
 // A text from the Pixel, reviewed as the message it is: who receives it (for
 // a group text, every member by card and number), the latest messages with
@@ -20,68 +16,13 @@ const TEXT_MAX = 4000;
 // the server before approval: approval sends what is stored, never what is on
 // screen. The number is not editable here or on the web: a wrong number is a
 // deny.
-export function TextMessageCard({
-  mutation,
-  pending: requestPending = mutation.status === 'pending_review',
-  busy = false,
-  onSave,
-  onPendingChange,
-  requestReason,
-  locked,
-  alone,
-}: {
-  mutation: Mutation;
-  pending?: boolean;
-  busy?: boolean;
-  onSave?: (fields: MessageEditFields) => Promise<void>;
-  // Unsaved text is reported up: Send approves the stored message, so the
-  // screen saves this on the way to sending.
-  onPendingChange?: (fields: MessageEditFields | null) => void;
-  requestReason?: string;
-  // The screen's scroll lock: not focusable while the page moves.
-  locked?: boolean;
-  // The request's only message: drawn on the page itself, not as a card on
-  // it, so the draft gets the screen's full width.
-  alone?: boolean;
-}) {
+export function TextMessageCard({ requestReason, alone, ...editing }: MessageCardProps) {
+  const { mutation } = editing;
   const theme = useTheme();
   // What sits on the card, or on the page when there is no card.
   const surface = alone ? theme.backgroundElement : theme.background;
   const review = useMemo(() => textMessageReview(mutation), [mutation]);
-  const pending = requestPending && mutation.status === 'pending_review';
-  const editable = pending && !!onSave;
-  const [text, setText] = useReviewDraftState(`${mutation.request_id}:${mutation.id}:text`, review.text, review.text, pending);
-  const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
-  const dirty = text.trim() !== review.text.trim();
-  const [focused, setFocused] = useState(false);
-  // Held in a ref: the parent passes a fresh closure every render.
-  const report = useRef(onPendingChange);
-  useEffect(() => {
-    report.current = onPendingChange;
-  }, [onPendingChange]);
   const hasAttachments = review.attachments.length > 0;
-  const unsavedText = editable && dirty && (hasAttachments || text.trim()) ? text.trim() : null;
-  useEffect(() => {
-    report.current?.(unsavedText !== null ? { text: unsavedText } : null);
-  }, [unsavedText]);
-  useEffect(() => {
-    const reporter = report;
-    return () => reporter.current?.(null);
-  }, []);
-  const save = async () => {
-    if (!onSave) return;
-    const trimmed = text.trim();
-    if (!trimmed && !hasAttachments) { setError('The message cannot be empty.'); return; }
-    if (trimmed.length > TEXT_MAX) { setError(`Texts are at most ${TEXT_MAX} characters.`); return; }
-    setError('');
-    try {
-      await onSave({ text: trimmed });
-      setSaved(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
   return (
     <View style={[styles.card, alone ? styles.cardAlone : { backgroundColor: theme.backgroundElement }]}>
       {review.group ? (
@@ -165,38 +106,13 @@ export function TextMessageCard({
             })}
           </View>
         ) : null}
-        {editable ? (
-          <>
-            <TextInput
-              accessibilityLabel={hasAttachments ? 'Optional caption' : 'Message text'}
-              placeholder={hasAttachments ? 'Optional caption' : undefined}
-              placeholderTextColor={theme.textSecondary}
-              value={text}
-              onChangeText={(value) => { setText(value); setSaved(false); }}
-              editable={!busy && (focused || !locked)}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              multiline
-              autoCapitalize="sentences"
-              autoCorrect
-              maxLength={TEXT_MAX}
-              style={[styles.input, { color: theme.text, backgroundColor: surface, borderColor: dirty ? Palette.warning : '#8A878444' }]}
-            />
-            <ComposeMeta
-              hint={saved && !dirty ? 'Saved. Send sends this text.' : dirty ? 'Edited. Send saves it first.' : hasAttachments ? 'Optional caption.' : 'Tap to edit before sending.'}
-              length={text.length}
-              max={TEXT_MAX}
-              dirty={dirty}
-              busy={busy}
-              onSave={() => { void save(); }}
-            />
-            {error ? <ThemedText type="small" style={styles.error}>{error}</ThemedText> : null}
-          </>
-        ) : (review.text || !hasAttachments) ? (
-          <View style={[styles.bubble, styles.finalBubble, { backgroundColor: surface }]}>
-            <ThemedText selectable>{review.text || '(no text)'}</ThemedText>
-          </View>
-        ) : null}
+        <MessageEditor {...editing} stored={review.text} noun="Texts" hint={hasAttachments ? 'Optional caption.' : 'Tap to edit before sending.'} caption={hasAttachments} surface={surface}>
+          {review.text || !hasAttachments ? (
+            <View style={[styles.bubble, styles.finalBubble, { backgroundColor: surface }]}>
+              <ThemedText selectable>{review.text || '(no text)'}</ThemedText>
+            </View>
+          ) : null}
+        </MessageEditor>
         {review.sent ? (
           <ThemedText type="small" themeColor="textSecondary">
             {review.sent.alreadySent ? 'Already sent earlier' : 'Sent'}{review.sent.protocol ? ` over ${review.sent.protocol}` : ''}{review.sent.state ? ` (${review.sent.state})` : ''}
@@ -227,6 +143,5 @@ const styles = StyleSheet.create({
   attachments: { gap: Spacing.one },
   attachmentCard: { borderRadius: 10, padding: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: '#8A878444', gap: 6 },
   attachmentImage: { width: '100%', height: 220, borderRadius: 8 },
-  input: { minHeight: 110, borderRadius: 10, padding: 12, borderWidth: 1, fontSize: 16, lineHeight: 22, textAlignVertical: 'top' },
   error: { color: Palette.danger },
 });

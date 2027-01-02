@@ -16,7 +16,6 @@ import type {
   ApprovalTokenSpec,
   ApprovalTokenTargetOperation,
   ApprovalTokenUse,
-  DelegationTier,
   DelegationTargets,
   DelegationTierEntry,
 } from './api.ts';
@@ -234,11 +233,6 @@ export function approvalTokenActorBadge(approvedBy: string | null | undefined, s
   const tokenId = approvedBy.slice(APPROVAL_TOKEN_ACTOR_PREFIX.length).trim();
   if (!tokenId) return null;
   return { tokenId, label: `${status === 'rejected' ? 'Denied' : 'Approved'} by temporary token ${tokenId}` };
-}
-
-// DelegationTierFor: an operation PDW has not classified is explicit opt-in.
-export function delegationTierFor(operation: string, tiers: DelegationTierEntry[]): DelegationTier {
-  return tiers.find((entry) => entry.operation === operation)?.tier ?? 'explicit_opt_in';
 }
 
 export type ApprovalOperationChoice = {

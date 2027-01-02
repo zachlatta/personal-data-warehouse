@@ -1,11 +1,10 @@
 // Web app URLs that the phone app opens itself. Android hands it any
 // https://<host>/<prefix>… link (the intent filters in app.json, verified by
 // the server's /.well-known/assetlinks.json); this maps the web path to the
-// matching screen. Keep the prefixes, app.json and the server's webapp.Routes
+// matching screen. Keep the paths below, app.json and the server's webapp.Routes
 // in step. /connections stays in the browser: the app's Connections screen is
 // in Settings, and a new App Link prefix needs a native build.
 export const APP_LINK_HOSTS = ['personal-data-warehouse.zachlatta.com'];
-export const APP_LINK_PREFIXES = ['/timeline', '/mutation-review', '/search', '/notifications'];
 
 const reencode = (segment: string) => {
   try {

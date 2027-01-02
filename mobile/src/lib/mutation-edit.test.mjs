@@ -124,6 +124,7 @@ function load(path, react, held = []) {
   const modules = (id) => {
     if (stubs[id]) return stubs[id];
     if (id === 'react/jsx-runtime') return require(id);
+    if (id === '@/components/message-editor') return load('../components/message-editor.tsx', react);
     if (id === '@/hooks/use-review-draft-state') return load('../hooks/use-review-draft-state.ts', react);
     const lib = id.replace('@/lib/', '');
     if (realLibs.has(lib)) return require(`./${lib}.ts`);
@@ -222,27 +223,57 @@ test('a change someone else made between two edits stops the second one', async 
   assert.match(draw().error, /changed since you opened it/);
 });
 
-for (const [kind, mutation, path, name] of [
-  ['Slack message', slack, '../components/slack-send-review.tsx', 'SlackSendMessageCard'],
-  ['text', text, '../components/text-message-review.tsx', 'TextMessageCard'],
+function mountCard(mutation, path, name, onSave) {
+  require('./review-drafts.ts').reviewDrafts.clear();
+  const runtime = hooks();
+  const Card = load(path, runtime.react)[name];
+  return () => {
+    runtime.begin();
+    const card = Card({ mutation, pending: true, onSave });
+    const editor = find(card, (node) => node.type?.name === 'MessageEditor')[0];
+    const tree = editor.type(editor.props);
+    return {
+      input: find(tree, (node) => node.type === 'TextInput')[0],
+      meta: find(tree, (node) => node.type === 'ComposeMeta')[0],
+      said: find(tree, (node) => node.type === 'ThemedText').map((node) => [node.props.children].flat().join('')).join(' | '),
+    };
+  };
+}
+
+for (const [kind, mutation, path, name, tooLong] of [
+  ['Slack message', slack, '../components/slack-send-review.tsx', 'SlackSendMessageCard', 'Slack messages are at most 4000 characters.'],
+  ['text', text, '../components/text-message-review.tsx', 'TextMessageCard', 'Texts are at most 4000 characters.'],
 ]) {
   test(`a stale Save leaves the ${kind} editor open with the typed text`, async (t) => {
     serve(t, [mutation()], { revision: 9 });
-    require('./review-drafts.ts').reviewDrafts.clear();
-    const runtime = hooks();
-    const Card = load(path, runtime.react)[name];
-    const draw = () => {
-      runtime.begin();
-      const tree = Card({ mutation: mutation(), pending: true, onSave: async (fields) => { await editMutation(config, 'req-1', 'mut-1', fields, 7); } });
-      return { tree, input: find(tree, (node) => node.type === 'TextInput')[0], meta: find(tree, (node) => node.type === 'ComposeMeta')[0] };
-    };
+    const draw = mountCard(mutation(), path, name, async (fields) => { await editMutation(config, 'req-1', 'mut-1', fields, 7); });
     draw().input.props.onChangeText('New words');
     draw().meta.props.onSave();
     await new Promise((resolve) => { setTimeout(resolve, 20); });
     const after = draw();
     assert.equal(after.input.props.value, 'New words');
     assert.equal(after.meta.props.dirty, true);
-    const said = find(after.tree, (node) => node.type === 'ThemedText').map((node) => [node.props.children].flat().join(''));
-    assert.ok(said.some((line) => /changed since you opened it/.test(line)), said.join(' | '));
+    assert.match(after.said, /changed since you opened it/);
+  });
+
+  test(`an empty or overlong ${kind} is refused before it is saved`, async () => {
+    const saves = [];
+    const draw = mountCard(mutation(), path, name, async (fields) => { saves.push(fields); });
+    for (const [words, refusal] of [['  ', 'The message cannot be empty.'], ['x'.repeat(4001), tooLong]]) {
+      draw().input.props.onChangeText(words);
+      draw().meta.props.onSave();
+      assert.equal(draw().said, refusal);
+    }
+    assert.deepEqual(saves, []);
   });
 }
+
+test('a text with an attachment may lose its caption', async () => {
+  const saves = [];
+  const mutation = text();
+  mutation.payload.attachments = [{ filename: 'example.png', content_type: 'image/png', size_bytes: 10 }];
+  const draw = mountCard(mutation, '../components/text-message-review.tsx', 'TextMessageCard', async (fields) => { saves.push({ ...fields }); });
+  draw().input.props.onChangeText(' ');
+  draw().meta.props.onSave();
+  assert.deepEqual(saves, [{ text: '' }]);
+});

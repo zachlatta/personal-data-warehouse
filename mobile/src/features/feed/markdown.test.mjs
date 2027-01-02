@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseInline, parseMarkdown, plainText, previewSpans } from './markdown.ts';
+import { parseInline, parseMarkdown, previewSpans } from './markdown.ts';
 
 test('inline bold, italics, code and links', () => {
   assert.deepEqual(parseInline('a **b** _c_ `d` [e](https://x.test)'), [
@@ -16,10 +16,6 @@ test('blocks: headings, bullets, quotes, code and wrapped paragraphs', () => {
   assert.equal(blocks[1].spans[0].text, 'line one line two');
   assert.equal(blocks[3].ordered, '2');
   assert.equal(blocks[5].text, 'x = 1');
-});
-
-test('the card preview is the text without markup', () => {
-  assert.equal(plainText('## Why\n\n**Bold** move, see [here](https://x.test).\n- one'), 'Why Bold move, see here. one');
 });
 
 test('a preview keeps its links and bold in one run of text', () => {
