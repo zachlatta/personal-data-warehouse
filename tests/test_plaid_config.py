@@ -49,6 +49,6 @@ def test_load_settings_rejects_plaid_transaction_lookback_above_maximum(monkeypa
     try:
         load_settings(require_postgres=False, require_gmail=False, require_plaid=True)
     except ValueError as exc:
-        assert "PLAID_TRANSACTIONS_LOOKBACK_DAYS must be at most 730" in str(exc)
+        assert "PLAID_TRANSACTIONS_LOOKBACK_DAYS must be between 1 and 730" in str(exc)
     else:
         raise AssertionError("Plaid transaction lookback above the API maximum should fail fast")

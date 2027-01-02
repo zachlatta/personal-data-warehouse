@@ -175,7 +175,7 @@ def screen_timelapse_object_store(settings):
     return build_object_store(
         google_drive_spec(
             folder_id=settings.voice_memos.google_drive_folder_id,
-            account=settings.voice_memos.account,
+            account=settings.voice_memos.google_drive_account,
             source=SCREEN_TIMELAPSE_SOURCE,
             blob_kind="screen_timelapse_screenshot",
             metadata_kind="screen_timelapse_accessibility_tree",

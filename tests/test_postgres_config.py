@@ -43,52 +43,6 @@ def test_load_settings_skips_warehouse_url_when_explicitly_disabled(monkeypatch)
     assert settings.postgres_database_url is None
 
 
-def test_local_upload_configs_use_app_ingest_without_drive_folders(monkeypatch) -> None:
-    monkeypatch.setattr(config, "load_dotenv", lambda: None)
-    for name in (
-        "VOICE_MEMOS_GOOGLE_DRIVE_FOLDER_ID",
-        "VOICE_MEMOS_DRIVE_FOLDER_ID",
-        "APPLE_NOTES_GOOGLE_DRIVE_FOLDER_ID",
-        "APPLE_MESSAGES_GOOGLE_DRIVE_FOLDER_ID",
-        "WHATSAPP_GOOGLE_DRIVE_FOLDER_ID",
-        "AGENT_SESSIONS_GOOGLE_DRIVE_FOLDER_ID",
-        "VOICE_MEMOS_STORAGE_BACKEND",
-        "APPLE_NOTES_STORAGE_BACKEND",
-        "APPLE_MESSAGES_STORAGE_BACKEND",
-        "WHATSAPP_STORAGE_BACKEND",
-        "AGENT_SESSIONS_STORAGE_BACKEND",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MCP_BASE_URL", "https://pdw.example.test")
-    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.test")
-    monkeypatch.setenv("VOICE_MEMOS_ACCOUNT", "zach@example.test")
-    monkeypatch.setenv("APPLE_NOTES_ACCOUNT", "zach@example.test")
-    monkeypatch.setenv("APPLE_MESSAGES_ACCOUNT", "zach@example.test")
-    monkeypatch.setenv("AGENT_SESSIONS_ACCOUNT", "zach@example.test")
-    monkeypatch.setenv("GOOGLE_DRIVE_SOURCE_ENABLED", "0")
-
-    # WhatsApp is intentionally excluded: its in-Dagster client writes straight
-    # to Drive, so it has no http_app upload path and always needs a Drive folder.
-    settings = load_settings(
-        require_postgres=False,
-        require_gmail=False,
-        require_voice_memos=True,
-        require_apple_notes=True,
-        require_apple_messages=True,
-        require_agent_sessions=True,
-    )
-
-    assert settings.voice_memos is not None
-    assert settings.apple_notes is not None
-    assert settings.apple_messages is not None
-    assert settings.agent_sessions is not None
-    assert settings.voice_memos.storage_backend == "http_app"
-    assert settings.apple_notes.storage_backend == "http_app"
-    assert settings.apple_messages.storage_backend == "http_app"
-    assert settings.agent_sessions.storage_backend == "http_app"
-    assert config.GOOGLE_DRIVE_SCOPE not in settings.google_scopes
-
-
 def test_whatsapp_downloads_history_media_by_default(monkeypatch) -> None:
     monkeypatch.setattr(config, "load_dotenv", lambda: None)
     monkeypatch.delenv("WHATSAPP_DOWNLOAD_HISTORY_MEDIA", raising=False)
@@ -152,7 +106,7 @@ def test_claude_desktop_sync_is_enabled_by_default(monkeypatch) -> None:
     assert settings.claude_desktop is not None
     assert settings.claude_desktop.account == "account@example.test"
     assert settings.claude_desktop.enabled is True
-    assert settings.claude_desktop.base_url == config.DEFAULT_CLAUDE_DESKTOP_BASE_URL
+    assert settings.claude_desktop.base_url == config.ClaudeDesktopConfig.base_url
 
 
 def test_claude_desktop_sync_can_be_disabled(monkeypatch) -> None:
@@ -166,37 +120,128 @@ def test_claude_desktop_sync_can_be_disabled(monkeypatch) -> None:
     assert settings.claude_desktop.enabled is False
 
 
-def test_local_upload_configs_use_main_api_url_without_drive_folders(monkeypatch) -> None:
+@pytest.fixture
+def environment(monkeypatch):
+    """Only the variables a test names."""
     monkeypatch.setattr(config, "load_dotenv", lambda: None)
-    for name in (
-        "MCP_BASE_URL",
-        "VOICE_MEMOS_GOOGLE_DRIVE_FOLDER_ID",
-        "VOICE_MEMOS_DRIVE_FOLDER_ID",
-        "VOICE_MEMOS_STORAGE_BACKEND",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("PDW_API_URL", "https://pdw.example.test")
-    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.test")
-    monkeypatch.setenv("VOICE_MEMOS_ACCOUNT", "zach@example.test")
-    monkeypatch.setenv("GOOGLE_DRIVE_SOURCE_ENABLED", "0")
+    monkeypatch.setattr(config.os, "environ", {})
 
-    settings = load_settings(require_postgres=False, require_gmail=False, require_voice_memos=True)
+    def load(require=(), **variables):
+        config.os.environ.update(variables)
+        return load_settings(require_postgres=False, require_gmail=False, **{f"require_{name}": True for name in require})
 
-    assert settings.voice_memos is not None
-    assert settings.voice_memos.storage_backend == "http_app"
-    assert config.GOOGLE_DRIVE_SCOPE not in settings.google_scopes
+    return load
 
 
-def test_drive_reader_folder_keeps_drive_scope_with_app_url(monkeypatch) -> None:
-    monkeypatch.setattr(config, "load_dotenv", lambda: None)
-    monkeypatch.delenv("VOICE_MEMOS_STORAGE_BACKEND", raising=False)
-    monkeypatch.setenv("MCP_BASE_URL", "https://pdw.example.test")
-    monkeypatch.setenv("GMAIL_ACCOUNTS", "zach@example.test")
-    monkeypatch.setenv("VOICE_MEMOS_ACCOUNT", "zach@example.test")
-    monkeypatch.setenv("VOICE_MEMOS_GOOGLE_DRIVE_FOLDER_ID", "drive-folder")
+INBOXES = (
+    "voice_memos", "apple_notes", "apple_messages", "apple_contacts", "browser_history", "photos", "manual_finance",
+    "whatsapp", "agent_sessions", *config.SHARED_INBOXES,
+)
 
-    settings = load_settings(require_postgres=False, require_gmail=False, require_voice_memos=True)
 
-    assert settings.voice_memos is not None
-    assert settings.voice_memos.storage_backend == "google_drive"
+def _folders(settings) -> dict[str, tuple[str, str]]:
+    return {
+        name: (source.google_drive_account, source.google_drive_folder_id)
+        for name in INBOXES if (source := getattr(settings, name)) is not None
+    }
+
+
+def test_one_account_and_folder_serve_every_inbox(environment) -> None:
+    settings = environment(INBOXES, GMAIL_ACCOUNTS="me@example.com,other@example.com", VOICE_MEMOS_DRIVE_FOLDER_ID="shared")
+    assert _folders(settings) == dict.fromkeys(INBOXES, ("me@example.com", "shared"))
     assert config.GOOGLE_DRIVE_SCOPE in settings.google_scopes
+
+
+@pytest.mark.parametrize(
+    ("source", "followers"),
+    [
+        ("APPLE_NOTES", {"apple_notes", "apple_messages", "apple_contacts", "browser_history", "whatsapp", "agent_sessions", *config.SHARED_INBOXES}),
+        ("APPLE_MESSAGES", {"apple_messages", "apple_contacts", "browser_history", "whatsapp", "agent_sessions", *config.SHARED_INBOXES}),
+        ("APPLE_CONTACTS", {"apple_contacts", "browser_history", *config.SHARED_INBOXES}),
+        ("BROWSER_HISTORY", {"browser_history", *config.SHARED_INBOXES}),
+        ("SCANS", {"scans"}),
+        ("PHOTOS", {"photos"}),
+    ],
+)
+def test_an_inbox_without_a_folder_of_its_own_follows_another(environment, source: str, followers: set[str]) -> None:
+    """The app files uploads by the same rule, so a wrong one leaves a device's batches unread."""
+    settings = environment(
+        INBOXES, GMAIL_ACCOUNTS="me@example.com", VOICE_MEMOS_GOOGLE_DRIVE_FOLDER_ID="shared",
+        **{f"{source}_GOOGLE_DRIVE_FOLDER_ID": "its-own"},
+    )
+    assert {name for name, (_, folder) in _folders(settings).items() if folder == "its-own"} == followers
+
+
+def test_an_inbox_is_read_only_when_asked_for_or_set_up_and_a_missing_folder_stops_only_its_reader(environment) -> None:
+    assert _folders(environment(GMAIL_ACCOUNTS="me@example.com")) == {}
+    # A host that only uploads names an account and has no folder.
+    assert _folders(environment(APPLE_NOTES_ACCOUNT="me@example.com")) == {}
+    with pytest.raises(ValueError, match="APPLE_NOTES_GOOGLE_DRIVE_FOLDER_ID"):
+        environment(["apple_notes"])
+    assert _folders(environment(VOICE_MEMOS_GOOGLE_DRIVE_FOLDER_ID="shared")).keys() == {"voice_memos", "apple_notes"}
+
+
+def test_our_own_folders_are_never_ingested_as_documents(environment) -> None:
+    settings = environment(
+        GMAIL_ACCOUNTS="me@example.com", VOICE_MEMOS_GOOGLE_DRIVE_FOLDER_ID="shared", SCANS_GOOGLE_DRIVE_FOLDER_ID="scans",
+        GMAIL_ATTACHMENT_GOOGLE_DRIVE_FOLDER_ID="mail", GOOGLE_DRIVE_EXCLUDE_FOLDER_IDS="private",
+    )
+    assert settings.google_drive_source.exclude_folder_ids == ("private", "shared", "mail", "scans")
+
+
+@pytest.mark.parametrize(
+    ("variables", "message"),
+    [
+        ({"GMAIL_PAGE_SIZE": "501"}, "GMAIL_PAGE_SIZE must be between 1 and 500"),
+        ({"CALENDAR_PAGE_SIZE": "0"}, "CALENDAR_PAGE_SIZE must be between 1 and 2500"),
+        ({"GMAIL_ATTACHMENT_MAX_BYTES": "-1"}, "GMAIL_ATTACHMENT_MAX_BYTES must be at least 0"),
+        ({"SLACK_PAGE_SIZE": "many"}, "SLACK_PAGE_SIZE must be an integer"),
+        ({"HACKER_NEWS_ACCOUNT": "me", "HACKER_NEWS_POLL_INTERVAL_SECONDS": "59"}, "HACKER_NEWS_POLL_INTERVAL_SECONDS must be at least 60"),
+        ({"GITHUB_ACCOUNT": "me", "GITHUB_PROXY_BASE_URL": "https://example.com"}, "GITHUB_PROXY_API_KEY must be set together"),
+        ({"INTELLIGENCE_API_KEY": "key"}, "INTELLIGENCE_BASE_URL"),
+        ({"SIMPLEFIN_ACCESS_URL": "http://example.com", "SIMPLEFIN_ACCOUNT": "me"}, "must be the claimed https access URL"),
+        ({"SIMPLEFIN_ACCESS_URL": "https://example.com", "SIMPLEFIN_ACCOUNT": "me", "SIMPLEFIN_WINDOW_DAYS": "91"}, "between 1 and 90"),
+        ({"WHOOP_CLIENT_ID": "id"}, "WHOOP_ACCOUNT or GMAIL_ACCOUNTS"),
+        ({"ASSEMBLYAI_API_KEY": "key", "ASSEMBLYAI_MIN_SPEAKERS_EXPECTED": "9"}, "less than or equal to"),
+    ],
+)
+def test_a_setting_that_cannot_work_is_refused_by_name(environment, variables: dict[str, str], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        environment(**variables)
+
+
+def test_settings_are_read_by_type_and_a_blank_one_keeps_its_default(environment) -> None:
+    settings = environment(
+        ["agent"], GMAIL_ACCOUNTS="me@example.com", GMAIL_PAGE_SIZE=" ", GMAIL_INCLUDE_SPAM_TRASH="no", CONTACT_FORCE_FULL_SYNC="Yes",
+        WHOOP_CLIENT_ID="id", WHOOP_BASE_URL="https://example.com/", WHOOP_PRIVATE_HEART_RATE_SECONDS_REQUESTS_PER_RUN="0",
+        AGENT_DOCKER_MEMORY="8g", ASSEMBLYAI_API_KEY="key", ASSEMBLYAI_MAX_SPEAKERS_EXPECTED="",
+        COMMA_API_TOKEN="token", COMMA_POLL_INTERVAL_SECONDS="5",
+    )
+    assert (settings.gmail_page_size, settings.gmail_include_spam_trash, settings.contact_force_full_sync) == (500, False, True)
+    assert (settings.whoop.base_url, settings.whoop.client_id) == ("https://example.com", "id")
+    assert settings.whoop_private.heart_rate_seconds_requests_per_run == 0, "WHOOP configures its private API too"
+    assert settings.agent.docker_memory == "8g"
+    assert (settings.assemblyai.min_speakers_expected, settings.assemblyai.max_speakers_expected) == (1, None)
+    assert settings.comma.poll_interval_seconds == 60, "never faster than once a minute"
+
+
+def test_a_misspelled_requirement_is_refused() -> None:
+    for name in ("require_whatsap", "whatsapp"):
+        with pytest.raises(TypeError, match=name):
+            load_settings(**{name: True})
+
+
+def test_credentials_never_reach_a_printed_config(environment) -> None:
+    settings = environment(
+        GITHUB_ACCOUNT="me", GITHUB_SOURCE_TOKENS="tok-one", INTELLIGENCE_BASE_URL="https://example.com",
+        INTELLIGENCE_API_KEY="tok-two", INTELLIGENCE_ACCOUNT="me",
+    )
+    assert settings.github.tokens == ("tok-one",)
+    assert "tok-" not in repr(settings)
+
+
+def test_the_whoop_private_api_is_set_up_wherever_whoop_is(environment) -> None:
+    """Its credential is the published session, so it has no variable of its own to switch it on."""
+    settings = environment(WHOOP_ACCOUNT="me@example.com")
+    assert settings.whoop_private.account == "me@example.com"
+    assert settings.whoop_private.trend_metrics == config.DEFAULT_WHOOP_PRIVATE_TREND_METRICS

@@ -57,7 +57,7 @@ class FakeStore:
 @pytest.fixture
 def world(monkeypatch, inbox):
     """The inbox's settings, stores, lock and warehouse, all in memory."""
-    config = SimpleNamespace(google_drive_folder_id="folder", google_drive_account="drive@example.com", account="me@example.com")
+    config = SimpleNamespace(google_drive_folder_id="folder", google_drive_account="drive@example.com")
     state = SimpleNamespace(
         settings=SimpleNamespace(postgres_database_url=URL, **{inbox.config or inbox.name: config}),
         store=FakeStore(), specs=[], required=[], locks=[], closed=0, landed=[], acquired=True,
@@ -157,7 +157,7 @@ def test_the_store_is_the_sources_own_folder_account_and_tags(world, inbox) -> N
     (spec,) = world.specs
     assert (spec.namespace, spec.source) == ("folder", inbox.name)
     assert (spec.blob_kind, spec.metadata_kind) == (inbox.blob_kind, inbox.metadata_kind)
-    assert spec.google_drive.account == ("me@example.com" if inbox.name in VOICE else "drive@example.com")
+    assert spec.google_drive.account == "drive@example.com"
     assert spec.legacy_sources == (("voice_memos",) if inbox.name == "apple_voice_memos" else ())
 
 

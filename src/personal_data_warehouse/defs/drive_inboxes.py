@@ -94,12 +94,10 @@ class DriveInbox:
 
     def object_store(self, settings):
         config = getattr(settings, self.config or self.name)
-        # Voice uploads name the account alone; every other source has one for Drive.
-        account = config.account if self.config == "voice_memos" else config.google_drive_account
         return build_object_store(
             google_drive_spec(
                 folder_id=config.google_drive_folder_id,
-                account=account,
+                account=config.google_drive_account,
                 source=self.name,
                 blob_kind=self.blob_kind,
                 metadata_kind=self.metadata_kind,

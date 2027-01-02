@@ -60,7 +60,7 @@ def transcribe_voice_recordings(*, settings, logger, limit: int) -> VoiceMemosTr
             object_store = build_object_store(
                 google_drive_spec(
                     folder_id=settings.voice_memos.google_drive_folder_id,
-                    account=settings.voice_memos.account,
+                    account=settings.voice_memos.google_drive_account,
                     source="apple_voice_memos",
                     blob_kind="voice_memo_audio",
                     metadata_kind="voice_memo_metadata",

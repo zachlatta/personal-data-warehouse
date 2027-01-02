@@ -1546,7 +1546,6 @@ Transcription is a separate Dagster asset. Configure AssemblyAI:
 
 ```bash
 ASSEMBLYAI_API_KEY=...
-VOICE_MEMOS_TRANSCRIPTION_PROVIDER=assemblyai
 VOICE_MEMOS_TRANSCRIPTION_BATCH_SIZE=3
 AGENT_PROVIDER=codex
 AGENT_MODEL=gpt-6.1-sol
