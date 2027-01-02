@@ -216,7 +216,6 @@ def has_metadata_payloads(*, object_store: ObjectStore, stage: str = "inbox") ->
     return object_store.find_object(kind=METADATA_KIND, stage=stage) is not None
 
 
-
 def revision_key(listing: ObjectListing) -> tuple[str, str]:
     properties = listing.app_properties
     return (str(properties.get("note_id", "")), str(properties.get("revision_id", "")))
@@ -491,7 +490,6 @@ def library_storage_key(storage_key: str) -> str:
     if storage_key.startswith(INBOX_PREFIX):
         return f"{LIBRARY_PREFIX}{storage_key[len(INBOX_PREFIX):]}"
     return storage_key
-
 
 
 def safe_object_key_part(value: str) -> str:

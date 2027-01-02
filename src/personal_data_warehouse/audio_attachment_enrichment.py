@@ -264,6 +264,7 @@ class AudioAttachmentTranscriptionRunner(AttachmentEnrichmentRunner):
             path.write_bytes(content)
             yield path
 
+
 def _audio_candidate_query(source: AudioEnrichmentSource, *, projection: str, tail: str) -> str:
     """Build a candidate-selection query for ``source``.
 

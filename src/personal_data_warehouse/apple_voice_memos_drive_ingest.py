@@ -143,7 +143,6 @@ def find_audio_listing(
     raise ValueError(f"Could not find audio object for Voice Memo content_sha256={content_sha256}")
 
 
-
 def listing_from_stored_object(stored_object: Mapping[str, Any]) -> ObjectListing:
     return ObjectListing(ref=stored_object_from_mapping(stored_object), app_properties={}, filename="")
 

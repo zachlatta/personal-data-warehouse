@@ -264,8 +264,6 @@ from personal_data_warehouse.finance_views import FinanceViews
 from personal_data_warehouse.pipeline_health import (
     EPOCH as PIPELINE_HEALTH_EPOCH,
 )
-# The two residency floors and EXACT_CUT_SHARE_ATTENTION are not used here. Import
-# them from pipeline_health_views, never through postgres.py.
 from personal_data_warehouse.pipeline_health_views import (
     PipelineHealthViews,
     _failed_run_reason_sql,
@@ -282,6 +280,7 @@ from personal_data_warehouse.relations import (
     physical_schema_names,
     relation as canonical_relation,
 )
+# Copies: setting one here changes nothing (tests/test_search_functions.py).
 from personal_data_warehouse.search_functions import (
     SEARCH_EMBEDDING_DIMENSIONS,
     SEARCH_TEXT_AGENT_WORK_PRIORITIES_SQL,
@@ -295,8 +294,6 @@ from personal_data_warehouse.search_functions import (
     SearchFunctions,
     search_text_pool_shard_sql,
 )
-# Not used here: import these from search_functions, never through postgres.py. They
-# are copies: setting one here changes nothing (tests/test_search_functions.py).
 # The tier definitions belong to the timeline's classifier, so they are
 # imported rather than restated here; this module only publishes them as
 # Postgres COMMENTs. timeline.py imports nothing from postgres.py, so there is

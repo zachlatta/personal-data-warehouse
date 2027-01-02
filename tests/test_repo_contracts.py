@@ -1545,7 +1545,7 @@ def test_agents_md_and_landing_rules_state_the_anti_magnet_rule() -> None:
 
 #: Lines in postgres.py now, with no margin. Lower it
 #: when code moves out. Never raise it to make room for a new view or source.
-POSTGRES_PY_MAX_LINES = 23_697
+POSTGRES_PY_MAX_LINES = 23_694
 
 
 def test_postgres_py_does_not_grow_back() -> None:

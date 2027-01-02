@@ -1539,7 +1539,7 @@ An hourly enrichment schedule remains enabled as a repair pass. For a Coolify sc
 instead of the Dagster UI:
 
 ```bash
-uv run python -c "from dagster import materialize; from personal_data_warehouse.defs.apple_voice_memos_drive_ingest import apple_voice_memos_drive_ingest; raise SystemExit(0 if materialize([apple_voice_memos_drive_ingest]).success else 1)"
+uv run python -c "from dagster import materialize; from personal_data_warehouse.defs.drive_inboxes import DRIVE_INGEST_ASSETS; raise SystemExit(0 if materialize([DRIVE_INGEST_ASSETS['apple_voice_memos']]).success else 1)"
 ```
 
 Transcription is a separate Dagster asset. Configure AssemblyAI:

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-
-
 from personal_data_warehouse.agent_sessions_drive_ingest import (
     AgentSessionsDriveIngestRunner,
     claude_desktop_event_row,

@@ -1687,7 +1687,6 @@ def test_ensure_upgrades_both_views_from_before_the_reasons_and_keeps_them_reada
     and recreates both views. The query role must be able to read the new ones."""
     import psycopg2
 
-
     def read_as_query_role() -> dict[str, list[dict]]:
         connection = psycopg2.connect(postgres_url())
         try:

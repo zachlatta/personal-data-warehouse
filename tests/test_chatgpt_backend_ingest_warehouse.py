@@ -12,8 +12,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import hashlib
 
-
-
 from personal_data_warehouse.chatgpt_backend import ConversationRef
 from personal_data_warehouse.chatgpt_backend_ingest import ChatGPTBackendIngestRunner
 from tests.fakes import FakeLogger

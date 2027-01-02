@@ -58,6 +58,7 @@ ENGAGEMENT_SCORE_SQL = (
     " - CASE WHEN e.dismiss_state = 'dismiss' THEN 5 ELSE 0 END)::numeric, 2)::float8"
 )
 
+
 def ensure_feed_tables(warehouse):
     for statement in STATEMENTS:
         warehouse._command(statement)

@@ -13,8 +13,6 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-
-
 from personal_data_warehouse.postgres import POSTGRES_TABLES
 from personal_data_warehouse.relations import BASE_SCHEMAS, relation
 from personal_data_warehouse.schema import (

@@ -11,8 +11,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import hashlib
 
-
-
 from personal_data_warehouse.pipeline_health import PIPELINES, TABLE_PIPELINES
 from personal_data_warehouse.postgres import (
     POSTGRES_INDEXES,

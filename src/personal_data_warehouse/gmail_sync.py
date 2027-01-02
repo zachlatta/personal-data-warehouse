@@ -76,6 +76,8 @@ FULL_SYNC_FROM = "full_from:"
 FULL_SYNC_DELETION_LIMIT = 2000
 HELD_ID_PAGE_ROWS = 20_000
 T = TypeVar("T")
+
+
 @dataclass(frozen=True)
 class MailboxSyncSummary:
     account: str

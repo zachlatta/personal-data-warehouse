@@ -14,7 +14,6 @@ import pytest
 
 from tests.conftest import postgres_url
 from tests.test_postgres_warehouse import (
-    provision_every_table,
     _health_conversation_row,
     _poll_every_health_conversation,
     _slack_message_row,

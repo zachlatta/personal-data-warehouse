@@ -238,6 +238,7 @@ class HackerNewsClient:
             raise HackerNewsError(f"/{list_name}: HTTP {response.status_code}")
         return parse_list_page(response.text, list_name=list_name, is_comments=comments)
 
+
 def _raise_for_throttle(response: requests.Response) -> None:
     if response.status_code in (429, 503):
         raise HackerNewsRateLimitError(f"HTTP {response.status_code} from {response.url}")

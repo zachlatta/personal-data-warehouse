@@ -124,7 +124,6 @@ def iter_archive_payloads(*, object_store: ObjectStore) -> Iterable[Mapping[str,
     yield from payloads
 
 
-
 def listing_context(listing: ObjectListing) -> dict[str, str]:
     context = dict(listing.ref)
     context["filename"] = listing.filename
@@ -290,7 +289,6 @@ def clean_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     clean.pop("_metadata_object", None)
     clean.pop("_artifacts", None)
     return clean
-
 
 
 def parse_timestamp(value: str) -> datetime:

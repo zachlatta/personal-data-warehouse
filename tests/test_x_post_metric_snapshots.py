@@ -21,8 +21,8 @@ from personal_data_warehouse.x_drive_ingest import (
     XDriveIngestRunner,
 )
 from personal_data_warehouse.x_metric_snapshot_backfill import XMetricSnapshotBackfill, format_summary
+from tests.fakes import FakeLogger
 from tests.test_x_drive_ingest import (
-    FakeLogger,
     FakeObjectStore,
     gz,
     listing,

@@ -189,7 +189,6 @@ def test_oldest_pending_timeline_write_is_the_epoch_when_nothing_is_pending(
 # --- chunk builder (live) -----------------------------------------------------
 
 from tests.test_postgres_warehouse import (  # noqa: E402 - shared fixtures
-    provision_every_table,
     _message_row,
     _slack_conversation_row,
     _slack_message_row,
