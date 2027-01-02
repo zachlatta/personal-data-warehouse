@@ -1581,12 +1581,17 @@ _UNDETECTED_BY_A_NAME_FINGERPRINT = {
 
 
 @pytest.mark.parametrize("mutation", sorted(_UNDETECTED_BY_A_NAME_FINGERPRINT))
-def test_a_warm_slot_is_recloned_after_any_catalog_change(mutation: str) -> None:
+@pytest.mark.parametrize("earlier_tests", [0, 2])
+def test_a_warm_slot_is_recloned_after_any_catalog_change(mutation: str, earlier_tests: int) -> None:
     databases = DisposableDatabases.create(_owned_postgres_url(), worker=_unique_worker())
     try:
         template = _warm_slot_fixture_template(databases)
         ns = databases.namespace
         first = databases.acquire_slot(template)
+        for _ in range(earlier_tests):
+            _run_sql(first, f'INSERT INTO "{ns}_app".items (body) VALUES (\'a\')')
+            databases.release_slot(first)
+            assert databases.acquire_slot(template) == first
         db = first.rsplit("/", 1)[1]
         _run_sql(first, _UNDETECTED_BY_A_NAME_FINGERPRINT[mutation].format(ns=ns, db=f'"{db}"'))
         databases.release_slot(first)
@@ -1597,6 +1602,41 @@ def test_a_warm_slot_is_recloned_after_any_catalog_change(mutation: str) -> None
         assert _run_sql(second, f"SELECT count(*) FROM pg_description d JOIN pg_class c ON c.oid = d.objoid "
                                 f"WHERE c.relname = 'items'") == [(0,)]
         databases.release_slot(second)
+    finally:
+        databases.close()
+
+
+def test_only_a_test_that_wrote_a_catalog_row_costs_a_scan_of_every_catalog(monkeypatch) -> None:
+    scans = []
+    real = local_test_runtime._catalog_state
+    monkeypatch.setattr(
+        local_test_runtime, "_catalog_state", lambda *a, **k: scans.append(k.get("prepared")) or real(*a, **k)
+    )
+    databases = DisposableDatabases.create(_owned_postgres_url(), worker=_unique_worker())
+    try:
+        template = _warm_slot_fixture_template(databases)
+        ns = databases.namespace
+        slot = databases.acquire_slot(template)
+        scans.clear()
+        insert = f'INSERT INTO "{ns}_app".items (body) VALUES (\'a\')'
+        for _ in range(2):  # a new clone, then one this worker reset itself
+            _run_sql(slot, insert)
+            databases.release_slot(slot)
+            assert databases.acquire_slot(template) == slot
+            # What a second of idling does: report whatever this session still holds back.
+            with databases._slot_by_url[slot].conn.cursor() as cursor:
+                cursor.execute("SELECT pg_stat_force_next_flush()")
+        assert scans == ["_pdw_shared_state"] * 2
+        # A temporary table writes catalog rows, which go with its session.
+        _run_sql(slot, "CREATE TEMP TABLE scratch (x int)")
+        databases.release_slot(slot)
+        assert databases.acquire_slot(template) == slot
+        assert scans[2:] == ["_pdw_catalog_state"]
+        # Counters somebody else reset prove nothing.
+        _run_sql(slot, f'COMMENT ON TABLE "{ns}_app".items IS \'changed\'')
+        _run_sql(slot, "SELECT pg_stat_reset()")
+        databases.release_slot(slot)
+        assert databases.acquire_slot(template) != slot
     finally:
         databases.close()
 

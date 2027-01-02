@@ -122,6 +122,10 @@ every `pdw_r<run>_*` database.
   shared, so none is mid-build);
 - every `pdw_r<run>_*` database whose run lock nobody holds (a crashed run).
 
+It then vacuums the shared catalogs: each clone writes about 540 rows there and autovacuum is
+off. The server runs with `io_method=sync`, because Postgres 18's I/O workers slow every drop a
+little more for as long as the server lives.
+
 ## A host without Docker
 
 Two settings, both explicit; nothing detects a container.
@@ -183,7 +187,10 @@ connection and prepared catalog/table queries on the hottest slots, and resets o
 test to what a fresh clone holds:
 
 1. end every other backend and wait for each to exit (temporary objects go with them);
-2. compare the catalogs with the fresh clone: a row count per catalog, and any catalog row
+2. ask Postgres's activity counters whether any catalog row was written since the last reset (about
+   1 ms; they count only this database, so the two shared catalogs are still read). If so, or if
+   somebody else reset the counters, compare the catalogs with the fresh clone: a row count per
+   catalog, and any catalog row
    written since the slot was last clean (its `xmin` at or after the slot's xid floor,
    compared circularly as Postgres compares xids; `age()` would race the other workers'
    xids), over ~50 per-database catalogs plus this database's rows of `pg_database` and

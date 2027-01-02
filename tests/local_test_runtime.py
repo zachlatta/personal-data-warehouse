@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 import fcntl
 import functools
 import hashlib
@@ -1175,7 +1176,7 @@ def collect_stale_templates(
                 continue
             cursor.execute(f"DELETE FROM public.{TEMPLATE_USAGE_TABLE} WHERE name = %s", (name,))
             dropped.append(name)
-        # Every clone writes about 1,800 rows to the shared catalogs and its drop
+        # Every clone writes about 540 rows to the shared catalogs and its drop
         # leaves them dead, with autovacuum off: 1.7 GB of a 3 GB tmpfs after
         # four hours of suites (2027-01-02).
         for catalog in SHARED_CATALOGS:
@@ -1226,7 +1227,7 @@ _SHARED_CATALOG_FILTERS = {
 }
 
 
-def _catalog_state_sql(*, prepared: bool = False) -> str:
+def _catalog_state_sql(*, prepared: bool = False, shared_only: bool = False) -> str:
     """One row per watched catalog: live rows, and how many were written by a
     transaction at or after the floor. Catalog tuples copied from the template
     keep the template's xmins, so any DDL since the floor shows up as a young
@@ -1240,8 +1241,9 @@ def _catalog_state_sql(*, prepared: bool = False) -> str:
     frozen xids (1, 2) as old (INT32_MAX), and avoid per-row text formatting
     and bigint parsing across ~60k catalog rows."""
     parts = []
-    catalogs = {name: _TEMP_NAMESPACE_FILTER.get(name, "true") for name in _WATCHED_CATALOGS}
-    catalogs.update(_SHARED_CATALOG_FILTERS)
+    catalogs = dict(_SHARED_CATALOG_FILTERS)
+    if not shared_only:
+        catalogs.update({name: _TEMP_NAMESPACE_FILTER.get(name, "true") for name in _WATCHED_CATALOGS})
     threshold = "$1" if prepared else "age(%(floor)s::text::xid)"
     for name, where in sorted(catalogs.items()):
         where_sql = where.replace("%%", "%") if prepared else where
@@ -1254,6 +1256,14 @@ def _catalog_state_sql(*, prepared: bool = False) -> str:
 
 
 _CATALOG_STATE_SQL = _catalog_state_sql()
+# Rows written to this database's own catalogs since its counters were last
+# reset, and when that was. A backend reports its counts before it leaves
+# pg_stat_activity, so once every other session has ended none is missing.
+_CATALOG_WRITES_SQL = (
+    "SELECT pg_stat_get_db_stat_reset_time((SELECT oid FROM pg_database WHERE datname = current_database())), "
+    "sum(pg_stat_get_tuples_inserted(c) + pg_stat_get_tuples_updated(c) + pg_stat_get_tuples_deleted(c)) "
+    f"FROM unnest(ARRAY[{', '.join(f"'pg_catalog.{name}'" for name in _WATCHED_CATALOGS)}]::regclass[]) AS c"
+)
 _NEXT_XID_SQL = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint"
 _USER_TABLES_SQL = """
 SELECT n.nspname, c.relname
@@ -1281,6 +1291,9 @@ FROM pg_sequences
 WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
 """
 _PREPARE_CATALOG_STATE_SQL = "PREPARE _pdw_catalog_state(int4) AS " + _catalog_state_sql(prepared=True)
+_PREPARE_SHARED_STATE_SQL = "PREPARE _pdw_shared_state(int4) AS " + _catalog_state_sql(
+    prepared=True, shared_only=True
+)
 _PREPARE_USER_TABLES_SQL = "PREPARE _pdw_user_tables AS " + _USER_TABLES_SQL
 _PREPARE_SEQUENCES_SQL = "PREPARE _pdw_sequences AS " + _SEQUENCES_SQL
 
@@ -1308,6 +1321,8 @@ class _WarmSlot:
     # Next xid when the slot was last known clean: a catalog tuple written at
     # or after it is the work of the test that just ran.
     xid_floor: int = 0
+    # When this database's activity counters were last reset (never, in a new clone).
+    counters_reset_at: datetime | None = None
     # Reusable autocommit connection for fast reset (warm relcache + prepared
     # catalog/table/sequence statements). Closed on discard, close, or LRU trim.
     conn: object | None = None
@@ -1364,10 +1379,10 @@ def _next_xid(cursor) -> int:
     return int(cursor.fetchone()[0])
 
 
-def _catalog_state(cursor, xid_floor: int, *, prepared: bool = False) -> dict[str, tuple[int, int]]:
+def _catalog_state(cursor, xid_floor: int, *, prepared: str = "") -> dict[str, tuple[int, int]]:
     floor_str = str(_xid32(xid_floor))
     if prepared:
-        cursor.execute("EXECUTE _pdw_catalog_state(age(%s::text::xid))", (floor_str,))
+        cursor.execute(f"EXECUTE {prepared}(age(%s::text::xid))", (floor_str,))
     else:
         cursor.execute(_CATALOG_STATE_SQL, {"floor": floor_str})
     return {catalog: (int(live), int(young)) for catalog, live, young in cursor.fetchall()}
@@ -1465,17 +1480,33 @@ def _ensure_slot_prepared(slot: "_WarmSlot", cursor) -> None:
     if slot.prepared:
         return
     cursor.execute(_PREPARE_CATALOG_STATE_SQL)
+    cursor.execute(_PREPARE_SHARED_STATE_SQL)
     cursor.execute(_PREPARE_USER_TABLES_SQL)
     cursor.execute(_PREPARE_SEQUENCES_SQL)
     slot.prepared = True
 
 
-def _slot_catalog_is_clean(cursor, slot: "_WarmSlot", *, prepared: bool = False) -> bool:
-    state = _catalog_state(cursor, slot.xid_floor, prepared=prepared)
-    if len(state) != len(slot.baseline.catalog_counts) or set(state) != set(slot.baseline.catalog_counts):
-        return False
-    return all(
-        young == 0 and live == slot.baseline.catalog_counts[name] for name, (live, young) in state.items()
+def _slot_catalog_is_clean(cursor, slot: "_WarmSlot") -> bool:
+    """Most tests write no catalog row, and the counters say so in about 1 ms.
+
+    Only when they do not (or someone else reset them) are all ~60k catalog
+    rows read. The two shared catalogs are always read: their counters are the
+    whole server's.
+    """
+    cursor.execute(_CATALOG_WRITES_SQL)
+    reset_at, writes = cursor.fetchone()
+    untouched = writes == 0 and reset_at == slot.counters_reset_at
+    counts = slot.baseline.catalog_counts
+    if not untouched:
+        # One added or dropped relation is the usual case, and the cheapest to see.
+        cursor.execute("SELECT count(*) FROM pg_catalog.pg_class")
+        if cursor.fetchone()[0] != counts["pg_class"]:
+            return False
+    state = _catalog_state(
+        cursor, slot.xid_floor, prepared="_pdw_shared_state" if untouched else "_pdw_catalog_state"
+    )
+    return set(state) == set(_SHARED_CATALOG_FILTERS if untouched else counts) and all(
+        young == 0 and live == counts[name] for name, (live, young) in state.items()
     )
 
 
@@ -1528,19 +1559,13 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
             return False
 
         with conn.cursor() as cursor:
-            # Fast-reject prepared transactions or added/dropped pg_class rows
-            # in one round-trip before scanning all 54 watched catalogs.
-            cursor.execute(
-                "SELECT (SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()), "
-                "(SELECT count(*) FROM pg_catalog.pg_class)"
-            )
-            prepared_xacts, pg_class_count = cursor.fetchone()
-            if prepared_xacts or pg_class_count != baseline.catalog_counts["pg_class"]:
+            cursor.execute("SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()")
+            if cursor.fetchone()[0]:
                 _close_slot_connection(slot)
                 return False
 
             _ensure_slot_prepared(slot, cursor)
-            if not _slot_catalog_is_clean(cursor, slot, prepared=True):
+            if not _slot_catalog_is_clean(cursor, slot):
                 _close_slot_connection(slot)
                 return False
 
@@ -1611,9 +1636,14 @@ def _reset_warm_slot(slot: "_WarmSlot") -> bool:
                     )
 
             # A fresh clone starts with zero activity counters (n_tup_ins, scans).
+            # This session's own (its TRUNCATE) must be reported before the reset,
+            # or they would show up after it as the next test's.
+            cursor.execute("SELECT pg_stat_force_next_flush()")
             # Capture the new xid floor in the same round-trip, after TRUNCATE/setval.
             cursor.execute("SELECT pg_stat_reset(), pg_snapshot_xmax(pg_current_snapshot())::text::bigint")
             slot.xid_floor = int(cursor.fetchone()[1])
+            cursor.execute(_CATALOG_WRITES_SQL)
+            slot.counters_reset_at = cursor.fetchone()[0]
         return True
     except Exception:
         _close_slot_connection(slot)
@@ -2248,7 +2278,7 @@ def _persistent_postgres_args(
         "max_wal_size=256MB",
         # Postgres 18's I/O workers keep an entry for every file they ever read
         # and walk them all at each DROP DATABASE: after four hours one drop
-        # took 130 ms and 290 ms of CPU, against 5 ms without them (2027-01-02).
+        # took 130 ms and 290 ms of CPU, against 14 ms without them (2027-01-02).
         "-c",
         "io_method=sync",
     ]
