@@ -1262,7 +1262,7 @@ _CATALOG_STATE_SQL = _catalog_state_sql()
 _CATALOG_WRITES_SQL = (
     "SELECT pg_stat_get_db_stat_reset_time((SELECT oid FROM pg_database WHERE datname = current_database())), "
     "sum(pg_stat_get_tuples_inserted(c) + pg_stat_get_tuples_updated(c) + pg_stat_get_tuples_deleted(c)) "
-    f"FROM unnest(ARRAY[{', '.join(f"'pg_catalog.{name}'" for name in _WATCHED_CATALOGS)}]::regclass[]) AS c"
+    "FROM unnest(ARRAY[" + ", ".join(f"'pg_catalog.{name}'" for name in _WATCHED_CATALOGS) + "]::regclass[]) AS c"
 )
 _NEXT_XID_SQL = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint"
 _USER_TABLES_SQL = """
