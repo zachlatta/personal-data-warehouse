@@ -355,6 +355,8 @@ def test_default_start_launches_extension_complete_postgres_on_a_dynamic_port() 
         "-c",
         "max_wal_size=256MB",
         "-c",
+        "io_method=sync",
+        "-c",
         "max_parallel_workers=4",
     ]
     assert ["docker", "port", "pdw-tests-owned-123", "5432/tcp"] in docker.calls
@@ -1347,6 +1349,7 @@ def test_persistent_postgres_reuses_healthy_matching_container_and_recreates_on_
     assert run_cmd[run_cmd.index("--memory") + 1] == "4096m"
     assert run_cmd[run_cmd.index("--shm-size") + 1] == "256m"
     assert "autovacuum=off" in run_cmd
+    assert "io_method=sync" in run_cmd
     assert "wal_level=minimal" in run_cmd
     assert "max_wal_senders=0" in run_cmd
     # The run is named, and the name is handed to workers.
@@ -1777,7 +1780,14 @@ def test_the_collector_drops_a_dead_runs_databases_in_the_real_cluster() -> None
                 cursor.execute(f'CREATE DATABASE "{name}" TEMPLATE template0')
             # Other workers' template builds hold the lock shared; a startup
             # round would skip, this one waits its turn.
+            vacuums = "SELECT pg_stat_get_vacuum_count('pg_catalog.pg_shdepend'::regclass)"
+            cursor.execute(vacuums)
+            vacuumed = cursor.fetchone()[0]
             dropped = collect_stale_templates(cursor, lock_dir=lock_dir, env={}, wait=True)
+            # Or the shared catalogs grow with every clone until the tmpfs is full.
+            cursor.execute("SELECT pg_stat_force_next_flush()")
+            cursor.execute(vacuums)
+            assert cursor.fetchone()[0] > vacuumed
             cursor.execute("SELECT datname FROM pg_database WHERE datname = ANY(%s)", (names,))
             remaining = {row[0] for row in cursor.fetchall()}
         assert f"pdw_r{dead}_gw0" in dropped

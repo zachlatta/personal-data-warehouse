@@ -1106,6 +1106,9 @@ def plan_collection(
     return doomed
 
 
+SHARED_CATALOGS = ("pg_shdepend", "pg_database", "pg_db_role_setting", "pg_authid", "pg_auth_members")
+
+
 def collect_stale_templates(
     cursor,
     *,
@@ -1122,6 +1125,7 @@ def collect_stale_templates(
     - a staging database (no builder can be mid-build: they hold the GC lock
       shared, and this round holds it exclusively or does nothing);
     - a database of a run whose run lock nobody holds (it crashed).
+    What it and earlier runs dropped is then vacuumed out of the shared catalogs.
     ``keep`` names databases this run is about to use. A run's startup
     skips a round while any build holds the lock; ``wait`` waits for one.
     """
@@ -1171,6 +1175,11 @@ def collect_stale_templates(
                 continue
             cursor.execute(f"DELETE FROM public.{TEMPLATE_USAGE_TABLE} WHERE name = %s", (name,))
             dropped.append(name)
+        # Every clone writes about 1,800 rows to the shared catalogs and its drop
+        # leaves them dead, with autovacuum off: 1.7 GB of a 3 GB tmpfs after
+        # four hours of suites (2027-01-02).
+        for catalog in SHARED_CATALOGS:
+            cursor.execute(f"VACUUM pg_catalog.{catalog}")
     finally:
         cursor.execute("SELECT pg_advisory_unlock(%s)", (TEMPLATE_GC_LOCK_KEY,))
     return dropped
@@ -2237,6 +2246,11 @@ def _persistent_postgres_args(
         "maintenance_work_mem=32MB",
         "-c",
         "max_wal_size=256MB",
+        # Postgres 18's I/O workers keep an entry for every file they ever read
+        # and walk them all at each DROP DATABASE: after four hours one drop
+        # took 130 ms and 290 ms of CPU, against 5 ms without them (2027-01-02).
+        "-c",
+        "io_method=sync",
     ]
     if persistent:
         args += [
