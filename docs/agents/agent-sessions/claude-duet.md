@@ -183,6 +183,19 @@ python -m personal_data_warehouse.duet_backfill
 python -m personal_data_warehouse.duet_backfill --apply
 ```
 
+`--scrub-apx` is a separate repair, for an `apx_` key that was stored before the
+masking rule. It masks that kind of key only, in the Duet events, their session
+summaries and the two tables that log enrichment agents' runs
+(`ops.ai_processing_agent_run_events`, `ops.ai_processing_agent_run_tool_calls`).
+It counts by table unless `--apply` is given, needs nothing stopped, and fails if a
+key is left. For every kind of secret in every AI source use the
+[maintenance scrub](redaction-and-scrubbing.md), which stops the app.
+
+```bash
+python -m personal_data_warehouse.duet_backfill --scrub-apx
+python -m personal_data_warehouse.duet_backfill --scrub-apx --apply
+```
+
 Nothing else needs a command: the poll finds whatever is not stored yet.
 
 ## Limits
