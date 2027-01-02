@@ -214,171 +214,38 @@ func TestIngestAgentSessionsBatchStoresExpectedObject(t *testing.T) {
 	}
 }
 
-func TestIngestAppleContactsBatchStoresExpectedObject(t *testing.T) {
+// Every batch source differs in three names: its endpoint, its store and its kind.
+func TestIngestBatchStoresExpectedObject(t *testing.T) {
 	t.Parallel()
-	svc, stores := ingestTestService()
-	body := []byte("gzipped-contact-batch")
-	exportedAt := "2026-07-23T12:34:56+00:00"
-	target := signedIngestTarget("/ingest/apple-contacts/batch", body, url.Values{"exported_at": {exportedAt}})
+	for _, source := range []struct{ name, store, kind string }{
+		{"apple-contacts", "apple_contacts", "apple_contact_export_batch"},
+		{"browser-history", "browser_history", "browser_history_export_batch"},
+		{"x", "x", "x_export_batch"},
+		{"android-notifications", "android_notifications", "android_notification_export_batch"},
+		{"android-messages", "android_messages", "android_message_export_batch"},
+		{"android-screen-time", "android_screen_time", "android_screen_time_export_batch"},
+		{"openwhoop", "openwhoop", "openwhoop_export_batch"},
+	} {
+		svc, stores := ingestTestService()
+		body := []byte("gzipped-batch")
+		exportedAt := "2026-07-23T12:34:56+00:00"
+		target := signedIngestTarget("/ingest/"+source.name+"/batch", body, url.Values{"exported_at": {exportedAt}})
 
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
-	}
-	put := stores["apple_contacts"].lastFile
-	if put == nil {
-		t.Fatal("expected PutFile to be called")
-	}
-	wantKey := "apple-contacts/inbox/batches/2026/07/20260723T123456Z-" + sha256Hex(body) + ".jsonl.gz"
-	if put.ObjectKey != wantKey {
-		t.Fatalf("object key = %q, want %q", put.ObjectKey, wantKey)
-	}
-	if put.Kind != "apple_contact_export_batch" {
-		t.Fatalf("kind = %q", put.Kind)
-	}
-}
-
-func TestIngestBrowserHistoryBatchStoresExpectedObject(t *testing.T) {
-	t.Parallel()
-	svc, stores := ingestTestService()
-	body := []byte("gzipped-visit-batch")
-	exportedAt := "2026-10-14T12:34:56+00:00"
-	target := signedIngestTarget("/ingest/browser-history/batch", body, url.Values{"exported_at": {exportedAt}})
-
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
-	}
-	put := stores["browser_history"].lastFile
-	if put == nil {
-		t.Fatal("expected PutFile to be called")
-	}
-	wantKey := "browser-history/inbox/batches/2026/10/20261014T123456Z-" + sha256Hex(body) + ".jsonl.gz"
-	if put.ObjectKey != wantKey {
-		t.Fatalf("object key = %q, want %q", put.ObjectKey, wantKey)
-	}
-	if put.Kind != "browser_history_export_batch" {
-		t.Fatalf("kind = %q", put.Kind)
-	}
-}
-
-func TestIngestXBatchStoresExpectedObject(t *testing.T) {
-	t.Parallel()
-	svc, stores := ingestTestService()
-	body := []byte("gzipped-x-batch")
-	exportedAt := "2026-11-27T12:34:56+00:00"
-	target := signedIngestTarget("/ingest/x/batch", body, url.Values{"exported_at": {exportedAt}})
-
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
-	}
-	put := stores["x"].lastFile
-	if put == nil {
-		t.Fatal("expected PutFile to be called")
-	}
-	wantKey := "x/inbox/batches/2026/11/20261127T123456Z-" + sha256Hex(body) + ".jsonl.gz"
-	if put.ObjectKey != wantKey {
-		t.Fatalf("object key = %q, want %q", put.ObjectKey, wantKey)
-	}
-	if put.Kind != "x_export_batch" {
-		t.Fatalf("kind = %q", put.Kind)
-	}
-}
-
-func TestIngestAndroidNotificationsBatchStoresExpectedObject(t *testing.T) {
-	t.Parallel()
-	svc, stores := ingestTestService()
-	body := []byte("gzipped-notification-batch")
-	exportedAt := "2026-10-24T17:40:00+00:00"
-	target := signedIngestTarget("/ingest/android-notifications/batch", body, url.Values{"exported_at": {exportedAt}})
-
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
-	}
-	put := stores["android_notifications"].lastFile
-	if put == nil {
-		t.Fatal("expected PutFile to be called")
-	}
-	wantKey := "android-notifications/inbox/batches/2026/10/20261024T174000Z-" + sha256Hex(body) + ".jsonl.gz"
-	if put.ObjectKey != wantKey {
-		t.Fatalf("object key = %q, want %q", put.ObjectKey, wantKey)
-	}
-	if put.Kind != "android_notification_export_batch" {
-		t.Fatalf("kind = %q", put.Kind)
-	}
-}
-
-func TestIngestAndroidMessagesBatchStoresExpectedObject(t *testing.T) {
-	t.Parallel()
-	svc, stores := ingestTestService()
-	body := []byte("gzipped-message-batch")
-	exportedAt := "2026-10-24T20:40:00+00:00"
-	target := signedIngestTarget("/ingest/android-messages/batch", body, url.Values{"exported_at": {exportedAt}})
-
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
-	}
-	put := stores["android_messages"].lastFile
-	if put == nil {
-		t.Fatal("expected PutFile to be called")
-	}
-	wantKey := "android-messages/inbox/batches/2026/10/20261024T204000Z-" + sha256Hex(body) + ".jsonl.gz"
-	if put.ObjectKey != wantKey {
-		t.Fatalf("object key = %q, want %q", put.ObjectKey, wantKey)
-	}
-	if put.Kind != "android_message_export_batch" {
-		t.Fatalf("kind = %q", put.Kind)
-	}
-}
-
-func TestIngestAndroidScreenTimeBatchStoresExpectedObject(t *testing.T) {
-	t.Parallel()
-	svc, stores := ingestTestService()
-	body := []byte("gzipped-screen-time-batch")
-	exportedAt := "2026-10-24T22:40:00+00:00"
-	target := signedIngestTarget("/ingest/android-screen-time/batch", body, url.Values{"exported_at": {exportedAt}})
-
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
-	}
-	put := stores["android_screen_time"].lastFile
-	if put == nil {
-		t.Fatal("expected PutFile to be called")
-	}
-	wantKey := "android-screen-time/inbox/batches/2026/10/20261024T224000Z-" + sha256Hex(body) + ".jsonl.gz"
-	if put.ObjectKey != wantKey {
-		t.Fatalf("object key = %q, want %q", put.ObjectKey, wantKey)
-	}
-	if put.Kind != "android_screen_time_export_batch" {
-		t.Fatalf("kind = %q", put.Kind)
-	}
-}
-
-func TestIngestOpenWhoopBatchStoresExpectedObject(t *testing.T) {
-	t.Parallel()
-	svc, stores := ingestTestService()
-	body := []byte("gzipped-openwhoop-batch")
-	exportedAt := "2026-11-29T23:10:00+00:00"
-	target := signedIngestTarget("/ingest/openwhoop/batch", body, url.Values{"exported_at": {exportedAt}})
-
-	rec := postIngest(t, svc, target, body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
-	}
-	put := stores["openwhoop"].lastFile
-	if put == nil {
-		t.Fatal("expected PutFile to be called")
-	}
-	wantKey := "openwhoop/inbox/batches/2026/11/20261129T231000Z-" + sha256Hex(body) + ".jsonl.gz"
-	if put.ObjectKey != wantKey {
-		t.Fatalf("object key = %q, want %q", put.ObjectKey, wantKey)
-	}
-	if put.Kind != "openwhoop_export_batch" {
-		t.Fatalf("kind = %q", put.Kind)
+		rec := postIngest(t, svc, target, body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, body %q", source.name, rec.Code, rec.Body.String())
+		}
+		put := stores[source.store].lastFile
+		if put == nil {
+			t.Fatalf("%s: expected PutFile to be called", source.name)
+		}
+		wantKey := source.name + "/inbox/batches/2026/07/20260723T123456Z-" + sha256Hex(body) + ".jsonl.gz"
+		if put.ObjectKey != wantKey {
+			t.Errorf("%s: object key = %q, want %q", source.name, put.ObjectKey, wantKey)
+		}
+		if put.Kind != source.kind {
+			t.Errorf("%s: kind = %q, want %q", source.name, put.Kind, source.kind)
+		}
 	}
 }
 
