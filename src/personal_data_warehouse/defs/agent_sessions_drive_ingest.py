@@ -20,9 +20,7 @@ from dagster import (
 from personal_data_warehouse.agent_sessions_drive_ingest import (
     AgentSessionsDriveIngestRunner,
     AgentSessionsDriveIngestSummary,
-    BATCH_KIND,
-    has_batch_payloads,
-    iter_batch_payloads,
+    INBOX,
 )
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
@@ -41,9 +39,9 @@ def _agent_sessions_object_store(settings):
         google_drive_spec(
             folder_id=settings.agent_sessions.google_drive_folder_id,
             account=settings.agent_sessions.google_drive_account,
-            source="agent_sessions",
-            blob_kind="agent_sessions_blob",
-            metadata_kind="agent_sessions_export_batch",
+            source=INBOX.source,
+            blob_kind=INBOX.blob_kind,
+            metadata_kind=INBOX.batch_kind,
         ),
         settings=settings,
     )
@@ -65,7 +63,7 @@ def ingest_agent_sessions_inbox(*, settings, logger) -> AgentSessionsDriveIngest
         object_store = _agent_sessions_object_store(settings)
         return AgentSessionsDriveIngestRunner(
             warehouse=warehouse,
-            batch_source=lambda: iter_batch_payloads(object_store=object_store),
+            batch_source=lambda: INBOX.iter_batch_payloads(object_store=object_store),
             object_store_factory=lambda: _agent_sessions_object_store(settings),
             promotion_workers=int(os.getenv("AGENT_SESSIONS_DRIVE_INGEST_PROMOTION_WORKERS", "8")),
             logger=logger,
@@ -105,7 +103,7 @@ def oldest_inbox_batch_age_seconds(object_store, *, now: datetime) -> float | No
     A batch whose tag does not parse counts as old, so it is never stranded.
     """
     oldest: float | None = None
-    for listing in object_store.list_objects(kind=BATCH_KIND, stage="inbox"):
+    for listing in object_store.list_objects(kind=INBOX.batch_kind, stage="inbox"):
         try:
             exported = datetime.fromisoformat(str(listing.app_properties.get("exported_at", "")))
             if exported.tzinfo is None:
@@ -120,7 +118,7 @@ def oldest_inbox_batch_age_seconds(object_store, *, now: datetime) -> float | No
 def agent_sessions_inbox_has_batches(settings) -> bool:
     if settings.agent_sessions is None:
         return False
-    return has_batch_payloads(object_store=_agent_sessions_object_store(settings), stage="inbox")
+    return INBOX.has_batch_payloads(object_store=_agent_sessions_object_store(settings), stage="inbox")
 
 
 @asset(

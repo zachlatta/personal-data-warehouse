@@ -10,7 +10,6 @@ import logging
 from pathlib import Path
 import re
 from types import SimpleNamespace
-from typing import get_type_hints
 
 from dagster import DagsterInstance, RunRequest, SkipReason, build_asset_context, build_sensor_context
 import pytest
@@ -93,17 +92,18 @@ def materialize(inbox, monkeypatch, **written):
     """Run the asset with a runner that reports ``written``; returns its result and arguments."""
     arguments: dict[str, object] = {}
     signature = inspect.signature(inbox.runner)
-    summary_type = get_type_hints(inbox.runner.sync)["return"]
+    summary_type = inbox.runner.summary
 
     class Runner:
+        summary = summary_type
+
         def __init__(self, **kwargs) -> None:
             signature.bind(**kwargs)  # the real runner takes exactly these
             arguments.update(kwargs)
 
-        def sync(self) -> summary_type:
+        def sync(self):
             return summary_type(**{f.name: written.get(f.name, 0) for f in fields(summary_type)})
 
-    Runner.sync.__annotations__["return"] = summary_type
     with monkeypatch.context() as patch:
         patch.setitem(inbox.__dict__, "runner", Runner)
         return DRIVE_INGEST_ASSETS[inbox.name](build_asset_context()), arguments
@@ -118,6 +118,16 @@ def test_each_inbox_is_registered_under_its_own_names(inbox) -> None:
     asset = DRIVE_INGEST_ASSETS[inbox.name]
     assert asset.key.path == [f"{inbox.name}_drive_ingest"]
     assert asset.op.retry_policy.max_retries == 3
+
+
+def test_each_voice_source_keeps_its_own_prefix() -> None:
+    """The app writes under these (app/internal/server), so a wrong one strands every upload."""
+    prefixes = {name: getattr(row.reader, "inbox_prefix", None) for name, row in DRIVE_INBOXES.items()}
+    assert {name: prefix for name, prefix in prefixes.items() if prefix} == {
+        "android_call_recordings": "android-call-recordings/inbox/",
+        "android_voicemails": "android-voicemails/inbox/",
+        "google_recorder": "google-recorder/inbox/",
+    }
 
 
 def test_no_two_jobs_share_an_advisory_lock() -> None:
@@ -173,7 +183,7 @@ def test_parallel_promotion_takes_its_worker_count_from_the_environment(world, i
 
 
 def test_a_run_reports_every_count_and_lands_only_what_it_wrote(world, inbox, monkeypatch) -> None:
-    counts = [f.name for f in fields(get_type_hints(inbox.runner.sync)["return"])]
+    counts = [f.name for f in fields(inbox.runner.summary)]
     triggers, source = LANDS.get(inbox.name, (set(), ""))
 
     result, _ = materialize(inbox, monkeypatch)

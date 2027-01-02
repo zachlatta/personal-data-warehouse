@@ -2,18 +2,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime
-import gzip
-import json
 
 from personal_data_warehouse.apple_messages_drive_ingest import (
     AppleMessagesDriveIngestRunner,
-    has_batch_payloads,
-    iter_batch_payloads,
-    library_batch_payload,
     record_to_attachment_row,
     record_to_message_row,
 )
-from personal_data_warehouse.objectstore import ObjectListing
 
 
 class FakeLogger:
@@ -186,51 +180,6 @@ def test_record_mappers_preserve_message_body_and_attachment_storage() -> None:
     assert message_row["service"] == "iMessage"
     assert attachment_row["content_sha256"] == "att-sha"
     assert attachment_row["storage_file_id"] == "attachment-file"
-
-
-def test_library_batch_payload_rewrites_batch_and_attachment_storage_keys() -> None:
-    payload = library_batch_payload(decorated_batch_payload())
-
-    assert payload["batch_file"]["storage_key"] == "apple-messages/library/batches/2026/05/batch.jsonl.gz"
-    assert (
-        payload["records"][-1]["record"]["file"]["storage_key"]
-        == "apple-messages/library/attachments/2026/05/2026-05-21-attachment-guid-att-sha.txt"
-    )
-
-
-def test_iter_batch_payloads_decompresses_via_object_store() -> None:
-    records = [envelope("handle", {"handle_id": "1", "raw": {}}), envelope("message", {"message_id": "m", "raw": {}})]
-    gz = gzip.compress("\n".join(json.dumps(record) for record in records).encode("utf-8"))
-    listing = ObjectListing(
-        ref={
-            "storage_backend": "google_drive",
-            "storage_key": "",
-            "storage_file_id": "batch-file",
-            "storage_url": "https://drive/batch",
-        },
-        app_properties={"content_sha256": "batch-sha", "exported_at": "2026-05-21T13:00:00+00:00"},
-        filename="batch.jsonl.gz",
-    )
-    store = FakeObjectStore(batch_listings=[listing], gz_by_id={"batch-file": gz})
-
-    payloads = list(iter_batch_payloads(object_store=store))
-
-    assert len(payloads) == 1
-    payload = payloads[0]
-    assert payload["batch_file"]["storage_key"] == "apple-messages/inbox/batches/2026/05/batch.jsonl.gz"
-    assert payload["batch_file"]["storage_file_id"] == "batch-file"
-    assert payload["batch_file"]["content_sha256"] == "batch-sha"
-    assert [record["record_type"] for record in payload["records"]] == ["handle", "message"]
-
-
-def test_has_batch_payloads_uses_find_object() -> None:
-    listing = ObjectListing(
-        ref={"storage_backend": "google_drive", "storage_key": "", "storage_file_id": "batch-file", "storage_url": ""},
-        app_properties={},
-        filename="batch.jsonl.gz",
-    )
-    assert has_batch_payloads(object_store=FakeObjectStore(batch_listings=[listing])) is True
-    assert has_batch_payloads(object_store=FakeObjectStore()) is False
 
 
 def test_drive_ingest_runner_dedupes_attachment_updates_and_promotes() -> None:

@@ -15,8 +15,8 @@ import pytest
 
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.openwhoop_drive_ingest import (
+    INBOX,
     OpenWhoopDriveIngestRunner,
-    iter_batch_payloads,
     record_to_activity_row,
     record_to_cycle_row,
     record_to_raw_frame_row,
@@ -294,7 +294,7 @@ def test_drive_ingest_splits_records_dedupes_and_promotes() -> None:
     warehouse = FakeWarehouse()
     summary = OpenWhoopDriveIngestRunner(
         warehouse=warehouse,
-        batch_source=lambda: iter_batch_payloads(object_store=store),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
     ).sync()

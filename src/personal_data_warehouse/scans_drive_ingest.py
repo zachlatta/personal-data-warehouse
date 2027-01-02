@@ -11,28 +11,24 @@ record lands once.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import islice
 from typing import Any
 
-from personal_data_warehouse.browser_history_drive_ingest import (
-    batch_records,
+from personal_data_warehouse.export_batches import (
+    ExportBatchRunner,
+    ExportInbox,
     int_value,
-    load_jsonl_gz_object,
+    keyed_rows,
     nested_mapping,
     parse_datetime,
+    records_of,
+    sync_version,
 )
-from personal_data_warehouse.objectstore import ObjectStore
 
-OBJECT_PREFIX = "scans"
-INBOX_PREFIX = f"{OBJECT_PREFIX}/inbox/"
-LIBRARY_PREFIX = f"{OBJECT_PREFIX}/library/"
-BATCH_KIND = "scan_export_batch"
-SOURCE = "scans"
-BLOB_KIND = "scan_document"
-RECORD_TYPE = "scan"
+
+INBOX = ExportInbox("scans", "scans", "scan_export_batch", "scan_document")
 
 
 @dataclass(frozen=True)
@@ -42,74 +38,16 @@ class ScansDriveIngestSummary:
     files_promoted: int
 
 
-class ScansDriveIngestRunner:
-    def __init__(
-        self,
-        *,
-        warehouse,
-        batch_source: Callable[[], Iterable[Mapping[str, Any]]],
-        object_store: ObjectStore | None = None,
-        logger,
-        max_batches: int = 0,
-    ) -> None:
-        self._warehouse = warehouse
-        self._batch_source = batch_source
-        self._object_store = object_store
-        self._logger = logger
-        self._max_batches = max_batches
+class ScansDriveIngestRunner(ExportBatchRunner):
+    inbox = INBOX
+    summary = ScansDriveIngestSummary
+    ensure_tables = "ensure_scans_tables"
 
-    def sync(self) -> ScansDriveIngestSummary:
-        self._warehouse.ensure_scans_tables()
-        batches = 0
-        written = 0
-        promoted = 0
-        source = iter(self._batch_source())
-        if self._max_batches:
-            source = islice(source, self._max_batches)
-        for batch in source:
-            batches += 1
-            rows: dict[tuple[str, str], dict[str, Any]] = {}
-            for envelope in batch_records(batch):
-                if str(envelope.get("record_type", "")) != RECORD_TYPE:
-                    continue
-                row = record_to_row(envelope)
-                if row["scan_id"]:
-                    rows[(row["account"], row["scan_id"])] = row
-            self._warehouse.insert_scan_documents(list(rows.values()))
-            written += len(rows)
-            if self._object_store is not None:
-                batch_file = nested_mapping(batch, "batch_file")
-                target_key = library_storage_key(str(batch_file.get("storage_key", "")))
-                if batch_file.get("storage_file_id") and target_key:
-                    self._object_store.move_object(batch_file, new_object_key=target_key)
-                    promoted += 1
-        self._logger.info("Ingested %s scan batches: %s scans", batches, written)
-        return ScansDriveIngestSummary(batches_seen=batches, scans_written=written, files_promoted=promoted)
-
-
-def iter_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> Iterable[Mapping[str, Any]]:
-    """Yield inbox batches oldest export first, loading one at a time."""
-    listings = sorted(
-        object_store.list_objects(kind=BATCH_KIND, stage=stage),
-        key=lambda listing: (parse_datetime(listing.app_properties.get("exported_at")), listing.filename),
-    )
-    for listing in listings:
-        exported_at = parse_datetime(listing.app_properties.get("exported_at"))
-        storage_key = f"{OBJECT_PREFIX}/{stage}/batches/{exported_at:%Y/%m}/{listing.filename}"
-        yield {
-            "schema_version": 1,
-            "source": SOURCE,
-            "batch_file": {
-                **listing.ref,
-                "storage_key": storage_key,
-                "content_sha256": str(listing.app_properties.get("content_sha256", "")),
-            },
-            "records": list(load_jsonl_gz_object(object_store, listing.ref)),
-        }
-
-
-def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bool:
-    return object_store.find_object(kind=BATCH_KIND, stage=stage) is not None
+    def write(self, records: list[Mapping[str, Any]]) -> dict[str, int]:
+        read = map(record_to_row, records_of(records, "scan"))
+        rows = keyed_rows((row for row in read if row["scan_id"]), "account", "scan_id")
+        self._warehouse.insert_scan_documents(rows)
+        return {"scans_written": len(rows)}
 
 
 def _text(record: Mapping[str, Any], key: str) -> str:
@@ -155,11 +93,5 @@ def record_to_row(envelope: Mapping[str, Any], *, synced_at: datetime | None = N
         "raw_json": dict(record),
         "exported_at": exported_at,
         "synced_at": synced_at or datetime.now(UTC),
-        "sync_version": int(exported_at.timestamp() * 1_000_000),
+        "sync_version": sync_version(exported_at),
     }
-
-
-def library_storage_key(storage_key: str) -> str:
-    if storage_key.startswith(INBOX_PREFIX):
-        return LIBRARY_PREFIX + storage_key[len(INBOX_PREFIX) :]
-    return storage_key

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from dagster import DagsterInstance, RunRequest, SkipReason, build_sensor_context
 
 from personal_data_warehouse.definitions import defs
@@ -29,7 +31,7 @@ def test_drive_ingest_does_not_take_postgres_advisory_lock() -> None:
 def test_drive_inbox_sensor_skips_when_inbox_is_empty(monkeypatch) -> None:
     monkeypatch.setattr(agent_defs, "load_settings", lambda **_kwargs: FakeSettings())
     monkeypatch.setattr(agent_defs, "_agent_sessions_object_store", lambda _settings: object())
-    monkeypatch.setattr(agent_defs, "has_batch_payloads", lambda **_kwargs: False)
+    monkeypatch.setattr(agent_defs, "INBOX", SimpleNamespace(has_batch_payloads=lambda **_kwargs: False))
     monkeypatch.setenv("AGENT_SESSIONS_LANDING_WORKER_ENABLED", "0")
 
     with DagsterInstance.ephemeral() as instance:
@@ -42,7 +44,7 @@ def test_drive_inbox_sensor_skips_when_inbox_is_empty(monkeypatch) -> None:
 def test_drive_inbox_sensor_launches_when_inbox_has_batch(monkeypatch) -> None:
     monkeypatch.setattr(agent_defs, "load_settings", lambda **_kwargs: FakeSettings())
     monkeypatch.setattr(agent_defs, "_agent_sessions_object_store", lambda _settings: object())
-    monkeypatch.setattr(agent_defs, "has_batch_payloads", lambda **_kwargs: True)
+    monkeypatch.setattr(agent_defs, "INBOX", SimpleNamespace(has_batch_payloads=lambda **_kwargs: True))
     monkeypatch.setenv("AGENT_SESSIONS_LANDING_WORKER_ENABLED", "0")
 
     with DagsterInstance.ephemeral() as instance:

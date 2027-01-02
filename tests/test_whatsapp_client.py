@@ -21,8 +21,8 @@ from personal_data_warehouse.ingest_client import CLOUDFLARE_MAX_BODY_BYTES
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.objectstore.google_drive import object_stage
 from personal_data_warehouse.whatsapp_drive_ingest import (
+    INBOX,
     WhatsAppDriveIngestRunner,
-    iter_batch_payloads,
 )
 from personal_data_warehouse_whatsapp.batcher import (
     BATCH_RECORD_KIND,
@@ -1338,7 +1338,7 @@ def test_batcher_output_is_consumed_by_drive_ingest_unchanged(tmp_path) -> None:
     warehouse = RoundTripWarehouse()
     summary = WhatsAppDriveIngestRunner(
         warehouse=warehouse,
-        batch_source=lambda: iter_batch_payloads(object_store=store),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
     ).sync()

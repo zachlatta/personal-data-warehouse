@@ -17,11 +17,11 @@ import pytest
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.x_drive_ingest import (
-    XDriveIngestRunner,
     batch_post_metric_snapshot_rows,
+    INBOX,
     is_own_post,
-    iter_batch_payloads,
     record_to_post_row,
+    XDriveIngestRunner,
 )
 from personal_data_warehouse.x_metric_snapshot_backfill import XMetricSnapshotBackfill, format_summary
 from tests.conftest import cleanup_test_warehouse, make_test_schema
@@ -93,6 +93,8 @@ class SnapshotFakeWarehouse:
 
     def insert_x_post_engagements(self, rows) -> None:
         pass
+
+    insert_x_followers = insert_x_follower_events = insert_x_notifications = insert_x_post_engagements
 
     def insert_x_post_metric_snapshots(self, rows) -> int:
         self.snapshots.extend(rows)
@@ -321,7 +323,7 @@ def test_backfill_dry_run_reads_the_library_and_writes_nothing() -> None:
     store = library_store()
     summary = XMetricSnapshotBackfill(
         warehouse=None,
-        batch_source=lambda: iter_batch_payloads(object_store=store, stage="library"),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store, stage="library"),
         apply=False,
     ).run()
     assert (summary.batches_seen, summary.post_records, summary.own_post_reads) == (3, 5, 4)
@@ -345,7 +347,7 @@ def test_backfill_apply_writes_only_snapshots_moves_nothing_and_is_idempotent(wa
     def backfill():
         return XMetricSnapshotBackfill(
             warehouse=warehouse,
-            batch_source=lambda: iter_batch_payloads(object_store=store, stage="library"),
+            batch_source=lambda: INBOX.iter_batch_payloads(object_store=store, stage="library"),
             apply=True,
         ).run()
 

@@ -12,28 +12,24 @@ bucket land once, latest value winning.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from itertools import islice
 from typing import Any
 
-from personal_data_warehouse.browser_history_drive_ingest import (
-    batch_records,
+from personal_data_warehouse.export_batches import (
+    ExportBatchRunner,
+    ExportInbox,
+    epoch_ms,
     int_value,
-    load_jsonl_gz_object,
+    keyed_rows,
     nested_mapping,
     parse_datetime,
+    records_of,
+    sync_version,
 )
-from personal_data_warehouse.objectstore import ObjectStore
 
-OBJECT_PREFIX = "android-screen-time"
-INBOX_PREFIX = f"{OBJECT_PREFIX}/inbox/"
-LIBRARY_PREFIX = f"{OBJECT_PREFIX}/library/"
-BATCH_KIND = "android_screen_time_export_batch"
-SOURCE = "android_screen_time"
-BLOB_KIND = "android_screen_time_blob"
-EVENT_RECORD_TYPE = "usage_event"
+
+INBOX = ExportInbox("android_screen_time", "android-screen-time", "android_screen_time_export_batch", "android_screen_time_blob")
 DAILY_RECORD_TYPES = {"daily_app_usage": "app", "daily_device_usage": "device"}
 
 
@@ -45,97 +41,19 @@ class AndroidScreenTimeDriveIngestSummary:
     files_promoted: int
 
 
-class AndroidScreenTimeDriveIngestRunner:
-    def __init__(
-        self,
-        *,
-        warehouse,
-        batch_source: Callable[[], Iterable[Mapping[str, Any]]],
-        object_store: ObjectStore | None = None,
-        logger,
-        max_batches: int = 0,
-    ) -> None:
-        self._warehouse = warehouse
-        self._batch_source = batch_source
-        self._object_store = object_store
-        self._logger = logger
-        self._max_batches = max_batches
+class AndroidScreenTimeDriveIngestRunner(ExportBatchRunner):
+    inbox = INBOX
+    summary = AndroidScreenTimeDriveIngestSummary
+    ensure_tables = "ensure_android_screen_time_tables"
 
-    def sync(self) -> AndroidScreenTimeDriveIngestSummary:
-        self._warehouse.ensure_android_screen_time_tables()
-        batches = 0
-        events_written = 0
-        daily_written = 0
-        promoted = 0
-        source = iter(self._batch_source())
-        if self._max_batches:
-            source = islice(source, self._max_batches)
-        for batch in source:
-            batches += 1
-            events: dict[tuple[str, str, str], dict[str, Any]] = {}
-            daily: dict[tuple[str, str, str], dict[str, Any]] = {}
-            for envelope in batch_records(batch):
-                record_type = str(envelope.get("record_type", ""))
-                if record_type == EVENT_RECORD_TYPE:
-                    row = record_to_event_row(envelope)
-                    if row["event_key"]:
-                        events[(row["account"], row["device"], row["event_key"])] = row
-                elif record_type in DAILY_RECORD_TYPES:
-                    row = record_to_daily_row(envelope)
-                    if row["usage_key"]:
-                        daily[(row["account"], row["device"], row["usage_key"])] = row
-            self._warehouse.insert_android_screen_time_events(list(events.values()))
-            self._warehouse.insert_android_screen_time_daily_usage(list(daily.values()))
-            events_written += len(events)
-            daily_written += len(daily)
-            if self._object_store is not None:
-                batch_file = nested_mapping(batch, "batch_file")
-                target_key = library_storage_key(str(batch_file.get("storage_key", "")))
-                if batch_file.get("storage_file_id") and target_key:
-                    self._object_store.move_object(batch_file, new_object_key=target_key)
-                    promoted += 1
-        self._logger.info(
-            "Ingested %s Android screen time batches: %s events, %s daily rows",
-            batches,
-            events_written,
-            daily_written,
-        )
-        return AndroidScreenTimeDriveIngestSummary(
-            batches_seen=batches,
-            events_written=events_written,
-            daily_written=daily_written,
-            files_promoted=promoted,
-        )
-
-
-def iter_batch_payloads(
-    *, object_store: ObjectStore, stage: str = "inbox"
-) -> Iterable[Mapping[str, Any]]:
-    """Yield inbox batches oldest export first, loading one at a time."""
-    listings = sorted(
-        object_store.list_objects(kind=BATCH_KIND, stage=stage),
-        key=lambda listing: (
-            parse_datetime(listing.app_properties.get("exported_at")),
-            listing.filename,
-        ),
-    )
-    for listing in listings:
-        exported_at = parse_datetime(listing.app_properties.get("exported_at"))
-        storage_key = f"{OBJECT_PREFIX}/{stage}/batches/{exported_at:%Y/%m}/{listing.filename}"
-        yield {
-            "schema_version": 1,
-            "source": SOURCE,
-            "batch_file": {
-                **listing.ref,
-                "storage_key": storage_key,
-                "content_sha256": str(listing.app_properties.get("content_sha256", "")),
-            },
-            "records": list(load_jsonl_gz_object(object_store, listing.ref)),
-        }
-
-
-def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bool:
-    return object_store.find_object(kind=BATCH_KIND, stage=stage) is not None
+    def write(self, records: list[Mapping[str, Any]]) -> dict[str, int]:
+        read_events = map(record_to_event_row, records_of(records, "usage_event"))
+        events = keyed_rows((row for row in read_events if row["event_key"]), "account", "device", "event_key")
+        read_daily = map(record_to_daily_row, records_of(records, *DAILY_RECORD_TYPES))
+        daily = keyed_rows((row for row in read_daily if row["usage_key"]), "account", "device", "usage_key")
+        self._warehouse.insert_android_screen_time_events(events)
+        self._warehouse.insert_android_screen_time_daily_usage(daily)
+        return {"events_written": len(events), "daily_written": len(daily)}
 
 
 def _common(envelope: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
@@ -147,7 +65,7 @@ def _common(envelope: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, A
         "raw_json": dict(record),
         "exported_at": exported_at,
         "synced_at": exported_at,
-        "sync_version": int(exported_at.timestamp() * 1_000_000),
+        "sync_version": sync_version(exported_at),
     }
 
 
@@ -195,16 +113,3 @@ def record_to_daily_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
         }
     )
     return row
-
-
-def epoch_ms(value: object) -> datetime:
-    millis = int_value(value)
-    if millis <= 0:
-        return datetime.fromtimestamp(0, tz=UTC)
-    return datetime.fromtimestamp(millis / 1000, tz=UTC)
-
-
-def library_storage_key(storage_key: str) -> str:
-    if storage_key.startswith(INBOX_PREFIX):
-        return LIBRARY_PREFIX + storage_key[len(INBOX_PREFIX) :]
-    return storage_key

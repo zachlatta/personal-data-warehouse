@@ -13,25 +13,21 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from itertools import islice
 from typing import Any
 
-from personal_data_warehouse.browser_history_drive_ingest import (
-    batch_records,
+from personal_data_warehouse.export_batches import (
+    ExportBatchRunner,
+    ExportInbox,
     int_value,
-    load_jsonl_gz_object,
+    keyed_rows,
     nested_mapping,
     parse_datetime,
+    records_of,
+    sync_version,
 )
-from personal_data_warehouse.objectstore import ObjectStore
 from personal_data_warehouse.schema import X_POST_METRIC_COUNT_COLUMNS
 
-SOURCE = "x"
-OBJECT_PREFIX = "x"
-INBOX_PREFIX = f"{OBJECT_PREFIX}/inbox/"
-LIBRARY_PREFIX = f"{OBJECT_PREFIX}/library/"
-BATCH_KIND = "x_export_batch"
-BLOB_KIND = "x_blob"
+INBOX = ExportInbox("x", "x", "x_export_batch", "x_blob")
 
 #: Why a post can be in the archive. Anything else is refused, so a renamed
 #: stream in the uploader fails loudly instead of landing an unknown relation
@@ -61,148 +57,47 @@ class XDriveIngestSummary:
     post_metric_snapshots_written: int = 0
 
 
-class XDriveIngestRunner:
-    def __init__(
-        self,
-        *,
-        warehouse,
-        batch_source: Callable[[], Iterable[Mapping[str, Any]]],
-        object_store: ObjectStore | None = None,
-        logger,
-        max_batches: int = 0,
-    ) -> None:
-        self._warehouse = warehouse
-        self._batch_source = batch_source
-        self._object_store = object_store
-        self._logger = logger
-        self._max_batches = max_batches
+class XDriveIngestRunner(ExportBatchRunner):
+    inbox = INBOX
+    summary = XDriveIngestSummary
+    ensure_tables = "ensure_x_tables"
 
-    def sync(self) -> XDriveIngestSummary:
-        self._warehouse.ensure_x_tables()
-        batches = posts_written = relations_written = promoted = 0
-        followers_written = follower_events_written = notifications_written = 0
-        post_engagements_written = post_metric_snapshots_written = 0
-        source = iter(self._batch_source())
-        if self._max_batches:
-            # islice stops BEFORE pulling the next batch, so the cap never
-            # downloads a batch it will not write.
-            source = islice(source, self._max_batches)
-        for batch in source:
-            batches += 1
-            posts: dict[tuple[str, str], dict[str, Any]] = {}
-            relations: dict[tuple[str, str, str], dict[str, Any]] = {}
-            followers: dict[tuple[str, str], dict[str, Any]] = {}
-            follower_events: dict[tuple[str, str], dict[str, Any]] = {}
-            notifications: dict[tuple[str, str], dict[str, Any]] = {}
-            post_engagements: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-            for envelope in batch_records(batch):
-                record_type = str(envelope.get("record_type", ""))
-                if record_type == "post":
-                    row = record_to_post_row(envelope)
-                    posts[(row["account"], row["post_id"])] = row
-                elif record_type == "relation":
-                    row = record_to_relation_row(envelope)
-                    relations[(row["account"], row["post_id"], row["relation"])] = row
-                elif record_type == "follower":
-                    row = record_to_follower_row(envelope)
-                    followers[(row["account"], row["follower_user_id"])] = row
-                elif record_type == "follower_event":
-                    row = record_to_follower_event_row(envelope)
-                    follower_events[(row["account"], row["event_id"])] = row
-                elif record_type == "notification":
-                    row = record_to_notification_row(envelope)
-                    notifications[(row["account"], row["notification_id"])] = row
-                    for eng in notification_row_to_post_engagements(row):
-                        key = (
-                            eng["account"],
-                            eng["post_id"],
-                            eng["actor_user_id"],
-                            eng["engagement_type"],
-                        )
-                        _merge_post_engagement(post_engagements, key, eng)
-                elif record_type == "post_engagement":
-                    row = record_to_post_engagement_row(envelope)
-                    key = (
-                        row["account"],
-                        row["post_id"],
-                        row["actor_user_id"],
-                        row["engagement_type"],
-                    )
-                    _merge_post_engagement(post_engagements, key, row)
-            # Posts first: relations, notifications, and engagements may name posts the same batch carries.
-            self._warehouse.insert_x_posts(list(posts.values()))
-            self._warehouse.insert_x_user_posts(list(relations.values()))
-            if followers:
-                self._warehouse.insert_x_followers(list(followers.values()))
-            if follower_events:
-                self._warehouse.insert_x_follower_events(list(follower_events.values()))
-            if notifications:
-                self._warehouse.insert_x_notifications(list(notifications.values()))
-            if post_engagements:
-                self._warehouse.insert_x_post_engagements(list(post_engagements.values()))
-            snapshots = batch_post_metric_snapshot_rows(batch_records(batch))
-            if snapshots:
-                post_metric_snapshots_written += self._warehouse.insert_x_post_metric_snapshots(snapshots)
-            posts_written += len(posts)
-            relations_written += len(relations)
-            followers_written += len(followers)
-            follower_events_written += len(follower_events)
-            notifications_written += len(notifications)
-            post_engagements_written += len(post_engagements)
-            if self._object_store is not None:
-                ref = nested_mapping(batch, "batch_file")
-                target_key = library_storage_key(str(ref.get("storage_key", "")))
-                if ref.get("storage_file_id") and target_key:
-                    self._object_store.move_object(ref, new_object_key=target_key)
-                    promoted += 1
-        self._logger.info(
-            "Ingested %s X batches: %s posts, %s relations, %s followers, %s follower events, %s notifications, "
-            "%s post engagements, %s post metric snapshots",
-            batches,
-            posts_written,
-            relations_written,
-            followers_written,
-            follower_events_written,
-            notifications_written,
-            post_engagements_written,
-            post_metric_snapshots_written,
-        )
-        return XDriveIngestSummary(
-            batches_seen=batches,
-            posts_written=posts_written,
-            relations_written=relations_written,
-            files_promoted=promoted,
-            followers_written=followers_written,
-            follower_events_written=follower_events_written,
-            notifications_written=notifications_written,
-            post_engagements_written=post_engagements_written,
-            post_metric_snapshots_written=post_metric_snapshots_written,
-        )
+    def write(self, records: list[Mapping[str, Any]]) -> dict[str, int]:
+        def rows(record_type: str, to_row: Callable[..., dict[str, Any]], *key: str) -> list[dict[str, Any]]:
+            return keyed_rows(map(to_row, records_of(records, record_type)), "account", *key)
 
-
-def iter_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> Iterable[Mapping[str, Any]]:
-    """Yield inbox batches oldest export first, loading one at a time."""
-    listings = sorted(
-        object_store.list_objects(kind=BATCH_KIND, stage=stage),
-        key=lambda listing: (parse_datetime(listing.app_properties.get("exported_at")), listing.filename),
-    )
-    for listing in listings:
-        exported_at = parse_datetime(listing.app_properties.get("exported_at"))
-        storage_key = f"{OBJECT_PREFIX}/{stage}/batches/{exported_at:%Y/%m}/{listing.filename}"
-        yield {
-            "schema_version": 1,
-            "source": SOURCE,
-            "batch_file": {
-                **listing.ref,
-                "storage_key": storage_key,
-                "content_sha256": str(listing.app_properties.get("content_sha256", "")),
-            },
-            "records": list(load_jsonl_gz_object(object_store, listing.ref)),
+        posts = rows("post", record_to_post_row, "post_id")
+        relations = rows("relation", record_to_relation_row, "post_id", "relation")
+        followers = rows("follower", record_to_follower_row, "follower_user_id")
+        follower_events = rows("follower_event", record_to_follower_event_row, "event_id")
+        notifications = rows("notification", record_to_notification_row, "notification_id")
+        # In the batch's order: a later sighting of one engagement is merged into the earlier.
+        engagements: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for record in records_of(records, "notification", "post_engagement"):
+            if record["record_type"] == "post_engagement":
+                sightings = [record_to_post_engagement_row(record)]
+            else:
+                sightings = notification_row_to_post_engagements(record_to_notification_row(record))
+            for row in sightings:
+                key = (row["account"], row["post_id"], row["actor_user_id"], row["engagement_type"])
+                _merge_post_engagement(engagements, key, row)
+        snapshots = batch_post_metric_snapshot_rows(records)
+        # Posts first: the others may name posts the same batch carries.
+        self._warehouse.insert_x_posts(posts)
+        self._warehouse.insert_x_user_posts(relations)
+        self._warehouse.insert_x_followers(followers)
+        self._warehouse.insert_x_follower_events(follower_events)
+        self._warehouse.insert_x_notifications(notifications)
+        self._warehouse.insert_x_post_engagements(list(engagements.values()))
+        return {
+            "posts_written": len(posts),
+            "relations_written": len(relations),
+            "followers_written": len(followers),
+            "follower_events_written": len(follower_events),
+            "notifications_written": len(notifications),
+            "post_engagements_written": len(engagements),
+            "post_metric_snapshots_written": self._warehouse.insert_x_post_metric_snapshots(snapshots),
         }
-
-
-def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bool:
-    return object_store.find_object(kind=BATCH_KIND, stage=stage) is not None
 
 
 def _account(envelope: Mapping[str, Any]) -> str:
@@ -218,7 +113,7 @@ def _versioning(envelope: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "exported_at": exported_at,
         "synced_at": exported_at,
-        "sync_version": int(exported_at.timestamp() * 1_000_000),
+        "sync_version": sync_version(exported_at),
     }
 
 
@@ -679,9 +574,3 @@ def _exact_int(value: object) -> int:
     if text.lstrip("-").isdigit():
         return int(text)
     return int_value(value)
-
-
-def library_storage_key(storage_key: str) -> str:
-    if storage_key.startswith(INBOX_PREFIX):
-        return LIBRARY_PREFIX + storage_key[len(INBOX_PREFIX) :]
-    return storage_key

@@ -10,7 +10,7 @@ import pytest
 
 from personal_data_warehouse.android_screen_time_drive_ingest import (
     AndroidScreenTimeDriveIngestRunner,
-    iter_batch_payloads,
+    INBOX,
     record_to_daily_row,
     record_to_event_row,
 )
@@ -197,7 +197,7 @@ def test_drive_ingest_splits_records_dedupes_and_promotes() -> None:
     warehouse = FakeWarehouse()
     summary = AndroidScreenTimeDriveIngestRunner(
         warehouse=warehouse,
-        batch_source=lambda: iter_batch_payloads(object_store=store),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
     ).sync()

@@ -61,7 +61,7 @@ def test_agent_sessions_land_on_the_timeline_only_when_the_ingest_wrote_rows(mon
     """Every other Drive inbox: tests/test_drive_inboxes.py."""
     monkeypatch.setattr(agent_defs, "load_settings", lambda **_k: _Settings(agent_sessions=object()))
     monkeypatch.setattr(agent_defs, "warehouse_from_settings", lambda _s: _FakeWarehouse())
-    monkeypatch.setattr(agent_defs, "iter_batch_payloads", lambda **_k: iter(()))
+    monkeypatch.setattr(agent_defs, "INBOX", SimpleNamespace(iter_batch_payloads=lambda **_k: iter(())))
     monkeypatch.setattr(agent_defs, "_agent_sessions_object_store", lambda _s: object())
     calls = _capture(monkeypatch, agent_defs)
 
@@ -133,7 +133,7 @@ def test_agent_sessions_ingest_lands_muse_files_when_only_workspace_files_change
     module = agent_defs
     monkeypatch.setattr(module, "load_settings", lambda **_k: _Settings(agent_sessions=object()))
     monkeypatch.setattr(module, "warehouse_from_settings", lambda _s: _FakeWarehouse())
-    monkeypatch.setattr(module, "iter_batch_payloads", lambda **_k: iter(()))
+    monkeypatch.setattr(module, "INBOX", SimpleNamespace(iter_batch_payloads=lambda **_k: iter(())))
     monkeypatch.setattr(module, "_agent_sessions_object_store", lambda _s: object())
     calls = _capture(monkeypatch, module)
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 import os
-from typing import Any, get_type_hints
+from typing import Any
 
 from dagster import (
     DefaultSensorStatus,
@@ -48,6 +48,7 @@ from personal_data_warehouse import (
     x_drive_ingest as x,
 )
 from personal_data_warehouse.config import load_settings
+from personal_data_warehouse.export_batches import ExportBatchRunner, MergedExportRunner
 from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
 from personal_data_warehouse.paired_audio_inbox import PairedAudioInbox, PairedAudioIngestRunner
 from personal_data_warehouse.schedule_guards import skip_if_job_in_progress
@@ -153,7 +154,7 @@ class DriveInbox:
         summary = self.ingest(settings=settings, logger=context.log)
         counts = {
             count.name: int(getattr(summary, count.name, 0))
-            for count in fields(get_type_hints(self.runner.sync)["return"])
+            for count in fields(self.runner.summary)
         }
         metadata = {name: MetadataValue.int(count) for name, count in counts.items()}
         metadata |= {
@@ -187,6 +188,17 @@ class DriveInbox:
         return RunRequest(tags={f"{self.group or self.name}_trigger": "drive_inbox"})
 
 
+def _batches(
+    label: str, lock_id: int, runner: type[ExportBatchRunner | MergedExportRunner], max_batches: int = 0, **more: Any
+) -> DriveInbox:
+    """A device that posts JSONL batches."""
+    inbox = runner.inbox
+    return DriveInbox(
+        inbox.source, label, lock_id, inbox, runner, inbox.blob_kind, inbox.batch_kind,
+        options={"max_batches": max_batches} if max_batches else {}, **more,
+    )
+
+
 def _voice(inbox: PairedAudioInbox, lock_id: int) -> DriveInbox:
     """A device that uploads audio with a sidecar, to the folder Voice Memos uses."""
     return DriveInbox(
@@ -200,59 +212,27 @@ def _voice(inbox: PairedAudioInbox, lock_id: int) -> DriveInbox:
 DRIVE_INBOXES: dict[str, DriveInbox] = {
     inbox.name: inbox
     for inbox in (
-        DriveInbox(
-            "android_location", "Android location", 8_407_112_617, location,
-            location.AndroidLocationDriveIngestRunner, location.BLOB_KIND, location.BATCH_KIND,
-            options={"max_batches": 200},
-        ),
-        DriveInbox(
-            "android_messages", "Android message", 8_407_112_612, android_messages,
-            android_messages.AndroidMessagesDriveIngestRunner, android_messages.BLOB_KIND, android_messages.BATCH_KIND,
-            options={"max_batches": 200},
-        ),
-        DriveInbox(
-            "android_notifications", "Android notification", 8_407_112_611, notifications,
-            notifications.AndroidNotificationsDriveIngestRunner, notifications.BLOB_KIND, notifications.BATCH_KIND,
-            options={"max_batches": 200},
-        ),
-        DriveInbox(
-            "android_screen_time", "Android screen time", 8_407_112_614, screen_time,
-            screen_time.AndroidScreenTimeDriveIngestRunner, screen_time.BLOB_KIND, screen_time.BATCH_KIND,
-            options={"max_batches": 200},
-        ),
-        DriveInbox(
-            "openwhoop", "OpenWhoop", 8_407_113_041, openwhoop,
-            openwhoop.OpenWhoopDriveIngestRunner, openwhoop.BLOB_KIND, openwhoop.BATCH_KIND,
-            options={"max_batches": 50},
-        ),
-        DriveInbox(
-            "browser_history", "browser history", 8_407_112_503, browser_history,
-            browser_history.BrowserHistoryDriveIngestRunner, "browser_history_blob", browser_history.BATCH_KIND,
-            options={"max_batches": 40},
-        ),
-        DriveInbox(
-            "x", "X", 8_407_112_517, x, x.XDriveIngestRunner, x.BLOB_KIND, x.BATCH_KIND,
-            options={"max_batches": 40},
-        ),
+        _batches("Android location", 8_407_112_617, location.AndroidLocationDriveIngestRunner, 200),
+        _batches("Android message", 8_407_112_612, android_messages.AndroidMessagesDriveIngestRunner, 200),
+        _batches("Android notification", 8_407_112_611, notifications.AndroidNotificationsDriveIngestRunner, 200),
+        _batches("Android screen time", 8_407_112_614, screen_time.AndroidScreenTimeDriveIngestRunner, 200),
+        _batches("OpenWhoop", 8_407_113_041, openwhoop.OpenWhoopDriveIngestRunner, 50),
+        _batches("browser history", 8_407_112_503, browser_history.BrowserHistoryDriveIngestRunner, 40),
+        _batches("X", 8_407_112_517, x.XDriveIngestRunner, 40),
         # Someone stands at the scanner waiting for the notification, which the
         # scan's timeline row sends.
-        DriveInbox(
-            "scans", "scans", 8_407_112_615, scans, scans.ScansDriveIngestRunner, scans.BLOB_KIND, scans.BATCH_KIND,
-            options={"max_batches": 200}, lands_when_written=("scans_written",),
+        _batches(
+            "scans", 8_407_112_615, scans.ScansDriveIngestRunner, 200,
+            lands_when_written=("scans_written",),
             interval_seconds=30, job_tags={"dagster/max_runtime": str(30 * 60)},
         ),
-        DriveInbox(
-            "apple_contacts", "Apple Contacts", 8_407_112_470, apple_contacts,
-            apple_contacts.AppleContactsDriveIngestRunner, "apple_contact_blob", apple_contacts.BATCH_KIND,
-        ),
-        DriveInbox(
-            "apple_messages", "Apple Messages", 8_407_112_440, apple_messages,
-            apple_messages.AppleMessagesDriveIngestRunner, apple_messages.ATTACHMENT_KIND, apple_messages.BATCH_KIND,
+        _batches("Apple Contacts", 8_407_112_470, apple_contacts.AppleContactsDriveIngestRunner),
+        _batches(
+            "Apple Messages", 8_407_112_440, apple_messages.AppleMessagesDriveIngestRunner,
             parallel=True, lands_when_written=("messages_written", "attachments_written"),
         ),
-        DriveInbox(
-            "whatsapp", "WhatsApp", 8_407_112_441, whatsapp,
-            whatsapp.WhatsAppDriveIngestRunner, whatsapp.MEDIA_KIND, whatsapp.BATCH_KIND,
+        _batches(
+            "WhatsApp", 8_407_112_441, whatsapp.WhatsAppDriveIngestRunner,
             parallel=True, lands_when_written=("messages_written",), skip_when_unconfigured=True,
         ),
         DriveInbox(

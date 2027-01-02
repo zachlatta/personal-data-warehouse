@@ -33,9 +33,9 @@ import sys
 import time
 from typing import Any
 
-from personal_data_warehouse.browser_history_drive_ingest import batch_records, nested_mapping
+from personal_data_warehouse.export_batches import batch_records, nested_mapping
 from personal_data_warehouse.schema import X_POST_METRIC_COUNT_COLUMNS
-from personal_data_warehouse.x_drive_ingest import batch_post_metric_snapshot_rows
+from personal_data_warehouse.x_drive_ingest import XDriveIngestRunner, batch_post_metric_snapshot_rows
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,6 @@ def main(argv: list[str] | None = None) -> int:
     from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES
     from personal_data_warehouse.sync_locks import exclusive_sync_lock
     from personal_data_warehouse.warehouse import warehouse_from_settings
-    from personal_data_warehouse.x_drive_ingest import iter_batch_payloads
 
     settings = load_settings(require_gmail=False, require_x=True)
     if settings.x is None:
@@ -168,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     def backfill(warehouse) -> XMetricSnapshotBackfillSummary:
         return XMetricSnapshotBackfill(
             warehouse=warehouse,
-            batch_source=lambda: iter_batch_payloads(object_store=object_store, stage="library"),
+            batch_source=lambda: XDriveIngestRunner.inbox.iter_batch_payloads(object_store=object_store, stage="library"),
             apply=args.apply,
             max_batches=args.max_batches,
         ).run()

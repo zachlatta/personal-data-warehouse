@@ -10,7 +10,7 @@ import pytest
 
 from personal_data_warehouse.android_notifications_drive_ingest import (
     AndroidNotificationsDriveIngestRunner,
-    iter_batch_payloads,
+    INBOX,
     record_to_event_row,
 )
 from personal_data_warehouse.objectstore import ObjectListing
@@ -231,7 +231,7 @@ def test_drive_ingest_writes_and_promotes_each_batch_oldest_first_up_to_the_cap(
     warehouse = FakeWarehouse()
     summary = AndroidNotificationsDriveIngestRunner(
         warehouse=warehouse,
-        batch_source=lambda: iter_batch_payloads(object_store=store),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
         max_batches=2,

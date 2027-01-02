@@ -20,8 +20,8 @@ from personal_data_warehouse import duet_details, duet_store as store
 from personal_data_warehouse.agent_sessions_drive_ingest import (
     _base_row,
     claude_code_event_row,
-    raw_json,
 )
+from personal_data_warehouse.export_batches import raw_json
 from personal_data_warehouse.duet_client import (
     CHANNELS,
     SESSIONS,

@@ -11,14 +11,14 @@ import pytest
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.x_drive_ingest import (
-    XDriveIngestRunner,
-    iter_batch_payloads,
+    INBOX,
     record_to_follower_event_row,
     record_to_follower_row,
     record_to_notification_row,
     record_to_post_engagement_row,
     record_to_post_row,
     record_to_relation_row,
+    XDriveIngestRunner,
 )
 from tests.conftest import cleanup_test_warehouse, make_test_schema
 
@@ -49,6 +49,7 @@ class FakeWarehouse:
         self.followers: list[dict[str, object]] = []
         self.follower_events: list[dict[str, object]] = []
         self.notifications: list[dict[str, object]] = []
+        self.post_engagements: list[dict[str, object]] = []
         self.post_metric_snapshots: list[dict[str, object]] = []
 
     def ensure_x_tables(self) -> None:
@@ -68,6 +69,9 @@ class FakeWarehouse:
 
     def insert_x_notifications(self, rows) -> None:
         self.notifications.extend(rows)
+
+    def insert_x_post_engagements(self, rows) -> None:
+        self.post_engagements.extend(rows)
 
     def insert_x_post_metric_snapshots(self, rows) -> int:
         self.post_metric_snapshots.extend(rows)
@@ -216,7 +220,7 @@ def test_drive_ingest_writes_and_promotes_each_batch_oldest_first_up_to_the_cap(
     warehouse = FakeWarehouse()
     summary = XDriveIngestRunner(
         warehouse=warehouse,
-        batch_source=lambda: iter_batch_payloads(object_store=store),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
         max_batches=2,

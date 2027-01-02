@@ -268,7 +268,7 @@ def tasks(wh, org, cid):
 
 
 def write(wh, name, org, raw, /, **fields):
-    from personal_data_warehouse.agent_sessions_drive_ingest import raw_json, sync_version
+    from personal_data_warehouse.export_batches import raw_json, sync_version
 
     table = "claude_duet_" + name
     now = datetime.now(UTC)

@@ -6,7 +6,7 @@ import json
 
 from personal_data_warehouse.apple_contacts_drive_ingest import (
     AppleContactsDriveIngestRunner,
-    iter_batch_payloads,
+    INBOX,
     record_to_contact_row,
 )
 from personal_data_warehouse.objectstore import ObjectListing
@@ -117,7 +117,7 @@ def test_drive_ingest_dedupes_newest_contact_and_promotes_batch() -> None:
     store = FakeObjectStore(listings=[listing], payloads={"batch-file": payload})
     warehouse = FakeWarehouse()
 
-    batches = list(iter_batch_payloads(object_store=store))
+    batches = list(INBOX.iter_batch_payloads(object_store=store))
     summary = AppleContactsDriveIngestRunner(
         warehouse=warehouse,
         batch_source=lambda: batches,

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import gzip
 import json
 
 from personal_data_warehouse.agent_sessions_drive_ingest import (
@@ -9,14 +8,11 @@ from personal_data_warehouse.agent_sessions_drive_ingest import (
     argon_event_row,
     claude_code_event_row,
     codex_event_row,
-    has_batch_payloads,
-    iter_batch_payloads,
     muse_code_event_row,
     openclaw_event_row,
     pi_event_row,
     record_to_event_row,
 )
-from personal_data_warehouse.objectstore import ObjectListing
 
 
 class FakeLogger:
@@ -634,33 +630,6 @@ def test_record_to_event_row_dispatches_on_tool() -> None:
     assert record_to_event_row(claude, ingested_at=INGESTED_AT)["source"] == "claude_code"
     assert record_to_event_row(codex, ingested_at=INGESTED_AT)["source"] == "codex"
     assert record_to_event_row(openclaw, ingested_at=INGESTED_AT)["source"] == "openclaw"
-
-
-def test_iter_batch_payloads_decompresses() -> None:
-    records = [
-        envelope(claude_record({"type": "user", "message": {"role": "user", "content": "hi"}, "uuid": "u1"}, seq=0), tool="claude_code")
-    ]
-    gz = gzip.compress("\n".join(json.dumps(r) for r in records).encode("utf-8"))
-    listing = ObjectListing(
-        ref={"storage_backend": "google_drive", "storage_key": "", "storage_file_id": "batch-1", "storage_url": ""},
-        app_properties={"content_sha256": "sha", "exported_at": "2026-06-14T18:00:00+00:00"},
-        filename="batch.jsonl.gz",
-    )
-    store = FakeObjectStore(batch_listings=[listing], gz_by_id={"batch-1": gz})
-    payloads = list(iter_batch_payloads(object_store=store))
-    assert len(payloads) == 1
-    assert payloads[0]["records"][0]["record"]["tool"] == "claude_code"
-    assert payloads[0]["batch_file"]["storage_file_id"] == "batch-1"
-
-
-def test_has_batch_payloads() -> None:
-    listing = ObjectListing(
-        ref={"storage_backend": "google_drive", "storage_key": "", "storage_file_id": "b", "storage_url": ""},
-        app_properties={},
-        filename="b.jsonl.gz",
-    )
-    assert has_batch_payloads(object_store=FakeObjectStore(batch_listings=[listing])) is True
-    assert has_batch_payloads(object_store=FakeObjectStore()) is False
 
 
 def batch_payload() -> dict:

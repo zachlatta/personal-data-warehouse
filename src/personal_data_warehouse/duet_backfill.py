@@ -19,8 +19,8 @@ from datetime import UTC, datetime
 import json
 
 from personal_data_warehouse import duet_store as store
-from personal_data_warehouse.agent_sessions_drive_ingest import sync_version
 from personal_data_warehouse.card_redaction import _apply_edits, redact_row
+from personal_data_warehouse.export_batches import sync_version
 from personal_data_warehouse.claude_duet import event_row
 from personal_data_warehouse.credential_redaction import credential_edits
 from personal_data_warehouse.duet_client import ProtocolError, whole_text

@@ -10,7 +10,7 @@ import re
 import threading
 from typing import Any
 
-from personal_data_warehouse.apple_voice_memos_drive_ingest import parse_datetime
+from personal_data_warehouse.export_batches import load_json_object, nested_mapping, read_datetime
 from personal_data_warehouse.objectstore import ObjectListing, ObjectStore
 
 
@@ -32,6 +32,8 @@ ATTACHMENT_KIND = "apple_note_attachment"
 
 
 class AppleNotesDriveIngestRunner:
+    summary = AppleNotesDriveIngestSummary
+
     def __init__(
         self,
         *,
@@ -214,12 +216,6 @@ def has_metadata_payloads(*, object_store: ObjectStore, stage: str = "inbox") ->
     return object_store.find_object(kind=METADATA_KIND, stage=stage) is not None
 
 
-def load_json_object(object_store: ObjectStore, ref: Mapping[str, Any]) -> Mapping[str, Any]:
-    payload = json.loads(object_store.get_object(ref).decode("utf-8"))
-    if not isinstance(payload, Mapping):
-        raise ValueError("Stored object did not contain a JSON object")
-    return payload
-
 
 def revision_key(listing: ObjectListing) -> tuple[str, str]:
     properties = listing.app_properties
@@ -356,7 +352,7 @@ def metadata_to_revision_row(metadata: Mapping[str, Any], *, ingested_at: dateti
     row = _base_note_row(metadata, ingested_at=ingested_at)
     row.pop("latest_revision_id", None)
     row["revision_id"] = str(note.get("revision_id", ""))
-    row["exported_at"] = parse_datetime(str(metadata.get("exported_at", "")))
+    row["exported_at"] = read_datetime(str(metadata.get("exported_at", "")))
     return row
 
 
@@ -373,8 +369,8 @@ def _base_note_row(metadata: Mapping[str, Any], *, ingested_at: datetime) -> dic
         "folder_path": str(note.get("folder_path", "")),
         "apple_account_id": str(note.get("apple_account_id", "")),
         "apple_account_name": str(note.get("apple_account_name", "")),
-        "created_at": parse_datetime(str(note.get("created_at", ""))),
-        "modified_at": parse_datetime(str(note.get("modified_at", ""))),
+        "created_at": read_datetime(str(note.get("created_at", ""))),
+        "modified_at": read_datetime(str(note.get("modified_at", ""))),
         "body_text": str(note.get("body_text", "")),
         "body_html": str(note.get("body_html", "")),
         "body_markdown": str(note.get("body_markdown", "")),
@@ -445,8 +441,8 @@ def latest_metadata_payloads(metadata: Iterable[Mapping[str, Any]]) -> list[Mapp
 def metadata_latest_sort_key(metadata: Mapping[str, Any]) -> tuple[datetime, datetime, str]:
     note = nested_mapping(metadata, "note")
     return (
-        parse_datetime(str(note.get("modified_at", ""))),
-        parse_datetime(str(metadata.get("exported_at", ""))),
+        read_datetime(str(note.get("modified_at", ""))),
+        read_datetime(str(metadata.get("exported_at", ""))),
         str(note.get("revision_id", "")),
     )
 
@@ -471,7 +467,7 @@ def html_storage_key(payload: Mapping[str, Any], *, stage: str) -> str:
 
 def attachment_storage_key(payload: Mapping[str, Any], attachment: Mapping[str, Any], *, stage: str) -> str:
     note = nested_mapping(payload, "note")
-    modified_at = parse_datetime(str(note.get("modified_at", "")))
+    modified_at = read_datetime(str(note.get("modified_at", "")))
     note_id = safe_object_key_part(str(note.get("note_id", "")))
     revision_id = str(note.get("revision_id", ""))
     attachment_id = safe_object_key_part(str(attachment.get("attachment_id", "")))
@@ -485,7 +481,7 @@ def attachment_storage_key(payload: Mapping[str, Any], attachment: Mapping[str, 
 
 def object_storage_key(payload: Mapping[str, Any], *, stage: str, extension: str) -> str:
     note = nested_mapping(payload, "note")
-    modified_at = parse_datetime(str(note.get("modified_at", "")))
+    modified_at = read_datetime(str(note.get("modified_at", "")))
     note_id = safe_object_key_part(str(note.get("note_id", "")))
     revision_id = str(note.get("revision_id", ""))
     return f"{OBJECT_PREFIX}/{stage}/{modified_at.year:04d}/{modified_at.month:02d}/{note_id}/{revision_id}{extension}"
@@ -496,10 +492,6 @@ def library_storage_key(storage_key: str) -> str:
         return f"{LIBRARY_PREFIX}{storage_key[len(INBOX_PREFIX):]}"
     return storage_key
 
-
-def nested_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    nested = value.get(key)
-    return nested if isinstance(nested, Mapping) else {}
 
 
 def safe_object_key_part(value: str) -> str:

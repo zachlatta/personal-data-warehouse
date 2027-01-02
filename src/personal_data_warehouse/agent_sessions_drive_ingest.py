@@ -41,17 +41,22 @@ uniformly.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-import gzip
 import json
 import os
 import re
-import threading
 from typing import Any
 
-from personal_data_warehouse.apple_voice_memos_drive_ingest import parse_datetime
+from personal_data_warehouse.export_batches import (
+    ExportInbox,
+    MergedExportRunner,
+    keyed_rows,
+    nested_mapping,
+    raw_json,
+    read_datetime,
+    sync_version,
+)
 from personal_data_warehouse.muse_conversation import (
     MUSE_COPY_ENTRYPOINT,
     TRANSCRIPT_LAG,
@@ -60,13 +65,9 @@ from personal_data_warehouse.muse_conversation import (
     messages_not_held,
     parse_conversation_copy,
 )
-from personal_data_warehouse.objectstore import ObjectListing, ObjectStore
 from personal_data_warehouse.schema import LEGACY_CODEX_TOOL_SUBTYPES
 
-OBJECT_PREFIX = "agent-sessions"
-INBOX_PREFIX = f"{OBJECT_PREFIX}/inbox/"
-LIBRARY_PREFIX = f"{OBJECT_PREFIX}/library/"
-BATCH_KIND = "agent_sessions_export_batch"
+INBOX = ExportInbox("agent_sessions", "agent-sessions", "agent_sessions_export_batch", "agent_sessions_blob")
 
 # Roles that carry conversational content worth surfacing in search_text().
 _TEXT_SEARCH_ROLES = ("user", "assistant")
@@ -91,41 +92,30 @@ CODEX_RENORMALIZE_MAX_ROWS_PER_RUN = int(os.getenv("AGENT_SESSIONS_CODEX_RENORMA
 CODEX_RENORMALIZE_BATCH_ROWS = 1000
 
 
-class AgentSessionsDriveIngestRunner:
+class AgentSessionsDriveIngestRunner(MergedExportRunner):
+    inbox = INBOX
+    summary = AgentSessionsDriveIngestSummary
+    ensure_tables = "ensure_agent_sessions_tables"
+
     def __init__(
         self,
         *,
-        warehouse,
-        batch_source: Callable[[], Iterable[Mapping[str, Any]]],
-        object_store: ObjectStore | None = None,
-        object_store_factory: Callable[[], ObjectStore] | None = None,
-        promotion_workers: int = 1,
-        logger,
-        now: Callable[[], datetime] | None = None,
         codex_renormalize_max_rows: int = CODEX_RENORMALIZE_MAX_ROWS_PER_RUN,
         codex_renormalize_batch_rows: int = CODEX_RENORMALIZE_BATCH_ROWS,
+        **inbox_and_warehouse: Any,
     ) -> None:
-        if object_store is not None and object_store_factory is not None:
-            raise ValueError("pass only one of object_store or object_store_factory")
-        self._warehouse = warehouse
-        self._batch_source = batch_source
-        self._object_store = object_store
-        self._object_store_factory = object_store_factory
-        self._promotion_workers = max(1, promotion_workers)
-        self._thread_local = threading.local()
-        self._logger = logger
-        self._now = now or (lambda: datetime.now(tz=UTC))
+        super().__init__(**inbox_and_warehouse)
         self._codex_renormalize_max_rows = max(0, codex_renormalize_max_rows)
         self._codex_renormalize_batch_rows = max(1, codex_renormalize_batch_rows)
 
     def sync(self) -> AgentSessionsDriveIngestSummary:
-        self._warehouse.ensure_agent_sessions_tables()
-        ingested_at = self._now()
-        batches = list(self._batch_source())
-        records = sorted(
-            [record for batch in batches for record in batch_records(batch)],
-            key=record_exported_at,
-        )
+        summary = super().sync()
+        renormalized = self._renormalize_legacy_codex_tool_rows(self._now())
+        if renormalized:
+            self._logger.info("Renormalized %s legacy Codex tool rows", renormalized)
+        return replace(summary, codex_rows_renormalized=renormalized)
+
+    def write(self, records: list[Mapping[str, Any]], ingested_at: datetime) -> dict[str, int]:
         file_records = [record for record in records if record.get("record_type") == MUSE_FILE_RECORD_TYPE]
         title_records = [record for record in records if _is_session_title_record(record)]
         event_records = [
@@ -137,15 +127,15 @@ class AgentSessionsDriveIngestRunner:
         rejected = sum(row is None for row in normalized)
         if rejected:
             self._logger.warning("Dropped %s malformed agent-session records", rejected)
-        event_rows = dedupe_rows(
+        event_rows = keyed_rows(
             [row for row in normalized if row is not None],
-            ("source", "session_id", "event_uuid"),
+            "source", "session_id", "event_uuid",
         )
         if event_rows:
             self._warehouse.insert_agent_session_events(event_rows)
-        file_rows = dedupe_rows(
+        file_rows = keyed_rows(
             [muse_file_row(record, ingested_at=ingested_at) for record in file_records],
-            ("account", "path"),
+            "account", "path",
         )
         if file_rows:
             self._warehouse.insert_muse_files(file_rows)
@@ -160,36 +150,11 @@ class AgentSessionsDriveIngestRunner:
         # rows this same run just wrote.
         titles = session_title_updates(title_records)
         titles_set = self._warehouse.set_agent_session_titles(titles, ingested_at=ingested_at) if titles else 0
-
-        promoted = 0
-        promote = self._object_store is not None or self._object_store_factory is not None
-        if promote:
-            if self._promotion_workers == 1 or len(batches) <= 1:
-                promoted = sum(self._promote_batch(batch) for batch in batches)
-            else:
-                with ThreadPoolExecutor(max_workers=self._promotion_workers, thread_name_prefix="agent-sessions-promote") as executor:
-                    futures = [executor.submit(self._promote_batch, batch) for batch in batches]
-                    promoted = sum(future.result() for future in as_completed(futures))
-
-        renormalized = self._renormalize_legacy_codex_tool_rows(ingested_at)
-
-        self._logger.info(
-            "Ingested %s agent-session batches, %s events, %s Muse workspace files, "
-            "%s session titles; renormalized %s legacy Codex tool rows",
-            len(batches),
-            len(event_rows) + len(copied_rows),
-            len(file_rows),
-            titles_set,
-            renormalized,
-        )
-        return AgentSessionsDriveIngestSummary(
-            batches_seen=len(batches),
-            events_written=len(event_rows) + len(copied_rows),
-            files_promoted=promoted,
-            files_written=len(file_rows),
-            codex_rows_renormalized=renormalized,
-            session_titles_set=titles_set,
-        )
+        return {
+            "events_written": len(event_rows) + len(copied_rows),
+            "files_written": len(file_rows),
+            "session_titles_set": titles_set,
+        }
 
     def _renormalize_legacy_codex_tool_rows(self, ingested_at: datetime) -> int:
         """Rewrite stored Codex tool rows the old normalizer left as 'meta'.
@@ -229,84 +194,6 @@ class AgentSessionsDriveIngestRunner:
             if len(stored) < limit:
                 break
         return rewritten
-
-    def _promote_batch(self, batch: Mapping[str, Any]) -> int:
-        return promote_batch(self._object_store_for_thread(), batch)
-
-    def _object_store_for_thread(self) -> ObjectStore:
-        if self._object_store is not None:
-            return self._object_store
-        store = getattr(self._thread_local, "object_store", None)
-        if store is None:
-            if self._object_store_factory is None:
-                raise RuntimeError("object_store_factory is not configured")
-            store = self._object_store_factory()
-            self._thread_local.object_store = store
-        return store
-
-
-# --- batch plumbing ---------------------------------------------------------
-
-
-def iter_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> Iterable[Mapping[str, Any]]:
-    for listing in object_store.list_objects(kind=BATCH_KIND, stage=stage):
-        records = list(load_jsonl_gz_object(object_store, listing.ref))
-        yield {
-            "schema_version": 1,
-            "source": "agent_sessions",
-            "batch_file": stored_file_context(
-                storage_key=batch_storage_key(listing=listing, stage=stage),
-                listing=listing,
-                extra={"content_sha256": str(listing.app_properties.get("content_sha256", ""))},
-            ),
-            "records": records,
-        }
-
-
-def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bool:
-    return object_store.find_object(kind=BATCH_KIND, stage=stage) is not None
-
-
-def load_jsonl_gz_object(object_store: ObjectStore, ref: Mapping[str, Any]) -> Iterable[Mapping[str, Any]]:
-    content = gzip.decompress(object_store.get_object(ref)).decode("utf-8")
-    for line in content.splitlines():
-        if not line.strip():
-            continue
-        payload = json.loads(line)
-        if isinstance(payload, Mapping):
-            yield payload
-
-
-def batch_records(batch: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    records = batch.get("records", [])
-    return [record for record in records if isinstance(record, Mapping)]
-
-
-def promote_batch(object_store: ObjectStore, batch: Mapping[str, Any]) -> int:
-    batch_file = nested_mapping(batch, "batch_file")
-    file_id = str(batch_file.get("storage_file_id", ""))
-    source_key = str(batch_file.get("storage_key", ""))
-    target_key = library_storage_key(source_key)
-    if not file_id or not target_key or target_key == source_key:
-        return 0
-    object_store.move_object(batch_file, new_object_key=target_key)
-    return 1
-
-
-def dedupe_rows(rows: list[dict[str, Any]], key_columns: tuple[str, ...]) -> list[dict[str, Any]]:
-    """Collapse rows sharing key_columns, keeping the newest (last) row per key.
-
-    Records arrive sorted oldest-first, so a later batch re-uploading the same
-    immutable transcript line simply overwrites the earlier copy.
-    """
-    by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
-    for row in rows:
-        by_key[tuple(row.get(column) for column in key_columns)] = row
-    return list(by_key.values())
-
-
-def record_exported_at(record: Mapping[str, Any]) -> datetime:
-    return parse_datetime(str(record.get("exported_at", "")))
 
 
 # --- normalization ----------------------------------------------------------
@@ -474,7 +361,7 @@ def claude_code_event_row(
         seq=seq,
         line=line,
         event_uuid=uuid,
-        occurred_at=parse_datetime(str(line.get("timestamp", ""))),
+        occurred_at=read_datetime(str(line.get("timestamp", ""))),
         ingested_at=ingested_at,
     )
     row["parent_uuid"] = str(line.get("parentUuid") or "")
@@ -572,7 +459,7 @@ def claude_desktop_event_row(
             seq=seq,
             line=line,
             event_uuid=str(line.get("uuid") or f"{session_id}#{seq}"),
-            occurred_at=parse_datetime(str(line.get("created_at", ""))),
+            occurred_at=read_datetime(str(line.get("created_at", ""))),
             ingested_at=ingested_at,
         )
         row["event_type"] = "conversation"
@@ -588,7 +475,7 @@ def claude_desktop_event_row(
         seq=seq,
         line=line,
         event_uuid=str(line.get("uuid") or f"{session_id}#{seq}"),
-        occurred_at=parse_datetime(str(line.get("created_at", ""))),
+        occurred_at=read_datetime(str(line.get("created_at", ""))),
         ingested_at=ingested_at,
     )
     if event_type != "message":
@@ -678,7 +565,7 @@ def codex_event_row(
         seq=seq,
         line=line,
         event_uuid=f"{session_id}#{seq}",
-        occurred_at=parse_datetime(str(line.get("timestamp", ""))),
+        occurred_at=read_datetime(str(line.get("timestamp", ""))),
         ingested_at=ingested_at,
     )
     # No rollout line names the thread; the uploader reads the name Codex
@@ -946,7 +833,7 @@ def openclaw_event_row(
         seq=seq,
         line=line,
         event_uuid=uuid,
-        occurred_at=parse_datetime(str(line.get("timestamp", ""))),
+        occurred_at=read_datetime(str(line.get("timestamp", ""))),
         ingested_at=ingested_at,
     )
     row["parent_uuid"] = str(line.get("parentId") or "")
@@ -1135,7 +1022,7 @@ def _muse_time(value: Any) -> datetime:
     unreadable value is the epoch, the warehouse's "absent".
     """
     if isinstance(value, bool):
-        return parse_datetime("")
+        return read_datetime("")
     if isinstance(value, (int, float)):
         seconds = float(value)
     elif isinstance(value, str) and value.strip():
@@ -1144,17 +1031,17 @@ def _muse_time(value: Any) -> datetime:
             seconds = float(text)
         except ValueError:
             try:
-                return parse_datetime(text)
+                return read_datetime(text)
             except ValueError:
-                return parse_datetime("")
+                return read_datetime("")
     else:
-        return parse_datetime("")
+        return read_datetime("")
     if seconds > 1e11:  # milliseconds
         seconds /= 1000.0
     try:
         return datetime.fromtimestamp(seconds, tz=UTC)
     except (OverflowError, OSError, ValueError):
-        return parse_datetime("")
+        return read_datetime("")
 
 
 def _muse_parts_text(parts: Any) -> str:
@@ -1201,8 +1088,8 @@ def muse_file_row(record: Mapping[str, Any], *, ingested_at: datetime) -> dict[s
         "storage_file_id": str(payload.get("storage_file_id", "")),
         "storage_url": str(payload.get("storage_url", "")),
         "is_deleted": 1 if deleted else 0,
-        "deleted_at": ingested_at if deleted else parse_datetime(""),
-        "exported_at": record_exported_at(record),
+        "deleted_at": ingested_at if deleted else read_datetime(""),
+        "exported_at": read_datetime(str(record.get("exported_at", ""))),
         "ingested_at": ingested_at,
         "sync_version": sync_version(ingested_at),
     }
@@ -1294,7 +1181,7 @@ def pi_event_row(
         seq=seq,
         line=line,
         event_uuid=str(line.get("id") or f"{session_id}#{seq}"),
-        occurred_at=parse_datetime(str(line.get("timestamp", ""))),
+        occurred_at=read_datetime(str(line.get("timestamp", ""))),
         ingested_at=ingested_at,
     )
     row["parent_uuid"] = str(line.get("parentId") or "")
@@ -1516,11 +1403,11 @@ def _muse_code_time(line: Mapping[str, Any]) -> datetime:
     if isinstance(value, float) and value.is_integer():
         value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        return parse_datetime("")
+        return read_datetime("")
     try:
         return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=value)
     except OverflowError:
-        return parse_datetime("")
+        return read_datetime("")
 
 
 def _muse_code_blocks_text(blocks: Any) -> str:
@@ -2049,7 +1936,7 @@ def _chatgpt_time(value: Any) -> datetime:
             return datetime.fromtimestamp(float(value), tz=UTC)
         except (OverflowError, OSError, ValueError):
             return _CHATGPT_EPOCH
-    return parse_datetime(str(value))
+    return read_datetime(str(value))
 
 
 def _chatgpt_content_text(content: Any) -> str:
@@ -2083,46 +1970,3 @@ def _chatgpt_content_text(content: Any) -> str:
         if isinstance(value, str) and value:
             return value
     return ""
-
-
-# --- object key helpers -----------------------------------------------------
-
-
-def batch_storage_key(*, listing: ObjectListing, stage: str) -> str:
-    name = listing.filename
-    exported = str(listing.app_properties.get("exported_at", ""))
-    exported_at = parse_datetime(exported) if exported else datetime.fromtimestamp(0, tz=UTC)
-    if exported_at.year > 1970:
-        return f"{OBJECT_PREFIX}/{stage}/batches/{exported_at.year:04d}/{exported_at.month:02d}/{name}"
-    return f"{OBJECT_PREFIX}/{stage}/batches/{name}"
-
-
-def stored_file_context(
-    *,
-    storage_key: str,
-    listing: ObjectListing,
-    extra: Mapping[str, str] | None = None,
-) -> dict[str, str]:
-    context = dict(listing.ref)
-    context["storage_key"] = storage_key
-    context.update(extra or {})
-    return context
-
-
-def library_storage_key(storage_key: str) -> str:
-    if storage_key.startswith(INBOX_PREFIX):
-        return f"{LIBRARY_PREFIX}{storage_key[len(INBOX_PREFIX):]}"
-    return storage_key
-
-
-def nested_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    nested = value.get(key)
-    return nested if isinstance(nested, Mapping) else {}
-
-
-def raw_json(payload: Any) -> str:
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def sync_version(ingested_at: datetime) -> int:
-    return int(ingested_at.astimezone(UTC).timestamp() * 1_000_000)

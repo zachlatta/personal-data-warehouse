@@ -11,9 +11,9 @@ import pytest
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.scans_drive_ingest import (
-    ScansDriveIngestRunner,
-    iter_batch_payloads,
+    INBOX,
     record_to_row,
+    ScansDriveIngestRunner,
 )
 from tests.conftest import cleanup_test_warehouse, make_test_schema
 
@@ -159,7 +159,7 @@ def test_drive_ingest_dedupes_and_promotes() -> None:
     warehouse = FakeWarehouse()
     summary = ScansDriveIngestRunner(
         warehouse=warehouse,
-        batch_source=lambda: iter_batch_payloads(object_store=store),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
     ).sync()

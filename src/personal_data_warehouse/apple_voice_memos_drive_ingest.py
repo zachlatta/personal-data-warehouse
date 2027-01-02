@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import json
 from typing import Any
 
+from personal_data_warehouse.export_batches import load_json_object, nested_mapping, read_datetime
 from personal_data_warehouse.objectstore import (
     ObjectListing,
     ObjectStore,
@@ -28,6 +29,8 @@ AUDIO_KIND = "voice_memo_audio"
 
 
 class VoiceMemosDriveIngestRunner:
+    summary = VoiceMemosDriveIngestSummary
+
     def __init__(
         self,
         *,
@@ -140,12 +143,6 @@ def find_audio_listing(
     raise ValueError(f"Could not find audio object for Voice Memo content_sha256={content_sha256}")
 
 
-def load_json_object(object_store: ObjectStore, ref: Mapping[str, Any]) -> Mapping[str, Any]:
-    payload = json.loads(object_store.get_object(ref).decode("utf-8"))
-    if not isinstance(payload, Mapping):
-        raise ValueError("Stored object did not contain a JSON object")
-    return payload
-
 
 def listing_from_stored_object(stored_object: Mapping[str, Any]) -> ObjectListing:
     return ObjectListing(ref=stored_object_from_mapping(stored_object), app_properties={}, filename="")
@@ -243,7 +240,7 @@ def metadata_storage_key(payload: Mapping[str, Any], *, stage: str) -> str:
 
 def object_storage_key(payload: Mapping[str, Any], *, stage: str, extension: str) -> str:
     recording = nested_mapping(payload, "recording")
-    recorded_at = parse_datetime(str(recording.get("recorded_at", "")))
+    recorded_at = read_datetime(str(recording.get("recorded_at", "")))
     content_sha256 = str(recording.get("content_sha256", ""))
     normalized_extension = extension if extension.startswith(".") else f".{extension}"
     return (
@@ -266,9 +263,9 @@ def metadata_to_row(metadata: Mapping[str, Any], *, ingested_at: datetime) -> di
         "content_type": str(recording.get("content_type", "")),
         "size_bytes": int(recording.get("size_bytes", 0) or 0),
         "content_sha256": str(recording.get("content_sha256", "")),
-        "file_created_at": parse_datetime(str(recording.get("file_created_at", ""))),
-        "file_modified_at": parse_datetime(str(recording.get("file_modified_at", ""))),
-        "recorded_at": parse_datetime(str(recording.get("recorded_at", ""))),
+        "file_created_at": read_datetime(str(recording.get("file_created_at", ""))),
+        "file_modified_at": read_datetime(str(recording.get("file_modified_at", ""))),
+        "recorded_at": read_datetime(str(recording.get("recorded_at", ""))),
         "storage_backend": str(audio_file.get("storage_backend", "")),
         "storage_key": str(audio_file.get("storage_key", "")),
         "storage_file_id": str(audio_file.get("storage_file_id", "")),
@@ -282,17 +279,3 @@ def metadata_to_row(metadata: Mapping[str, Any], *, ingested_at: datetime) -> di
         "ingested_at": ingested_at,
         "sync_version": int(ingested_at.timestamp() * 1_000_000),
     }
-
-
-def nested_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    nested = value.get(key)
-    return nested if isinstance(nested, Mapping) else {}
-
-
-def parse_datetime(value: str) -> datetime:
-    if not value:
-        return datetime.fromtimestamp(0, tz=UTC)
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)

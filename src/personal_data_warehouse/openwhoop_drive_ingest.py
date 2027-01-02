@@ -25,33 +25,25 @@ intervals already read into ``rr_intervals_ms``.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from itertools import islice
 from typing import Any
 
-from personal_data_warehouse.browser_history_drive_ingest import (
-    batch_records,
-    load_jsonl_gz_object,
+from personal_data_warehouse.export_batches import (
+    EPOCH,
+    ExportBatchRunner,
+    ExportInbox,
+    epoch_ms,
+    int_value,
+    keyed_rows,
     nested_mapping,
     parse_datetime,
+    records_of,
+    sync_version,
 )
-from personal_data_warehouse.objectstore import ObjectStore
 
-OBJECT_PREFIX = "openwhoop"
-INBOX_PREFIX = f"{OBJECT_PREFIX}/inbox/"
-LIBRARY_PREFIX = f"{OBJECT_PREFIX}/library/"
-BATCH_KIND = "openwhoop_export_batch"
-SOURCE = "openwhoop"
-BLOB_KIND = "openwhoop_blob"
-HR_SAMPLE_RECORD_TYPE = "hr_sample"
-DAILY_CYCLE_RECORD_TYPE = "daily_cycle"
-ACTIVITY_RECORD_TYPE = "activity"
-RAW_BLE_FRAME_RECORD_TYPE = "raw_ble_frame"
-STRAP_EVENT_RECORD_TYPE = "strap_event"
 
-EPOCH = datetime.fromtimestamp(0, tz=UTC)
+INBOX = ExportInbox("openwhoop", "openwhoop", "openwhoop_export_batch", "openwhoop_blob")
 
 
 @dataclass(frozen=True)
@@ -65,128 +57,34 @@ class OpenWhoopDriveIngestSummary:
     strap_events_written: int = 0
 
 
-class OpenWhoopDriveIngestRunner:
-    def __init__(
-        self,
-        *,
-        warehouse,
-        batch_source: Callable[[], Iterable[Mapping[str, Any]]],
-        object_store: ObjectStore | None = None,
-        logger,
-        max_batches: int = 0,
-    ) -> None:
-        self._warehouse = warehouse
-        self._batch_source = batch_source
-        self._object_store = object_store
-        self._logger = logger
-        self._max_batches = max_batches
+class OpenWhoopDriveIngestRunner(ExportBatchRunner):
+    inbox = INBOX
+    summary = OpenWhoopDriveIngestSummary
+    ensure_tables = "ensure_openwhoop_tables"
 
-    def sync(self) -> OpenWhoopDriveIngestSummary:
-        self._warehouse.ensure_openwhoop_tables()
-        batches = 0
-        samples_written = 0
-        cycles_written = 0
-        activities_written = 0
-        frames_written = 0
-        events_written = 0
-        promoted = 0
-        source = iter(self._batch_source())
-        if self._max_batches:
-            source = islice(source, self._max_batches)
-        for batch in source:
-            batches += 1
-            samples: dict[tuple[str, str, datetime], dict[str, Any]] = {}
-            cycles: dict[tuple[str, str, str], dict[str, Any]] = {}
-            activities: dict[tuple[str, str, str], dict[str, Any]] = {}
-            frames: dict[tuple[str, str, datetime, int], dict[str, Any]] = {}
-            events: dict[tuple[str, str, datetime, int], dict[str, Any]] = {}
-            for envelope in batch_records(batch):
-                record_type = str(envelope.get("record_type", ""))
-                if record_type == HR_SAMPLE_RECORD_TYPE:
-                    row = record_to_sample_row(envelope)
-                    if row["sample_at"] != EPOCH:
-                        samples[(row["account"], row["device"], row["sample_at"])] = row
-                elif record_type == DAILY_CYCLE_RECORD_TYPE:
-                    row = record_to_cycle_row(envelope)
-                    if row["cycle_id"]:
-                        cycles[(row["account"], row["device"], row["cycle_id"])] = row
-                elif record_type == ACTIVITY_RECORD_TYPE:
-                    row = record_to_activity_row(envelope)
-                    if row["activity_id"]:
-                        activities[(row["account"], row["device"], row["activity_id"])] = row
-                elif record_type == RAW_BLE_FRAME_RECORD_TYPE:
-                    row = record_to_raw_frame_row(envelope)
-                    if row["received_at"] != EPOCH:
-                        frames[(row["account"], row["device"], row["received_at"], row["phone_row_id"])] = row
-                elif record_type == STRAP_EVENT_RECORD_TYPE:
-                    row = record_to_strap_event_row(envelope)
-                    if row["event_at"] != EPOCH:
-                        events[(row["account"], row["device"], row["event_at"], row["phone_row_id"])] = row
-            self._warehouse.insert_openwhoop_hr_samples(list(samples.values()))
-            self._warehouse.insert_openwhoop_daily_cycles(list(cycles.values()))
-            self._warehouse.insert_openwhoop_activities(list(activities.values()))
-            self._warehouse.insert_openwhoop_strap_events(list(events.values()))
-            self._warehouse.insert_openwhoop_raw_ble_frames(list(frames.values()))
-            samples_written += len(samples)
-            cycles_written += len(cycles)
-            activities_written += len(activities)
-            frames_written += len(frames)
-            events_written += len(events)
-            if self._object_store is not None:
-                batch_file = nested_mapping(batch, "batch_file")
-                target_key = library_storage_key(str(batch_file.get("storage_key", "")))
-                if batch_file.get("storage_file_id") and target_key:
-                    self._object_store.move_object(batch_file, new_object_key=target_key)
-                    promoted += 1
-        self._logger.info(
-            "Ingested %s OpenWhoop batches: %s samples, %s daily cycles, %s activities, "
-            "%s strap events, %s raw frames",
-            batches,
-            samples_written,
-            cycles_written,
-            activities_written,
-            events_written,
-            frames_written,
-        )
-        return OpenWhoopDriveIngestSummary(
-            batches_seen=batches,
-            samples_written=samples_written,
-            cycles_written=cycles_written,
-            activities_written=activities_written,
-            files_promoted=promoted,
-            frames_written=frames_written,
-            strap_events_written=events_written,
-        )
+    def write(self, records: list[Mapping[str, Any]]) -> dict[str, int]:
+        def rows(record_type: str, to_row: Callable[..., dict[str, Any]], *key: str) -> list[dict[str, Any]]:
+            # A row whose first own key column is missing (no id, or the epoch) is dropped.
+            read = (to_row(record) for record in records_of(records, record_type))
+            return keyed_rows((row for row in read if row[key[0]] not in ("", EPOCH)), "account", "device", *key)
 
-
-def iter_batch_payloads(
-    *, object_store: ObjectStore, stage: str = "inbox"
-) -> Iterable[Mapping[str, Any]]:
-    """Yield inbox batches oldest export first, loading one at a time."""
-    listings = sorted(
-        object_store.list_objects(kind=BATCH_KIND, stage=stage),
-        key=lambda listing: (
-            parse_datetime(listing.app_properties.get("exported_at")),
-            listing.filename,
-        ),
-    )
-    for listing in listings:
-        exported_at = parse_datetime(listing.app_properties.get("exported_at"))
-        storage_key = f"{OBJECT_PREFIX}/{stage}/batches/{exported_at:%Y/%m}/{listing.filename}"
-        yield {
-            "schema_version": 1,
-            "source": SOURCE,
-            "batch_file": {
-                **listing.ref,
-                "storage_key": storage_key,
-                "content_sha256": str(listing.app_properties.get("content_sha256", "")),
-            },
-            "records": list(load_jsonl_gz_object(object_store, listing.ref)),
+        samples = rows("hr_sample", record_to_sample_row, "sample_at")
+        cycles = rows("daily_cycle", record_to_cycle_row, "cycle_id")
+        activities = rows("activity", record_to_activity_row, "activity_id")
+        events = rows("strap_event", record_to_strap_event_row, "event_at", "phone_row_id")
+        frames = rows("raw_ble_frame", record_to_raw_frame_row, "received_at", "phone_row_id")
+        self._warehouse.insert_openwhoop_hr_samples(samples)
+        self._warehouse.insert_openwhoop_daily_cycles(cycles)
+        self._warehouse.insert_openwhoop_activities(activities)
+        self._warehouse.insert_openwhoop_strap_events(events)
+        self._warehouse.insert_openwhoop_raw_ble_frames(frames)
+        return {
+            "samples_written": len(samples),
+            "cycles_written": len(cycles),
+            "activities_written": len(activities),
+            "strap_events_written": len(events),
+            "frames_written": len(frames),
         }
-
-
-def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bool:
-    return object_store.find_object(kind=BATCH_KIND, stage=stage) is not None
 
 
 def _common(envelope: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
@@ -200,7 +98,7 @@ def _common(envelope: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, A
         "raw_json": dict(raw) if isinstance(raw, Mapping) else {},
         "exported_at": exported_at,
         "synced_at": exported_at,
-        "sync_version": int(exported_at.timestamp() * 1_000_000),
+        "sync_version": sync_version(exported_at),
     }
 
 
@@ -210,7 +108,7 @@ def record_to_sample_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
     row.update(
         {
             "sample_at": epoch_ms(record.get("timestampMs")),
-            "bpm": _int(record.get("bpm")),
+            "bpm": int_value(record.get("bpm")),
             "rr_intervals_ms": rr_intervals(record.get("rr_intervals_ms")),
         }
     )
@@ -229,7 +127,7 @@ def record_to_cycle_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
             "sleep_end_at": epoch_ms(record.get("sleepEndMs")),
             "day_label": _text(record.get("dayLabel")),
             "strain": _float(record.get("strain")),
-            "recovery_score": _int(record.get("recoveryScore")),
+            "recovery_score": int_value(record.get("recoveryScore")),
             "resting_heart_rate_bpm": _float(record.get("rhrBpm")),
             "hrv_ms": _float(record.get("hrvMs")),
             "sleep_performance_percentage": _float(record.get("sleepPerformancePct")),
@@ -245,8 +143,8 @@ def record_to_cycle_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
             "spo2_percentage": _float(record.get("spo2Pct")),
             "skin_temp_celsius": _float(record.get("skinTempC")),
             "kilojoule": _float(record.get("kilojoules")),
-            "average_heart_rate": _int(record.get("avgHr")),
-            "max_heart_rate": _int(record.get("maxHr")),
+            "average_heart_rate": int_value(record.get("avgHr")),
+            "max_heart_rate": int_value(record.get("maxHr")),
         }
     )
     return row
@@ -262,8 +160,8 @@ def record_to_activity_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
             "end_at": epoch_ms(record.get("endMs")),
             "sport_name": _text(record.get("sportName")),
             "strain": _float(record.get("strain")),
-            "average_heart_rate": _int(record.get("avgHr")),
-            "max_heart_rate": _int(record.get("maxHr")),
+            "average_heart_rate": int_value(record.get("avgHr")),
+            "max_heart_rate": int_value(record.get("maxHr")),
             "kilojoule": _float(record.get("kilojoules")),
             "zone0_minutes": _float(record.get("z0Min")),
             "zone1_minutes": _float(record.get("z1Min")),
@@ -271,7 +169,7 @@ def record_to_activity_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
             "zone3_minutes": _float(record.get("z3Min")),
             "zone4_minutes": _float(record.get("z4Min")),
             "zone5_minutes": _float(record.get("z5Min")),
-            "is_auto_detected": _int(record.get("isAutoDetected")),
+            "is_auto_detected": int_value(record.get("isAutoDetected")),
         }
     )
     return row
@@ -292,15 +190,15 @@ def record_to_raw_frame_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
     except ValueError:
         payload = b""
         row["raw_json"]["payloadHex"] = hex_text
-    strap_ms = _int(record.get("strapTimeMs"))
+    strap_ms = int_value(record.get("strapTimeMs"))
     row.update(
         {
             "received_at": epoch_ms(record.get("receivedAtMs")),
-            "phone_row_id": _int(record.get("id")),
+            "phone_row_id": int_value(record.get("id")),
             "strap_time": epoch_ms(strap_ms) if strap_ms > 0 else None,
             "characteristic": _text(record.get("characteristic")),
-            "packet_type": _int(record.get("packetType")),
-            "command_or_event": _int(record.get("commandOrEvent")),
+            "packet_type": int_value(record.get("packetType")),
+            "command_or_event": int_value(record.get("commandOrEvent")),
             "parsed_as": _text(record.get("parsedAs")),
             "payload": payload,
             "payload_bytes": len(payload),
@@ -317,9 +215,9 @@ def record_to_strap_event_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
     row.update(
         {
             "event_at": epoch_ms(record.get("timestampMs")),
-            "phone_row_id": _int(record.get("id")),
+            "phone_row_id": int_value(record.get("id")),
             "type": _text(record.get("type")),
-            "value": None if value is None else _int(value),
+            "value": None if value is None else int_value(value),
             "detail": _text(record.get("detail")),
         }
     )
@@ -340,21 +238,6 @@ def rr_intervals(value: object) -> list[float]:
     return out
 
 
-def epoch_ms(value: object) -> datetime:
-    millis = _int(value)
-    if millis <= 0:
-        return EPOCH
-    return datetime.fromtimestamp(millis / 1000, tz=UTC)
-
-
-def _int(value: object) -> int:
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, (int, float)) and math.isfinite(value):
-        return int(value)
-    return 0
-
-
 def _float(value: object) -> float:
     if isinstance(value, bool):
         return float(value)
@@ -365,9 +248,3 @@ def _float(value: object) -> float:
 
 def _text(value: object) -> str:
     return "" if value is None else str(value)
-
-
-def library_storage_key(storage_key: str) -> str:
-    if storage_key.startswith(INBOX_PREFIX):
-        return LIBRARY_PREFIX + storage_key[len(INBOX_PREFIX) :]
-    return storage_key

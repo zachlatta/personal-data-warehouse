@@ -1,13 +1,10 @@
 """Google Recorder row mapping and paired-inbox configuration."""
 
 import json
-from functools import partial
 
-from personal_data_warehouse.apple_voice_memos_drive_ingest import nested_mapping
+from personal_data_warehouse.export_batches import nested_mapping
 from personal_data_warehouse.paired_audio_inbox import (
     PairedAudioInbox,
-    PairedAudioIngestRunner,
-    PairedAudioIngestSummary,
     recording_metadata_row,
 )
 
@@ -20,18 +17,11 @@ def metadata_to_row(metadata, *, ingested_at):
     return row
 
 
-SOURCE = "google_recorder"
 INBOX = PairedAudioInbox(
-    SOURCE,
+    "google_recorder",
     "Google Recorder",
     "google-recorder",
     "ensure_google_recorder_tables",
     "insert_google_recorder_recordings",
     metadata_to_row,
 )
-INBOX_PREFIX, LIBRARY_PREFIX = INBOX.inbox_prefix, INBOX.library_prefix
-AUDIO_KIND, METADATA_KIND = INBOX.audio_kind, INBOX.metadata_kind
-GoogleRecorderDriveIngestSummary = PairedAudioIngestSummary
-GoogleRecorderDriveIngestRunner = partial(PairedAudioIngestRunner, inbox=INBOX)
-iter_metadata_payloads = INBOX.iter_metadata_payloads
-has_metadata_payloads = INBOX.has_metadata_payloads

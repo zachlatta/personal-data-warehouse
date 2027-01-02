@@ -17,7 +17,6 @@ Two deliberate deviations from the voice-memos template this clones:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -25,6 +24,7 @@ from datetime import UTC, datetime
 from itertools import islice
 from typing import Any
 
+from personal_data_warehouse.export_batches import load_json_object, nested_mapping
 from personal_data_warehouse.objectstore import ObjectListing, ObjectStore
 from personal_data_warehouse.relations import PHOTO_SOURCE_RELATIONS
 
@@ -47,6 +47,8 @@ class PhotosDriveIngestSummary:
 
 
 class PhotosDriveIngestRunner:
+    summary = PhotosDriveIngestSummary
+
     def __init__(
         self,
         *,
@@ -196,12 +198,6 @@ def find_file_listing(
     raise ValueError(f"Could not find photo file object for content_sha256={content_sha256}")
 
 
-def load_json_object(object_store: ObjectStore, ref: Mapping[str, Any]) -> Mapping[str, Any]:
-    payload = json.loads(object_store.get_object(ref).decode("utf-8"))
-    if not isinstance(payload, Mapping):
-        raise ValueError("Stored object did not contain a JSON object")
-    return payload
-
 
 def attach_storage_context(
     payload: Mapping[str, Any],
@@ -314,8 +310,3 @@ def parse_captured_at(wall_clock: str, tz_offset: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
-
-
-def nested_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    nested = value.get(key)
-    return nested if isinstance(nested, Mapping) else {}

@@ -10,7 +10,7 @@ import pytest
 
 from personal_data_warehouse.android_messages_drive_ingest import (
     AndroidMessagesDriveIngestRunner,
-    iter_batch_payloads,
+    INBOX,
     record_to_message_row,
 )
 from personal_data_warehouse.objectstore import ObjectListing
@@ -199,7 +199,7 @@ def test_drive_ingest_writes_and_promotes_each_batch_oldest_first() -> None:
     warehouse = FakeWarehouse()
     summary = AndroidMessagesDriveIngestRunner(
         warehouse=warehouse,
-        batch_source=lambda: iter_batch_payloads(object_store=store),
+        batch_source=lambda: INBOX.iter_batch_payloads(object_store=store),
         object_store=store,
         logger=FakeLogger(),
     ).sync()

@@ -11,10 +11,10 @@ from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
-import json
 import mimetypes
 from typing import Any
 
+from personal_data_warehouse.export_batches import load_json_object, nested_mapping
 from personal_data_warehouse.objectstore import ObjectListing, ObjectStore
 from personal_data_warehouse_alice_voice_recordings.gmail_recovery import (
     AUDIO_KIND,
@@ -123,12 +123,6 @@ def iter_archive_payloads(*, object_store: ObjectStore) -> Iterable[Mapping[str,
 
     yield from payloads
 
-
-def load_json_object(object_store: ObjectStore, ref: Mapping[str, Any]) -> Mapping[str, Any]:
-    payload = json.loads(object_store.get_object(ref).decode("utf-8"))
-    if not isinstance(payload, Mapping):
-        raise ValueError("Stored Alice metadata did not contain a JSON object")
-    return payload
 
 
 def listing_context(listing: ObjectListing) -> dict[str, str]:
@@ -297,10 +291,6 @@ def clean_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     clean.pop("_artifacts", None)
     return clean
 
-
-def nested_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    nested = value.get(key)
-    return nested if isinstance(nested, Mapping) else {}
 
 
 def parse_timestamp(value: str) -> datetime:

@@ -10,13 +10,13 @@ whose blob was already promoted still resolves.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from personal_data_warehouse.export_batches import load_json_object, nested_mapping
 from personal_data_warehouse.objectstore import ObjectListing, ObjectStore
 
 INBOX_PREFIX = "manual-finance/inbox/"
@@ -33,6 +33,8 @@ class ManualFinanceDriveIngestSummary:
 
 
 class ManualFinanceDriveIngestRunner:
+    summary = ManualFinanceDriveIngestSummary
+
     def __init__(
         self,
         *,
@@ -105,12 +107,6 @@ def find_file_listing(
             return listing
     raise ValueError(f"Could not find manual finance document for content_sha256={content_sha256}")
 
-
-def load_json_object(object_store: ObjectStore, ref: Mapping[str, Any]) -> Mapping[str, Any]:
-    payload = json.loads(object_store.get_object(ref).decode("utf-8"))
-    if not isinstance(payload, Mapping):
-        raise ValueError("Stored object did not contain a JSON object")
-    return payload
 
 
 def attach_storage_context(
@@ -214,8 +210,3 @@ def parse_timestamp(value: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
-
-
-def nested_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    nested = value.get(key)
-    return nested if isinstance(nested, Mapping) else {}

@@ -11,30 +11,26 @@ phone re-sent after a crash lands once.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import islice
 import time
 from typing import Any
 
 from personal_data_warehouse.android_system_log import reread_system_log_record
-from personal_data_warehouse.browser_history_drive_ingest import (
-    batch_records,
+from personal_data_warehouse.export_batches import (
+    ExportBatchRunner,
+    ExportInbox,
+    epoch_ms,
     int_value,
-    load_jsonl_gz_object,
+    keyed_rows,
     nested_mapping,
     parse_datetime,
+    records_of,
+    sync_version,
 )
-from personal_data_warehouse.objectstore import ObjectStore
 
-OBJECT_PREFIX = "android-notifications"
-INBOX_PREFIX = f"{OBJECT_PREFIX}/inbox/"
-LIBRARY_PREFIX = f"{OBJECT_PREFIX}/library/"
-BATCH_KIND = "android_notification_export_batch"
-SOURCE = "android_notifications"
-BLOB_KIND = "android_notification_blob"
-RECORD_TYPE = "notification_event"
+INBOX = ExportInbox("android_notifications", "android-notifications", "android_notification_export_batch", "android_notification_blob")
 
 _STRING_FIELDS = (
     "event_type",
@@ -89,76 +85,35 @@ class AndroidNotificationsDriveIngestSummary:
     unknown_shapes: int = 0
 
 
-class AndroidNotificationsDriveIngestRunner:
-    def __init__(
-        self,
-        *,
-        warehouse,
-        batch_source: Callable[[], Iterable[Mapping[str, Any]]],
-        object_store: ObjectStore | None = None,
-        logger,
-        max_batches: int = 0,
-    ) -> None:
-        self._warehouse = warehouse
-        self._batch_source = batch_source
-        self._object_store = object_store
-        self._logger = logger
-        self._max_batches = max_batches
+class AndroidNotificationsDriveIngestRunner(ExportBatchRunner):
+    inbox = INBOX
+    summary = AndroidNotificationsDriveIngestSummary
+    ensure_tables = "ensure_android_notifications_tables"
 
-    def sync(self) -> AndroidNotificationsDriveIngestSummary:
-        self._warehouse.ensure_android_notifications_tables()
-        batches = 0
-        written = 0
-        promoted = 0
-        unknown: Counter[str] = Counter()
-        started = time.monotonic()
-        source = iter(self._batch_source())
-        if self._max_batches:
-            source = islice(source, self._max_batches)
-        for batch in source:
-            batches += 1
-            by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
-            for envelope in batch_records(batch):
-                if str(envelope.get("record_type", "")) != RECORD_TYPE:
-                    continue
-                row = record_to_event_row(envelope)
-                if not row["event_id"]:
-                    continue
-                by_key[(row["account"], row["device"], row["event_id"])] = row
-            rows = list(by_key.values())
-            self._warehouse.insert_android_notification_events(rows)
-            written += len(rows)
-            unknown.update(
-                str(row["raw_json"].get("log_tag", "")) for row in rows if row["raw_json"].get("unknown_shape")
-            )
-            if self._object_store is not None:
-                batch_file = nested_mapping(batch, "batch_file")
-                target_key = library_storage_key(str(batch_file.get("storage_key", "")))
-                if batch_file.get("storage_file_id") and target_key:
-                    self._object_store.move_object(batch_file, new_object_key=target_key)
-                    promoted += 1
-        self._logger.info(
-            "Ingested %s Android notification batches and %s event rows", batches, written
-        )
+    def write(self, records: list[Mapping[str, Any]]) -> dict[str, int]:
+        read = map(record_to_event_row, records_of(records, "notification_event"))
+        rows = keyed_rows((row for row in read if row["event_id"]), "account", "device", "event_id")
+        self._warehouse.insert_android_notification_events(rows)
+        unknown = Counter(str(row["raw_json"].get("log_tag", "")) for row in rows if row["raw_json"].get("unknown_shape"))
         if unknown:
             self._logger.warning(
                 "System-log lines of a shape the reader does not know, kept as log_line only: %s",
                 ", ".join(f"{tag} x{count}" for tag, count in sorted(unknown.items())),
             )
-        if batches:
+        return {"events_written": len(rows), "unknown_shapes": unknown.total()}
+
+    def sync(self) -> AndroidNotificationsDriveIngestSummary:
+        started = time.monotonic()
+        summary = super().sync()
+        if summary.batches_seen:
             self._record_reader_heartbeat(time.monotonic() - started)
-        return AndroidNotificationsDriveIngestSummary(
-            batches_seen=batches,
-            events_written=written,
-            files_promoted=promoted,
-            unknown_shapes=sum(unknown.values()),
-        )
+        return summary
 
     def _record_reader_heartbeat(self, seconds: float) -> None:
         """Read red on /pipelines for a day after a line of an unknown shape."""
         tags = self._warehouse.android_system_log_unknown_shapes(since_hours=24)
         self._warehouse.record_run_heartbeat(
-            pipeline=SOURCE,
+            pipeline=INBOX.source,
             device=READER_HEARTBEAT_DEVICE,
             ran_at=datetime.now(tz=UTC),
             ok=not tags,
@@ -171,36 +126,6 @@ class AndroidNotificationsDriveIngestRunner:
             ),
             duration_seconds=seconds,
         )
-
-
-def iter_batch_payloads(
-    *, object_store: ObjectStore, stage: str = "inbox"
-) -> Iterable[Mapping[str, Any]]:
-    """Yield inbox batches oldest export first, loading one at a time."""
-    listings = sorted(
-        object_store.list_objects(kind=BATCH_KIND, stage=stage),
-        key=lambda listing: (
-            parse_datetime(listing.app_properties.get("exported_at")),
-            listing.filename,
-        ),
-    )
-    for listing in listings:
-        exported_at = parse_datetime(listing.app_properties.get("exported_at"))
-        storage_key = f"{OBJECT_PREFIX}/{stage}/batches/{exported_at:%Y/%m}/{listing.filename}"
-        yield {
-            "schema_version": 1,
-            "source": SOURCE,
-            "batch_file": {
-                **listing.ref,
-                "storage_key": storage_key,
-                "content_sha256": str(listing.app_properties.get("content_sha256", "")),
-            },
-            "records": list(load_jsonl_gz_object(object_store, listing.ref)),
-        }
-
-
-def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bool:
-    return object_store.find_object(kind=BATCH_KIND, stage=stage) is not None
 
 
 def record_to_event_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
@@ -222,7 +147,7 @@ def record_to_event_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
         "raw_json": dict(record),
         "exported_at": exported_at,
         "synced_at": exported_at,
-        "sync_version": int(exported_at.timestamp() * 1_000_000),
+        "sync_version": sync_version(exported_at),
     }
     for field in _STRING_FIELDS:
         value = record.get(field)
@@ -242,16 +167,3 @@ def record_to_event_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
     if row["posted_at"].timestamp() <= 0:
         row["posted_at"] = row["event_at"]
     return row
-
-
-def epoch_ms(value: object) -> datetime:
-    millis = int_value(value)
-    if millis <= 0:
-        return datetime.fromtimestamp(0, tz=UTC)
-    return datetime.fromtimestamp(millis / 1000, tz=UTC)
-
-
-def library_storage_key(storage_key: str) -> str:
-    if storage_key.startswith(INBOX_PREFIX):
-        return LIBRARY_PREFIX + storage_key[len(INBOX_PREFIX) :]
-    return storage_key

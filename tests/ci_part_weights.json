@@ -162,7 +162,6 @@
 "tests/test_objectstore_interop.py": 0.0,
 "tests/test_onepassword.py": 2.2,
 "tests/test_openwhoop_drive_ingest.py": 0.4,
-"tests/test_paired_audio_architecture.py": 0.0,
 "tests/test_paired_audio_inbox.py": 0.0,
 "tests/test_pgbackrest_image.py": 0.0,
 "tests/test_photo_context.py": 1.2,

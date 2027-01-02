@@ -12,30 +12,26 @@ row of base_android_messages.attachments carrying the stored file's pointer.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from itertools import islice
 from typing import Any
 
-from personal_data_warehouse.browser_history_drive_ingest import (
-    batch_records,
+from personal_data_warehouse.export_batches import (
+    ExportBatchRunner,
+    ExportInbox,
+    epoch_ms,
     int_value,
-    load_jsonl_gz_object,
+    keyed_rows,
     nested_mapping,
     parse_datetime,
+    records_of,
+    sync_version,
 )
-from personal_data_warehouse.objectstore import ObjectStore
 
-OBJECT_PREFIX = "android-messages"
-INBOX_PREFIX = f"{OBJECT_PREFIX}/inbox/"
-LIBRARY_PREFIX = f"{OBJECT_PREFIX}/library/"
-BATCH_KIND = "android_message_export_batch"
-SOURCE = "android_messages"
+
+INBOX = ExportInbox("android_messages", "android-messages", "android_message_export_batch", "android_message_attachment")
 # Each attachment's file, uploaded once by the phone to the library; the
 # message record's part carries its pointer.
-BLOB_KIND = "android_message_attachment"
-RECORD_TYPE = "message"
 
 # Google Messages' message_protocol values.
 PROTOCOL_NAMES = {0: "sms", 1: "mms", 3: "rcs"}
@@ -54,99 +50,20 @@ class AndroidMessagesDriveIngestSummary:
     attachments_written: int = 0
 
 
-class AndroidMessagesDriveIngestRunner:
-    def __init__(
-        self,
-        *,
-        warehouse,
-        batch_source: Callable[[], Iterable[Mapping[str, Any]]],
-        object_store: ObjectStore | None = None,
-        logger,
-        max_batches: int = 0,
-    ) -> None:
-        self._warehouse = warehouse
-        self._batch_source = batch_source
-        self._object_store = object_store
-        self._logger = logger
-        self._max_batches = max_batches
+class AndroidMessagesDriveIngestRunner(ExportBatchRunner):
+    inbox = INBOX
+    summary = AndroidMessagesDriveIngestSummary
+    ensure_tables = "ensure_android_messages_tables"
 
-    def sync(self) -> AndroidMessagesDriveIngestSummary:
-        self._warehouse.ensure_android_messages_tables()
-        batches = 0
-        written = 0
-        promoted = 0
-        attachments_written = 0
-        source = iter(self._batch_source())
-        if self._max_batches:
-            source = islice(source, self._max_batches)
-        for batch in source:
-            batches += 1
-            by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
-            attachments: dict[tuple[str, str, str], dict[str, Any]] = {}
-            for envelope in batch_records(batch):
-                if str(envelope.get("record_type", "")) != RECORD_TYPE:
-                    continue
-                row = record_to_message_row(envelope)
-                if not row["message_key"]:
-                    continue
-                by_key[(row["account"], row["device"], row["message_key"])] = row
-                for attachment in message_attachment_rows(row):
-                    attachments[
-                        (attachment["account"], attachment["device"], attachment["part_key"])
-                    ] = attachment
-            rows = list(by_key.values())
-            self._warehouse.insert_android_messages(rows)
-            self._warehouse.insert_android_message_attachments(list(attachments.values()))
-            written += len(rows)
-            attachments_written += len(attachments)
-            if self._object_store is not None:
-                batch_file = nested_mapping(batch, "batch_file")
-                target_key = library_storage_key(str(batch_file.get("storage_key", "")))
-                if batch_file.get("storage_file_id") and target_key:
-                    self._object_store.move_object(batch_file, new_object_key=target_key)
-                    promoted += 1
-        self._logger.info(
-            "Ingested %s Android message batches, %s message rows and %s attachment rows",
-            batches,
-            written,
-            attachments_written,
-        )
-        return AndroidMessagesDriveIngestSummary(
-            batches_seen=batches,
-            messages_written=written,
-            files_promoted=promoted,
-            attachments_written=attachments_written,
-        )
-
-
-def iter_batch_payloads(
-    *, object_store: ObjectStore, stage: str = "inbox"
-) -> Iterable[Mapping[str, Any]]:
-    """Yield inbox batches oldest export first, loading one at a time."""
-    listings = sorted(
-        object_store.list_objects(kind=BATCH_KIND, stage=stage),
-        key=lambda listing: (
-            parse_datetime(listing.app_properties.get("exported_at")),
-            listing.filename,
-        ),
-    )
-    for listing in listings:
-        exported_at = parse_datetime(listing.app_properties.get("exported_at"))
-        storage_key = f"{OBJECT_PREFIX}/{stage}/batches/{exported_at:%Y/%m}/{listing.filename}"
-        yield {
-            "schema_version": 1,
-            "source": SOURCE,
-            "batch_file": {
-                **listing.ref,
-                "storage_key": storage_key,
-                "content_sha256": str(listing.app_properties.get("content_sha256", "")),
-            },
-            "records": list(load_jsonl_gz_object(object_store, listing.ref)),
-        }
-
-
-def has_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> bool:
-    return object_store.find_object(kind=BATCH_KIND, stage=stage) is not None
+    def write(self, records: list[Mapping[str, Any]]) -> dict[str, int]:
+        read = [row for row in map(record_to_message_row, records_of(records, "message")) if row["message_key"]]
+        messages = keyed_rows(read, "account", "device", "message_key")
+        # Every version's files, as a later one may no longer list a part.
+        parts = (part for message in read for part in message_attachment_rows(message))
+        attachments = keyed_rows(parts, "account", "device", "part_key")
+        self._warehouse.insert_android_messages(messages)
+        self._warehouse.insert_android_message_attachments(attachments)
+        return {"messages_written": len(messages), "attachments_written": len(attachments)}
 
 
 def record_to_message_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
@@ -234,7 +151,7 @@ def record_to_message_row(envelope: Mapping[str, Any]) -> dict[str, Any]:
         "raw_json": dict(record),
         "exported_at": exported_at,
         "synced_at": exported_at,
-        "sync_version": int(exported_at.timestamp() * 1_000_000),
+        "sync_version": sync_version(exported_at),
     }
 
 
@@ -278,16 +195,3 @@ def message_attachment_rows(message: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return rows
-
-
-def epoch_ms(value: object) -> datetime:
-    millis = int_value(value)
-    if millis <= 0:
-        return datetime.fromtimestamp(0, tz=UTC)
-    return datetime.fromtimestamp(millis / 1000, tz=UTC)
-
-
-def library_storage_key(storage_key: str) -> str:
-    if storage_key.startswith(INBOX_PREFIX):
-        return LIBRARY_PREFIX + storage_key[len(INBOX_PREFIX) :]
-    return storage_key

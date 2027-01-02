@@ -8,11 +8,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from personal_data_warehouse.export_batches import load_json_object, nested_mapping, read_datetime
 from personal_data_warehouse.apple_voice_memos_drive_ingest import (
     clean_metadata_payload,
-    load_json_object,
-    nested_mapping,
-    parse_datetime,
     stored_file_context,
 )
 from personal_data_warehouse.objectstore import ObjectListing, ObjectStore
@@ -106,7 +104,7 @@ class PairedAudioInbox:
     def object_storage_key(self, payload: Mapping[str, Any], *, stage: str, extension: str | None = None) -> str:
         """The key the app files an object under (app/internal/server/ingest.go)."""
         recording = nested_mapping(payload, "recording")
-        recorded_at = parse_datetime(str(recording.get("recorded_at", "")))
+        recorded_at = read_datetime(str(recording.get("recorded_at", "")))
         suffix = extension if extension is not None else str(recording.get("extension", ""))
         if suffix and not suffix.startswith("."):
             suffix = f".{suffix}"
@@ -124,6 +122,8 @@ class PairedAudioIngestSummary:
 
 
 class PairedAudioIngestRunner:
+    summary = PairedAudioIngestSummary
+
     def __init__(
         self,
         *,
@@ -164,20 +164,20 @@ def recording_metadata_row(metadata: Mapping[str, Any], *, ingested_at: datetime
     recording = nested_mapping(metadata, "recording")
     audio_file = nested_mapping(metadata, "audio_file")
     metadata_file = nested_mapping(metadata, "metadata_file")
-    uploaded_at = parse_datetime(str(metadata.get("uploaded_at", "")))
+    uploaded_at = read_datetime(str(metadata.get("uploaded_at", "")))
     return {
         "account": str(metadata.get("account", "")),
         "recording_id": str(recording.get("recording_id", "")),
         "device": str(metadata.get("device", "")),
         "title": str(recording.get("title", "")),
-        "recorded_at": parse_datetime(str(recording.get("recorded_at", ""))),
+        "recorded_at": read_datetime(str(recording.get("recorded_at", ""))),
         "duration_seconds": float(recording.get("duration_seconds", 0) or 0),
         "filename": str(recording.get("filename", "")),
         "extension": str(recording.get("extension", "")),
         "content_type": str(recording.get("content_type", "")),
         "size_bytes": int(recording.get("size_bytes", 0) or 0),
         "content_sha256": str(recording.get("content_sha256", "")),
-        "file_modified_at": parse_datetime(str(recording.get("file_modified_at", ""))),
+        "file_modified_at": read_datetime(str(recording.get("file_modified_at", ""))),
         "storage_backend": str(audio_file.get("storage_backend", "")),
         "storage_key": str(audio_file.get("storage_key", "")),
         "storage_file_id": str(audio_file.get("storage_file_id", "")),
