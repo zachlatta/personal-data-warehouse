@@ -9,7 +9,9 @@ builds from scratch, so this compares the two catalogs object by object.
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
+from pathlib import Path
 
 import psycopg2
 import pytest
@@ -142,9 +144,22 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
         connection.close()
 
 
-@pytest.mark.parametrize(
-    ("provision", "worker"), [(provision_every_table, "gw9001"), (_provision_history, "gw9019")]
-)
+#: Every template helper there is. A test that needs tables calls provision_every_table.
+TEMPLATE_HELPERS = (provision_every_table, _provision_history)
+
+
+def test_no_test_file_builds_a_template_of_its_own() -> None:
+    """Twenty helpers once built twenty overlapping sets of tables, and a test
+    that reached two of them got no template and built its schema every time."""
+    declared = {
+        (path.stem, name)
+        for path in Path(__file__).parent.glob("*.py")
+        for name in re.findall(r"^@provisions_template\ndef (\w+)", path.read_text(encoding="utf-8"), re.M)
+    }
+    assert declared == {(helper.__module__.rpartition(".")[2], helper.__name__) for helper in TEMPLATE_HELPERS}
+
+
+@pytest.mark.parametrize(("provision", "worker"), zip(TEMPLATE_HELPERS, ("gw9001", "gw9019"), strict=True))
 def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker) -> None:
     databases = DisposableDatabases.create(_owned_postgres_url(), worker=worker)
     try:

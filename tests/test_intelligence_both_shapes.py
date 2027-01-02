@@ -17,8 +17,9 @@ from psycopg2.extras import Json
 from personal_data_warehouse.intelligence_sync import IntelligenceError, IntelligenceSyncRunner
 from tests.test_intelligence_channels import (
     ACCOUNT, ALPHA, BETA, CHANNEL, COMMS, EPOCH, MOVES, NOW, OTHER_BLOBS, THREAD, TOPIC, TURN, Upstream,
-    _container_session, _provision, _rows, _seed_fleet, _state, _sync,
+    _container_session, _rows, _seed_fleet, _state, _sync,
 )
+from tests.warehouse_setup import provision_every_table
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
 
 RELEASED = NOW + timedelta(minutes=90)
@@ -32,7 +33,7 @@ LONE_TURN, AWAY_TURN, CONTAINER_TURN = (f"eeee{n}111-1111-4111-8111-111111111111
 @pytest.fixture()
 def upstream(warehouse):  # noqa: F811 - pytest fixture injection
     """Intelligence as it is today, with something in every table the sync reads."""
-    _provision(warehouse)
+    provision_every_table(warehouse)
     stand_in = Upstream(warehouse._database_url)
     try:
         stand_in.add_bot(ALPHA, "alpha")
