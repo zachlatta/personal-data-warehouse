@@ -15,7 +15,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -27,7 +26,7 @@ from dagster import (
 )
 
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.slack_file_fingerprints import (
     DEFAULT_MAX_FULL_DOWNLOADS,
     SlackFileFingerprintRunner,
@@ -148,14 +147,10 @@ slack_file_fingerprints_job = define_asset_job(
 )
 
 
-@schedule(
-    # :19 keeps it clear of slack_sync's staged runs and of photo_identity (:29).
-    cron_schedule="19 * * * *",
-    job=slack_file_fingerprints_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+# :19 keeps it clear of slack_sync's staged runs and of photo_identity (:29).
+slack_file_fingerprints_hourly = schedule_unless_active(
+    slack_file_fingerprints_job, "slack_file_fingerprints_hourly", "19 * * * *"
 )
-def slack_file_fingerprints_hourly(context):
-    return skip_if_job_active(context, job_name="slack_file_fingerprints_job")
 
 
 @definitions

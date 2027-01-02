@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -11,7 +10,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.alice_voice_recordings_drive_ingest import (
@@ -22,7 +20,7 @@ from personal_data_warehouse.alice_voice_recordings_transcript_import import Ali
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.gmail_sync import build_gmail_service
 from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.source_sla import record_upstream_observation
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse_alice_voice_recordings.api import AliceApiClient
@@ -333,15 +331,9 @@ alice_voice_recordings_import_job = define_asset_job(
         alice_voice_recordings_transcript_import,
     ],
 )
-
-
-@schedule(
-    cron_schedule="17 4 * * *",
-    job=alice_voice_recordings_import_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+alice_voice_recordings_import_daily = schedule_unless_active(
+    alice_voice_recordings_import_job, "alice_voice_recordings_import_daily", "17 4 * * *"
 )
-def alice_voice_recordings_import_daily(context):
-    return skip_if_job_active(context, job_name="alice_voice_recordings_import_job")
 
 
 @definitions

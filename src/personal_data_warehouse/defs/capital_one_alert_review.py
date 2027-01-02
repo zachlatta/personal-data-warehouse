@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -18,13 +17,12 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.capital_one_alert_review import AlertReviewRunner
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -89,15 +87,9 @@ capital_one_alert_review_job = define_asset_job(
     # a queue slot for the global four-hour cap.
     tags={"dagster/max_runtime": "3600"},
 )
-
-
-@schedule(
-    cron_schedule="37 * * * *",
-    job=capital_one_alert_review_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+capital_one_alert_review_hourly = schedule_unless_active(
+    capital_one_alert_review_job, "capital_one_alert_review_hourly", "37 * * * *"
 )
-def capital_one_alert_review_hourly(context):
-    return skip_if_job_active(context, job_name="capital_one_alert_review_job")
 
 
 @definitions

@@ -4,7 +4,6 @@ import dataclasses
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -15,7 +14,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
@@ -31,7 +29,7 @@ from personal_data_warehouse.file_attachment_enrichment import (
     has_file_enrichment_candidate,
 )
 from personal_data_warehouse.photo_context import photo_enrichment_context
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -110,15 +108,7 @@ photo_enrichment_job = define_asset_job(
     "photo_enrichment_job",
     selection=[photo_enrichment],
 )
-
-
-@schedule(
-    cron_schedule="23 * * * *",
-    job=photo_enrichment_job,
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-def photo_enrichment_hourly(context):
-    return skip_if_job_active(context, job_name="photo_enrichment_job")
+photo_enrichment_hourly = schedule_unless_active(photo_enrichment_job, "photo_enrichment_hourly", "23 * * * *")
 
 
 @sensor(

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -9,12 +8,11 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.plaid_sync import PlaidSyncRunner
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -77,15 +75,9 @@ plaid_finance_sync_job = define_asset_job(
     # tests/test_dagster_job_runtime_caps.py).
     tags={"dagster/max_runtime": "3600"},
 )
-
-
-@schedule(
-    cron_schedule="*/30 * * * *",
-    job=plaid_finance_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+plaid_finance_sync_every_thirty_minutes = schedule_unless_active(
+    plaid_finance_sync_job, "plaid_finance_sync_every_thirty_minutes", "*/30 * * * *"
 )
-def plaid_finance_sync_every_thirty_minutes(context):
-    return skip_if_job_active(context, job_name="plaid_finance_sync_job")
 
 
 @definitions

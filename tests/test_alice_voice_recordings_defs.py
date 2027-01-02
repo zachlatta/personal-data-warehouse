@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from dagster import build_asset_context, build_schedule_context
+from dagster import build_asset_context
 
 from personal_data_warehouse.alice_voice_recordings_drive_ingest import (
     AliceVoiceRecordingsDriveIngestSummary,
@@ -23,21 +23,6 @@ def test_alice_voice_recordings_defs_are_registered() -> None:
 def test_alice_voice_recordings_daily_schedule_runs_daily() -> None:
     assert alice_defs.alice_voice_recordings_import_daily.cron_schedule == "17 4 * * *"
     assert alice_defs.alice_voice_recordings_import_daily.default_status.value == "RUNNING"
-
-
-def test_alice_voice_recordings_schedule_uses_active_run_guard(monkeypatch) -> None:
-    calls = []
-
-    def fake_skip_if_job_active(context, *, job_name: str):
-        calls.append(job_name)
-        return {}
-
-    monkeypatch.setattr(alice_defs, "skip_if_job_active", fake_skip_if_job_active)
-
-    result = alice_defs.alice_voice_recordings_import_daily(build_schedule_context())
-
-    assert result == {}
-    assert calls == ["alice_voice_recordings_import_job"]
 
 
 def test_alice_voice_recordings_asset_writes_summary_metadata(monkeypatch) -> None:

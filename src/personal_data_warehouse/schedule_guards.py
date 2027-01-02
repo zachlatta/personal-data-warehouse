@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 import os
 
-from dagster import DagsterRunStatus, RunsFilter, SkipReason
+from dagster import DagsterRunStatus, DefaultScheduleStatus, RunsFilter, ScheduleDefinition, SkipReason, schedule
 
 ACTIVE_RUN_STATUSES = (
     DagsterRunStatus.QUEUED,
@@ -29,6 +29,19 @@ def skip_if_job_active(context, *, job_name: str) -> SkipReason | dict:
     if runs:
         return SkipReason(f"Skipping {job_name}; an earlier run was updated in the last {stale_after}.")
     return {}
+
+
+def schedule_unless_active(job, name: str, cron: str, *, timezone: str | None = None) -> ScheduleDefinition:
+    """A schedule, on by default, that skips a tick while the job's last run is still going."""
+
+    @schedule(
+        name=name, cron_schedule=cron, job=job, execution_timezone=timezone,
+        default_status=DefaultScheduleStatus.RUNNING,
+    )
+    def tick(context):
+        return skip_if_job_active(context, job_name=job.name)
+
+    return tick
 
 
 def skip_if_job_in_progress(context, *, job_name: str) -> SkipReason | dict:

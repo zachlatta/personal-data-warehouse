@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -12,7 +11,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
@@ -26,7 +24,7 @@ from personal_data_warehouse.file_attachment_enrichment import (
     FileAttachmentEnrichmentRunner,
     has_file_enrichment_candidate,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -74,15 +72,7 @@ def scan_enrichment(context, agent: AgentResource) -> MaterializeResult:
 
 
 scan_enrichment_job = define_asset_job("scan_enrichment_job", selection=[scan_enrichment])
-
-
-@schedule(
-    cron_schedule="41 * * * *",
-    job=scan_enrichment_job,
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-def scan_enrichment_hourly(context):
-    return skip_if_job_active(context, job_name="scan_enrichment_job")
+scan_enrichment_hourly = schedule_unless_active(scan_enrichment_job, "scan_enrichment_hourly", "41 * * * *")
 
 
 @sensor(

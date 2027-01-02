@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -9,12 +8,11 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.contacts_sync import ContactsSyncRunner
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -75,15 +73,7 @@ contacts_sync_job = define_asset_job(
     # tests/test_dagster_job_runtime_caps.py).
     tags={"dagster/max_runtime": "3600"},
 )
-
-
-@schedule(
-    cron_schedule="0 * * * *",
-    job=contacts_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-def contacts_sync_hourly(context):
-    return skip_if_job_active(context, job_name="contacts_sync_job")
+contacts_sync_hourly = schedule_unless_active(contacts_sync_job, "contacts_sync_hourly", "0 * * * *")
 
 
 @definitions

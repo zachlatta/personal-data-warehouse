@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -18,7 +17,7 @@ from dagster import (
 
 from personal_data_warehouse.build_info import build_metadata
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.slack_sync import (
     SLACK_FRESHNESS_DUE_INTERVALS,
     SLACK_FRESHNESS_WARM_WINDOW,
@@ -923,42 +922,18 @@ slack_workspace_member_sync_job = define_asset_job(
     "slack_workspace_member_sync_job",
     selection=[slack_workspace_member_sync],
 )
-
-
-@schedule(
-    cron_schedule="*/5 * * * *",
-    job=slack_workspace_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_sync_every_five_minutes = schedule_unless_active(
+    slack_workspace_sync_job, "slack_workspace_sync_every_five_minutes", "*/5 * * * *"
 )
-def slack_workspace_sync_every_five_minutes(context):
-    return skip_if_job_active(context, job_name="slack_workspace_sync_job")
-
-
-@schedule(
-    cron_schedule="*/7 * * * *",
-    job=slack_workspace_coverage_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_coverage_sync_every_seven_minutes = schedule_unless_active(
+    slack_workspace_coverage_sync_job, "slack_workspace_coverage_sync_every_seven_minutes", "*/7 * * * *"
 )
-def slack_workspace_coverage_sync_every_seven_minutes(context):
-    return skip_if_job_active(context, job_name="slack_workspace_coverage_sync_job")
-
-
-@schedule(
-    cron_schedule="4-59/5 * * * *",
-    job=slack_workspace_public_sweep_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_public_sweep_sync_every_five_minutes = schedule_unless_active(
+    slack_workspace_public_sweep_sync_job, "slack_workspace_public_sweep_sync_every_five_minutes", "4-59/5 * * * *"
 )
-def slack_workspace_public_sweep_sync_every_five_minutes(context):
-    return skip_if_job_active(context, job_name="slack_workspace_public_sweep_sync_job")
-
-
-@schedule(
-    cron_schedule="*/15 * * * *",
-    job=slack_workspace_metadata_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_metadata_sync_every_fifteen_minutes = schedule_unless_active(
+    slack_workspace_metadata_sync_job, "slack_workspace_metadata_sync_every_fifteen_minutes", "*/15 * * * *"
 )
-def slack_workspace_metadata_sync_every_fifteen_minutes(context):
-    return skip_if_job_active(context, job_name="slack_workspace_metadata_sync_job")
 
 
 # Daily, not hourly: each run walks users.list for up to three hours (a full
@@ -967,49 +942,21 @@ def slack_workspace_metadata_sync_every_fifteen_minutes(context):
 # hourly cadence without starving message ingestion. Runs in the early-morning
 # low-traffic window (08:11 UTC) to minimise the message-sync gap while it holds
 # the lock.
-@schedule(
-    cron_schedule="11 8 * * *",
-    job=slack_workspace_user_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_user_sync_daily = schedule_unless_active(
+    slack_workspace_user_sync_job, "slack_workspace_user_sync_daily", "11 8 * * *"
 )
-def slack_workspace_user_sync_daily(context):
-    return skip_if_job_active(context, job_name="slack_workspace_user_sync_job")
-
-
-@schedule(
-    cron_schedule="*/5 * * * *",
-    job=slack_workspace_thread_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_thread_sync_every_five_minutes = schedule_unless_active(
+    slack_workspace_thread_sync_job, "slack_workspace_thread_sync_every_five_minutes", "*/5 * * * *"
 )
-def slack_workspace_thread_sync_every_five_minutes(context):
-    return skip_if_job_active(context, job_name="slack_workspace_thread_sync_job")
-
-
-@schedule(
-    cron_schedule="3-59/5 * * * *",
-    job=slack_workspace_thread_backfill_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_thread_backfill_sync_every_five_minutes = schedule_unless_active(
+    slack_workspace_thread_backfill_sync_job, "slack_workspace_thread_backfill_sync_every_five_minutes", "3-59/5 * * * *"
 )
-def slack_workspace_thread_backfill_sync_every_five_minutes(context):
-    return skip_if_job_active(context, job_name="slack_workspace_thread_backfill_sync_job")
-
-
-@schedule(
-    cron_schedule="2-59/5 * * * *",
-    job=slack_workspace_read_state_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_read_state_sync_every_five_minutes = schedule_unless_active(
+    slack_workspace_read_state_sync_job, "slack_workspace_read_state_sync_every_five_minutes", "2-59/5 * * * *"
 )
-def slack_workspace_read_state_sync_every_five_minutes(context):
-    return skip_if_job_active(context, job_name="slack_workspace_read_state_sync_job")
-
-
-@schedule(
-    cron_schedule="17 * * * *",
-    job=slack_workspace_member_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+slack_workspace_member_sync_hourly = schedule_unless_active(
+    slack_workspace_member_sync_job, "slack_workspace_member_sync_hourly", "17 * * * *"
 )
-def slack_workspace_member_sync_hourly(context):
-    return skip_if_job_active(context, job_name="slack_workspace_member_sync_job")
 
 
 @definitions

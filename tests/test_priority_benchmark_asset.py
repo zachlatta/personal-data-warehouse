@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from unittest.mock import Mock
 
 import pytest
-from dagster import DefaultScheduleStatus, build_asset_context, build_schedule_context
+from dagster import DefaultScheduleStatus, build_asset_context
 
 from personal_data_warehouse.defs import priority_benchmark as asset_module
 from personal_data_warehouse.pipeline_health import DAY, TABLE_PIPELINES, pipeline
@@ -24,14 +24,6 @@ def test_repository_registers_daily_priority_benchmark():
     assert (
         TABLE_PIPELINES["priority_benchmark_results"].pipeline == "priority_benchmark"
     )
-
-
-def test_schedule_skips_an_active_job(monkeypatch):
-    guard = Mock(return_value={})
-    monkeypatch.setattr(asset_module, "skip_if_job_active", guard)
-    context = build_schedule_context()
-    asset_module.priority_benchmark_daily(context)
-    guard.assert_called_once_with(context, job_name="priority_benchmark_job")
 
 
 @pytest.mark.parametrize("outcome", ["locked", "unpublished", "measured", "error"])

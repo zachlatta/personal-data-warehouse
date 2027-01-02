@@ -16,7 +16,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -24,7 +23,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.attachment_text_extraction import (
@@ -34,7 +32,7 @@ from personal_data_warehouse.attachment_text_extraction import (
 )
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -87,15 +85,9 @@ apple_messages_attachment_text_job = define_asset_job(
     "apple_messages_attachment_text_job",
     selection=[apple_messages_attachment_text],
 )
-
-
-@schedule(
-    cron_schedule="23 * * * *",
-    job=apple_messages_attachment_text_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+apple_messages_attachment_text_hourly = schedule_unless_active(
+    apple_messages_attachment_text_job, "apple_messages_attachment_text_hourly", "23 * * * *"
 )
-def apple_messages_attachment_text_hourly(context):
-    return skip_if_job_active(context, job_name="apple_messages_attachment_text_job")
 
 
 def apple_messages_attachment_text_batch_size() -> int:

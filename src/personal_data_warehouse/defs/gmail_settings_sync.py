@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -13,7 +12,7 @@ from dagster import (
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.gmail_settings_sync import GmailSettingsSyncRunner
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -66,15 +65,9 @@ gmail_settings_sync_job = define_asset_job(
     # (tests/test_dagster_job_runtime_caps.py).
     tags={"dagster/max_runtime": "900"},
 )
-
-
-@schedule(
-    cron_schedule="13,43 * * * *",
-    job=gmail_settings_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+gmail_settings_sync_schedule = schedule_unless_active(
+    gmail_settings_sync_job, "gmail_settings_sync_schedule", "13,43 * * * *"
 )
-def gmail_settings_sync_schedule(context):
-    return skip_if_job_active(context, job_name="gmail_settings_sync_job")
 
 
 @definitions

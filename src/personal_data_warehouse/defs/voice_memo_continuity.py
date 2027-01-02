@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -14,7 +13,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
@@ -22,7 +20,7 @@ from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.apple_voice_memos_enrichment import ContainerAgentStructuredClient
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.defs.apple_voice_memos_enrichment import apple_voice_memos_enrichment
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.voice_memo_continuity import (
     DEFAULT_CONTINUITY_MAX_GAP_SECONDS,
@@ -88,15 +86,9 @@ voice_memo_continuity_job = define_asset_job(
     "voice_memo_continuity_job",
     selection="voice_memo_continuity",
 )
-
-
-@schedule(
-    cron_schedule="47 * * * *",
-    job=voice_memo_continuity_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+voice_memo_continuity_hourly = schedule_unless_active(
+    voice_memo_continuity_job, "voice_memo_continuity_hourly", "47 * * * *"
 )
-def voice_memo_continuity_hourly(context):
-    return skip_if_job_active(context, job_name="voice_memo_continuity_job")
 
 
 @sensor(

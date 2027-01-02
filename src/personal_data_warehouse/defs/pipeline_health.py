@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -9,7 +8,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.collation_health import CollationHealthCollector
@@ -22,7 +20,7 @@ from personal_data_warehouse.pipeline_health import (
     PROBE_TIMEOUT,
     PipelineHealthCollector,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -131,15 +129,9 @@ pipeline_health_job = define_asset_job(
     # tests/test_dagster_job_runtime_caps.py).
     tags={"dagster/max_runtime": "900"},
 )
-
-
-@schedule(
-    cron_schedule=PIPELINE_HEALTH_CRON,
-    job=pipeline_health_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+pipeline_health_every_ten_minutes = schedule_unless_active(
+    pipeline_health_job, "pipeline_health_every_ten_minutes", PIPELINE_HEALTH_CRON
 )
-def pipeline_health_every_ten_minutes(context):
-    return skip_if_job_active(context, job_name="pipeline_health_job")
 
 
 @definitions

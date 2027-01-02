@@ -1,19 +1,17 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     RetryPolicy,
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.priority_benchmark import LabelsUnpublishedError, measure
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -62,16 +60,9 @@ priority_benchmark_job = define_asset_job(
     selection=[priority_benchmark],
     tags={"dagster/max_runtime": "900"},
 )
-
-
-@schedule(
-    cron_schedule=PRIORITY_BENCHMARK_CRON,
-    execution_timezone="UTC",
-    job=priority_benchmark_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+priority_benchmark_daily = schedule_unless_active(
+    priority_benchmark_job, "priority_benchmark_daily", PRIORITY_BENCHMARK_CRON, timezone="UTC"
 )
-def priority_benchmark_daily(context):
-    return skip_if_job_active(context, job_name="priority_benchmark_job")
 
 
 @definitions

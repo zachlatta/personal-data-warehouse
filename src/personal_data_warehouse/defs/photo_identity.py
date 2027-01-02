@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -14,14 +13,13 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.photo_identity import PhotoIdentityRunner, has_unresolved_photo_files
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -79,15 +77,7 @@ photo_identity_job = define_asset_job(
     "photo_identity_job",
     selection=[photo_identity],
 )
-
-
-@schedule(
-    cron_schedule="29 * * * *",
-    job=photo_identity_job,
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-def photo_identity_hourly(context):
-    return skip_if_job_active(context, job_name="photo_identity_job")
+photo_identity_hourly = schedule_unless_active(photo_identity_job, "photo_identity_hourly", "29 * * * *")
 
 
 @sensor(

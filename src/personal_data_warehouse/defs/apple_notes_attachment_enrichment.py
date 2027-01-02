@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -19,7 +18,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.agent_resource import AgentResource
@@ -36,7 +34,7 @@ from personal_data_warehouse.file_attachment_enrichment import (
     DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
     FileAttachmentEnrichmentRunner,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -158,24 +156,12 @@ apple_notes_attachment_enrichment_job = define_asset_job(
 apple_notes_attachment_text_job = define_asset_job(
     "apple_notes_attachment_text_job", selection=[apple_notes_attachment_text]
 )
-
-
-@schedule(
-    cron_schedule="7 * * * *",
-    job=apple_notes_attachment_enrichment_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+apple_notes_attachment_enrichment_hourly = schedule_unless_active(
+    apple_notes_attachment_enrichment_job, "apple_notes_attachment_enrichment_hourly", "7 * * * *"
 )
-def apple_notes_attachment_enrichment_hourly(context):
-    return skip_if_job_active(context, job_name="apple_notes_attachment_enrichment_job")
-
-
-@schedule(
-    cron_schedule="37 * * * *",
-    job=apple_notes_attachment_text_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+apple_notes_attachment_text_hourly = schedule_unless_active(
+    apple_notes_attachment_text_job, "apple_notes_attachment_text_hourly", "37 * * * *"
 )
-def apple_notes_attachment_text_hourly(context):
-    return skip_if_job_active(context, job_name="apple_notes_attachment_text_job")
 
 
 @definitions

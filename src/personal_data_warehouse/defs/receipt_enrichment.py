@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -18,7 +17,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.agent_resource import AgentResource
@@ -30,7 +28,7 @@ from personal_data_warehouse.receipt_enrichment import (
     DEFAULT_TRANSACTION_LIMIT,
     ReceiptEnrichmentRunner,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -144,15 +142,9 @@ receipt_enrichment_job = define_asset_job(
 )
 
 
-@schedule(
-    # Off the hour, after the five-minute finance ledger has landed the
-    # newest transactions a receipt might match against.
-    cron_schedule="17 * * * *",
-    job=receipt_enrichment_job,
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-def receipt_enrichment_hourly(context):
-    return skip_if_job_active(context, job_name="receipt_enrichment_job")
+# Off the hour, after the five-minute finance ledger has landed the
+# newest transactions a receipt might match against.
+receipt_enrichment_hourly = schedule_unless_active(receipt_enrichment_job, "receipt_enrichment_hourly", "17 * * * *")
 
 
 @definitions

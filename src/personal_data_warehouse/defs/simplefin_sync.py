@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -9,11 +8,10 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.simplefin_sync import SimpleFINSyncRunner
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
@@ -77,16 +75,12 @@ simplefin_finance_sync_job = define_asset_job(
 )
 
 
-@schedule(
-    # The bridge refreshes each institution about once a day; hourly keeps a
-    # balance at most an hour behind the bridge without hammering it. Offset
-    # from Plaid's */30 so the two provider pulls and the ledger don't stack.
-    cron_schedule="7 * * * *",
-    job=simplefin_finance_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+# The bridge refreshes each institution about once a day; hourly keeps a
+# balance at most an hour behind the bridge without hammering it. Offset
+# from Plaid's */30 so the two provider pulls and the ledger don't stack.
+simplefin_finance_sync_hourly = schedule_unless_active(
+    simplefin_finance_sync_job, "simplefin_finance_sync_hourly", "7 * * * *"
 )
-def simplefin_finance_sync_hourly(context):
-    return skip_if_job_active(context, job_name="simplefin_finance_sync_job")
 
 
 @definitions

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -9,12 +8,11 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.agent_usage import AgentFailureShapeCollector, AgentUsageCollector
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -71,15 +69,7 @@ def agent_usage(context) -> MaterializeResult:
 
 
 agent_usage_job = define_asset_job("agent_usage_job", selection=[agent_usage])
-
-
-@schedule(
-    cron_schedule=AGENT_USAGE_CRON,
-    job=agent_usage_job,
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-def agent_usage_daily(context):
-    return skip_if_job_active(context, job_name="agent_usage_job")
+agent_usage_daily = schedule_unless_active(agent_usage_job, "agent_usage_daily", AGENT_USAGE_CRON)
 
 
 @definitions

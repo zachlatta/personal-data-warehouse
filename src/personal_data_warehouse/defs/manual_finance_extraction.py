@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -14,7 +13,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
@@ -30,7 +28,7 @@ from personal_data_warehouse.manual_finance_extraction import (
     ManualFinanceExtractionRunner,
     has_extraction_candidate,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -92,15 +90,9 @@ manual_finance_extraction_job = define_asset_job(
     "manual_finance_extraction_job",
     selection=[manual_finance_extraction],
 )
-
-
-@schedule(
-    cron_schedule="53 * * * *",
-    job=manual_finance_extraction_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+manual_finance_extraction_hourly = schedule_unless_active(
+    manual_finance_extraction_job, "manual_finance_extraction_hourly", "53 * * * *"
 )
-def manual_finance_extraction_hourly(context):
-    return skip_if_job_active(context, job_name="manual_finance_extraction_job")
 
 
 @sensor(

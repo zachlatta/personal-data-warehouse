@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     RetryPolicy,
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.agent_resource import AgentResource
@@ -27,7 +25,7 @@ from personal_data_warehouse.file_attachment_enrichment import (
     DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
     FileAttachmentEnrichmentRunner,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -92,22 +90,12 @@ claude_duet_file_enrichment_job = define_asset_job(
     "claude_duet_file_enrichment_job", selection=[claude_duet_file_enrichment]
 )
 claude_duet_file_text_job = define_asset_job("claude_duet_file_text_job", selection=[claude_duet_file_text])
-
-
-@schedule(
-    cron_schedule="13 * * * *",
-    job=claude_duet_file_enrichment_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+claude_duet_file_enrichment_hourly = schedule_unless_active(
+    claude_duet_file_enrichment_job, "claude_duet_file_enrichment_hourly", "13 * * * *"
 )
-def claude_duet_file_enrichment_hourly(context):
-    return skip_if_job_active(context, job_name="claude_duet_file_enrichment_job")
-
-
-@schedule(
-    cron_schedule="43 * * * *", job=claude_duet_file_text_job, default_status=DefaultScheduleStatus.RUNNING
+claude_duet_file_text_hourly = schedule_unless_active(
+    claude_duet_file_text_job, "claude_duet_file_text_hourly", "43 * * * *"
 )
-def claude_duet_file_text_hourly(context):
-    return skip_if_job_active(context, job_name="claude_duet_file_text_job")
 
 
 @definitions

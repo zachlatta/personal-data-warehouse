@@ -6,11 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from dagster import DagsterRunStatus, RunRequest, SkipReason
+from dagster import DagsterRunStatus, RunRequest, SkipReason, define_asset_job
 
+from personal_data_warehouse.definitions import defs
 from personal_data_warehouse.schedule_guards import (
     ACTIVE_RUN_STATUSES,
     IN_PROGRESS_RUN_STATUSES,
+    schedule_unless_active,
     skip_if_job_active,
     skip_if_job_in_progress,
 )
@@ -86,6 +88,24 @@ def test_skip_if_job_active_skips_when_prior_run_is_active() -> None:
     assert context.instance.filters.statuses == ACTIVE_RUN_STATUSES
     assert context.instance.filters.updated_after > datetime.now(tz=UTC) - timedelta(minutes=11)
     assert context.instance.limit == 1
+
+
+def test_every_schedule_skips_while_its_own_job_runs() -> None:
+    schedules = defs().get_repository_def().schedule_defs
+    assert len(schedules) > 40
+    for schedule in schedules:
+        context = FakeContext([object()])
+        result = schedule._execution_fn.decorated_fn(context)
+        assert isinstance(result, SkipReason), schedule.name
+        assert context.instance.filters.job_name == schedule.job_name, schedule.name
+
+
+def test_a_schedule_runs_its_job_when_the_last_run_is_over() -> None:
+    schedule = schedule_unless_active(define_asset_job("example_job"), "example_hourly", "7 * * * *", timezone="UTC")
+    assert schedule._execution_fn.decorated_fn(FakeContext([])) == {}
+    assert (schedule.name, schedule.cron_schedule, schedule.execution_timezone, schedule.default_status.value) == (
+        "example_hourly", "7 * * * *", "UTC", "RUNNING",
+    )
 
 
 def test_skip_if_job_active_allows_run_when_no_prior_run_is_active() -> None:

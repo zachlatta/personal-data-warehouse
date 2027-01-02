@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -16,14 +15,13 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.screen_timelapse_enrichment import (
     DEFAULT_PREVIEW_BACKFILL_LIMIT,
     DEFAULT_SCREEN_DESCRIPTION_LOOKBACK,
@@ -112,15 +110,9 @@ screen_timelapse_enrichment_job = define_asset_job(
     # A run reads at most one batch; an hour is far past any healthy one.
     tags={"dagster/max_runtime": "3600"},
 )
-
-
-@schedule(
-    cron_schedule="17 * * * *",
-    job=screen_timelapse_enrichment_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+screen_timelapse_enrichment_hourly = schedule_unless_active(
+    screen_timelapse_enrichment_job, "screen_timelapse_enrichment_hourly", "17 * * * *"
 )
-def screen_timelapse_enrichment_hourly(context):
-    return skip_if_job_active(context, job_name="screen_timelapse_enrichment_job")
 
 
 @sensor(

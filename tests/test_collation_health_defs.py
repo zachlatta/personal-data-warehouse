@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from dagster import build_asset_context, build_schedule_context
+from dagster import build_asset_context
 
 import personal_data_warehouse.defs.collation_health as collation_health_defs
 from personal_data_warehouse.collation_health import (
@@ -143,7 +143,7 @@ def test_asset_skips_when_another_collection_is_active(monkeypatch):
     assert result.metadata["objects_checked"].value == 0
 
 
-def test_schedule_is_daily_and_skips_overlap(monkeypatch):
+def test_schedule_is_daily():
     """Daily, not ten-minutely.
 
     The divergence probe costs a sequential scan of every unique index's heap
@@ -152,18 +152,6 @@ def test_schedule_is_daily_and_skips_overlap(monkeypatch):
     expensive or make this check useless.
     """
     assert collation_health_defs.COLLATION_HEALTH_CRON == "41 9 * * *"
-    calls = {}
-
-    def _fake_guard(context, *, job_name):
-        calls["job_name"] = job_name
-        return {"skipped": True}
-
-    monkeypatch.setattr(collation_health_defs, "skip_if_job_active", _fake_guard)
-    result = collation_health_defs.collation_health_daily._execution_fn.decorated_fn(
-        build_schedule_context()
-    )
-    assert result == {"skipped": True}
-    assert calls["job_name"] == "collation_health_job"
 
 
 def test_defs_expose_the_asset_job_and_schedule():

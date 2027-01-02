@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from dagster import build_asset_context, build_schedule_context
+from dagster import build_asset_context
 
 import personal_data_warehouse.defs.pipeline_health as pipeline_health_defs
 from personal_data_warehouse.pipeline_health import (
@@ -235,20 +235,8 @@ def test_asset_skips_when_another_collection_is_active(monkeypatch):
     assert result.metadata["pipelines"].value == 0
 
 
-def test_schedule_runs_every_ten_minutes_and_skips_overlap(monkeypatch):
+def test_schedule_runs_every_ten_minutes():
     assert pipeline_health_defs.PIPELINE_HEALTH_CRON == "*/10 * * * *"
-    calls = {}
-
-    def _fake_guard(context, *, job_name):
-        calls["job_name"] = job_name
-        return {"skipped": True}
-
-    monkeypatch.setattr(pipeline_health_defs, "skip_if_job_active", _fake_guard)
-    result = pipeline_health_defs.pipeline_health_every_ten_minutes._execution_fn.decorated_fn(
-        build_schedule_context()
-    )
-    assert result == {"skipped": True}
-    assert calls["job_name"] == "pipeline_health_job"
 
 
 def test_defs_expose_the_asset_job_and_schedule():

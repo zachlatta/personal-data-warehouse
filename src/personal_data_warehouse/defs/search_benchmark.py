@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -11,11 +10,10 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.search_benchmark_runner import (
     EXACT_IDENTIFIER_PROBE_QUERIES,
     AppSearchClient,
@@ -104,15 +102,9 @@ def search_benchmark(context) -> MaterializeResult:
 
 
 search_benchmark_job = define_asset_job("search_benchmark_job", selection=[search_benchmark])
-
-
-@schedule(
-    cron_schedule=SEARCH_BENCHMARK_CRON,
-    job=search_benchmark_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+search_benchmark_weekly = schedule_unless_active(
+    search_benchmark_job, "search_benchmark_weekly", SEARCH_BENCHMARK_CRON
 )
-def search_benchmark_weekly(context):
-    return skip_if_job_active(context, job_name="search_benchmark_job")
 
 
 @definitions

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -12,7 +11,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
@@ -22,7 +20,7 @@ from personal_data_warehouse.finance_ledger import (
     FinanceLedgerRunner,
     has_pending_finance_observations,
 )
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -110,15 +108,9 @@ finance_ledger_job = define_asset_job(
 )
 
 
-@schedule(
-    # Pick up email alerts and completed Plaid/statement syncs on the same
-    # path. Gmail polling latency is additional; this is not push delivery.
-    cron_schedule="*/5 * * * *",
-    job=finance_ledger_job,
-    default_status=DefaultScheduleStatus.RUNNING,
-)
-def finance_ledger_schedule(context):
-    return skip_if_job_active(context, job_name="finance_ledger_job")
+# Pick up email alerts and completed Plaid/statement syncs on the same
+# path. Gmail polling latency is additional; this is not push delivery.
+finance_ledger_schedule = schedule_unless_active(finance_ledger_job, "finance_ledger_schedule", "*/5 * * * *")
 
 
 @sensor(

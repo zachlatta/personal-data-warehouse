@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dagster import (
-    DefaultScheduleStatus,
     Definitions,
     MaterializeResult,
     MetadataValue,
@@ -9,12 +8,11 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.calendar_sync import CalendarSyncRunner
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.schedule_guards import skip_if_job_active
+from personal_data_warehouse.schedule_guards import schedule_unless_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
 
@@ -78,15 +76,9 @@ calendar_event_sync_job = define_asset_job(
     "calendar_event_sync_job",
     selection=[calendar_event_sync],
 )
-
-
-@schedule(
-    cron_schedule="*/5 * * * *",
-    job=calendar_event_sync_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+calendar_event_sync_every_five_minutes = schedule_unless_active(
+    calendar_event_sync_job, "calendar_event_sync_every_five_minutes", "*/5 * * * *"
 )
-def calendar_event_sync_every_five_minutes(context):
-    return skip_if_job_active(context, job_name="calendar_event_sync_job")
 
 
 @definitions

@@ -5,7 +5,6 @@ import os
 from datetime import UTC, datetime
 
 from dagster import (
-    DefaultScheduleStatus,
     DefaultSensorStatus,
     Definitions,
     MaterializeResult,
@@ -16,7 +15,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
     sensor,
 )
 
@@ -24,7 +22,7 @@ from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.defs.calendar_sync import calendar_event_sync
 from personal_data_warehouse.defs.apple_voice_memos_transcription import apple_voice_memos_transcription
-from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
+from personal_data_warehouse.schedule_guards import schedule_unless_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.timeline_fast_lane import land_sources_on_timeline
 from personal_data_warehouse.apple_voice_memos_enrichment import (
@@ -120,15 +118,9 @@ apple_voice_memos_enrichment_job = define_asset_job(
     "apple_voice_memos_enrichment_job",
     selection="*apple_voice_memos_enrichment",
 )
-
-
-@schedule(
-    cron_schedule="17 * * * *",
-    job=apple_voice_memos_enrichment_job,
-    default_status=DefaultScheduleStatus.RUNNING,
+apple_voice_memos_enrichment_hourly = schedule_unless_active(
+    apple_voice_memos_enrichment_job, "apple_voice_memos_enrichment_hourly", "17 * * * *"
 )
-def apple_voice_memos_enrichment_hourly(context):
-    return skip_if_job_active(context, job_name="apple_voice_memos_enrichment_job")
 
 
 @sensor(
