@@ -72,6 +72,7 @@ markers = [
     "docker_agent: agent image tests that need only Docker; PDW_TEST_DOCKER=0 skips them",
     "subscription_agent: real subscription-backed agent canaries",
     "fresh_db: run this test in a freshly cloned empty database instead of a warm reusable slot",
+    "builds_schema(reason): this test builds every table itself instead of cloning the shared template",
 ]
 
 [tool.hatch.build.targets.wheel]

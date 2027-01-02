@@ -408,7 +408,10 @@ def postgres():
         cleanup_test_warehouse(warehouse)
 
 
-@pytest.mark.parametrize("in_postgres", [False, True], ids=["fake", "postgres"])
+@pytest.mark.parametrize(
+    "in_postgres",
+    [pytest.param(False, id="fake"), pytest.param(True, id="postgres", marks=pytest.mark.local_integration)],
+)
 def test_an_empty_answer_on_the_second_read_keeps_the_half_finished_day(
     monkeypatch, request, in_postgres
 ) -> None:

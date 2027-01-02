@@ -709,7 +709,7 @@ def _isolated_database() -> Iterator[tuple[PostgresWarehouse, str]]:
         admin.close()
 
 
-@pytest.mark.local_integration
+@pytest.mark.builds_schema("the Go store reads the default layout, which no template has")
 def test_the_app_refuses_an_empty_moment_and_the_worker_purges_the_approved_one() -> None:
     with _isolated_database() as (warehouse, url):
         _seed_moments(warehouse)

@@ -149,6 +149,9 @@ the collector's own test took the suite for a crashed run and dropped the databa
 A test that needs source tables calls `provision_every_table` (`tests/warehouse_setup.py`), which
 runs production's own `provision_everything`. Do not write a helper for a few tables: each costs a
 template build and a comparison, and a test that reaches two helpers gets no template at all.
+A helper called where no template serves it (two helpers, a second warehouse, a database of the
+test's own) fails the test, because building every table takes seconds. Where that is the point,
+say why: `@pytest.mark.builds_schema("reason")`.
 A test that calls an `@provisions_template` helper starts from a clone of a template that
 helper built; every other Postgres test starts from the constructor template (a
 `PostgresWarehouse` constructed in the test namespace: its schemas, query-role grants and
@@ -223,8 +226,11 @@ Tests run longest-first from the last run's durations in `.pytest_cache`; a test
 name uses its weight in `tests/ci_part_weights.json`, if it has one. The default
 work-stealing scheduler divides the list into contiguous queues, so the runner interleaves
 the sorted items across those queues. Each worker starts with one of the longest tests.
-A fixture that calls a template provisioner marks its tests as database integrations even
-when the fixture reads the URL directly.
+A test counts as a database test when it reaches `open_test_warehouse`, a template helper, or a
+helper or fixture that reads `POSTGRES_DATABASE_URL`. One that only opens the URL in its own body,
+or gets its fixture through `getfixturevalue`, needs `@pytest.mark.local_integration`. Every other
+test finds an unreachable URL there, in a full run as under `--unit-only`, so a missed one fails at
+once instead of running without a slot.
 
 Go: `tests/test_go_suite.py` runs `go test ./...` in two shares, with the per-run Postgres and
 pytest variables scrubbed, so Go's own test cache hits. Outside CI each share starts half the

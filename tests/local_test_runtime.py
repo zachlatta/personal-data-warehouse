@@ -341,12 +341,30 @@ def run_subscription_smoke(
     return result
 
 
+_OPENS_TEST_DATABASE = "_pdw_opens_test_database"
+#: What a test that is not marked local_integration finds in POSTGRES_DATABASE_URL,
+#: in a full run as in --unit-only: nothing a connection can reach.
+UNMARKED_DATABASE_URL = "postgresql://unit-only.invalid/pdw"
+
+
+def opens_test_database(function: Callable[..., object]) -> Callable[..., object]:
+    """Mark a helper whose callers need the run's database, whatever they name it."""
+    setattr(function, _OPENS_TEST_DATABASE, True)
+    return function
+
+
 def callable_requires_postgres(
     function: Callable[..., object],
     *,
     include_root: bool = True,
 ) -> bool:
-    """Whether a test/fixture reaches a helper that skips without the DB URL."""
+    """Whether a test/fixture reaches something that opens the run's database.
+
+    That is a helper or fixture that reads POSTGRES_DATABASE_URL, or one that
+    builds or opens a test warehouse. A test's own body reading the URL is not
+    enough: a policy test only looks at it. One missed here fails on its first
+    connection (UNMARKED_DATABASE_URL), so it cannot quietly go without a slot.
+    """
     module_name = getattr(function, "__module__", "")
     seen: set[int] = set()
 
@@ -360,7 +378,9 @@ def callable_requires_postgres(
             for value in code.co_consts
             if isinstance(value, str)
         )
-        if (include_root or not is_root) and reads_postgres_url and "skip" in code.co_names:
+        if (include_root or not is_root) and (
+            reads_postgres_url or getattr(candidate, _OPENS_TEST_DATABASE, False)
+        ):
             return True
 
         for name in code.co_names:
@@ -1166,6 +1186,7 @@ class ActiveDatabase:
     namespace_taken: bool = False
     provisioned: bool = False
     fresh_db: bool = False
+    builds_schema: bool = False
 
 
 # Every per-database catalog a test can change with DDL, GRANT, COMMENT,
@@ -1613,23 +1634,32 @@ def provisions_template(function: Callable[..., object]) -> Callable[..., object
     A test that calls it starts from a database cloned from a template the
     helper itself built, in the namespace make_test_schema() hands that test
     first, so the helper's first call on that warehouse has nothing left to do.
-    Every other call (another warehouse, a second call, no template) runs it.
+    A second call runs it. So does a call on another database, which costs
+    seconds, so the test must say why: @pytest.mark.builds_schema("reason").
     """
 
     @functools.wraps(function)
     def provision(warehouse, *args, **kwargs):
         active = _active
-        if (
+        in_slot = (
             active is not None
             and active.provisioner is provision
-            and not active.provisioned
             and getattr(warehouse, "schema_namespace", None) == active.namespace
             and warehouse_database_name(warehouse) == active.name
-        ):
+        )
+        if in_slot and not active.provisioned:
             active.provisioned = True
             return None
+        # Without slots (a configured database) every call has to build.
+        if active is not None and not in_slot and not active.builds_schema:
+            raise AssertionError(
+                f"{provision.__name__} would build every table for this test instead of cloning its template. "
+                "Call it from the test, a fixture or an imported helper, on the first warehouse the test opens, "
+                'or state why with @pytest.mark.builds_schema("reason").'
+            )
         return function(warehouse, *args, **kwargs)
 
+    setattr(provision, _OPENS_TEST_DATABASE, True)
     setattr(provision, _PROVISIONS_TEMPLATE, True)
     return provision
 

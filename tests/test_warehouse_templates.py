@@ -159,6 +159,7 @@ def test_no_test_file_builds_a_template_of_its_own() -> None:
     assert declared == {(helper.__module__.rpartition(".")[2], helper.__name__) for helper in TEMPLATE_HELPERS}
 
 
+@pytest.mark.builds_schema("compares the template with a build from scratch")
 @pytest.mark.parametrize(("provision", "worker"), zip(TEMPLATE_HELPERS, ("gw9001", "gw9019"), strict=True))
 def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker) -> None:
     databases = DisposableDatabases.create(_owned_postgres_url(), worker=worker)

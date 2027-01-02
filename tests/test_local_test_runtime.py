@@ -16,8 +16,10 @@ from personal_data_warehouse.agent_runner import (
     AgentRunRequest,
     AgentRunResult,
 )
-from tests import ci_parts, conftest, local_test_runtime
+from tests import ci_parts, conftest, local_test_runtime, warehouse_setup
+from tests.conftest import open_test_warehouse
 from tests.local_test_runtime import (
+    ActiveDatabase,
     DEFAULT_POSTGRES_IMAGE,
     DisposableDatabases,
     MAX_AUTO_WORKERS,
@@ -30,6 +32,7 @@ from tests.local_test_runtime import (
     LocalTestStartupError,
     PostgresTestRuntime,
     SuiteSlots,
+    UNMARKED_DATABASE_URL,
     callable_requires_postgres,
     direct_postgres_url,
     names_only_files,
@@ -45,6 +48,7 @@ from tests.local_test_runtime import (
     use_worker_database,
 )
 from tests.test_go_suite import GO_SUITE_SHARES
+from tests.warehouse_setup import provision_every_table
 
 
 class FakeDocker:
@@ -1051,24 +1055,85 @@ def test_cold_go_suite_starts_before_ordinary_database_tests() -> None:
         assert schedule_key(go, requires_postgres=False, durations=weights) < database
 
 
-def _make_full(wh) -> None:
-    wh.calls.append("full")
+class _Needs:
+    """Helpers and tests of each kind, in a class so that reading them here needs no database."""
 
+    @staticmethod
+    def policy():
+        return os.environ.get("POSTGRES_DATABASE_URL")
 
-_full = provisions_template(_make_full)
+    @staticmethod
+    def unit():
+        return "POSTGRES_DATABASE_URL"
 
-
-def _test_that_provisions_fully() -> None:
-    _full(object())
-
-
-def _test_that_does_not() -> None:
-    assert True
+    # Opened by name alone, with neither the variable nor a skip in sight.
+    opens = staticmethod(lambda url: open_test_warehouse(url))
+    provisions = staticmethod(lambda wh: provision_every_table(wh))
 
 
 def test_a_test_reaching_a_provisioning_helper_is_found_by_its_code() -> None:
-    assert template_provisioner(_test_that_provisions_fully) is _full
-    assert template_provisioner(_test_that_does_not) is None
+    assert template_provisioner(_Needs.provisions) is vars(warehouse_setup)["provision_every_table"]
+    assert template_provisioner(_Needs.opens) is None
+
+
+def test_every_way_to_reach_the_database_is_recognised() -> None:
+    def url_fixture():
+        return os.environ["POSTGRES_DATABASE_URL"]
+
+    def through_a_fixture():
+        return url_fixture()
+
+    for test in (_Needs.opens, _Needs.provisions, through_a_fixture):
+        assert callable_requires_postgres(test, include_root=False), test
+    assert callable_requires_postgres(url_fixture)  # a fixture is asked about itself
+    for test in (_Needs.policy, _Needs.unit):
+        assert not callable_requires_postgres(test, include_root=False), test
+
+
+def test_an_unrecognised_test_finds_no_database_in_any_mode() -> None:
+    """Else it passes here on the shared database, slowly, and fails under --unit-only."""
+    assert os.environ["POSTGRES_DATABASE_URL"] == UNMARKED_DATABASE_URL
+
+
+@pytest.mark.parametrize(
+    ("database", "namespace", "other_helper", "builds_schema", "calls", "built"),
+    [
+        ("slot", "ns", False, False, 1, 0),  # served by the template
+        ("slot", "ns", False, False, 2, 1),  # a second call on it: ensuring twice is a test's own subject
+        ("slot", "ns", True, False, 1, None),  # the test reaches two helpers, or the runner saw none
+        ("other", "ns", False, False, 1, None),  # a database of its own
+        ("slot", "ns2", False, False, 1, None),  # a second warehouse beside the slot's
+        ("other", "ns", False, True, 1, 1),
+        ("slot", "ns", True, True, 1, 1),
+    ],
+)
+def test_a_helper_builds_a_schema_only_where_the_test_says_why(
+    monkeypatch, database, namespace, other_helper, builds_schema, calls, built
+) -> None:
+    runs = []
+    helper = provisions_template(runs.append)
+    active = ActiveDatabase(
+        name="slot", provisioner=None if other_helper else helper, namespace="ns", builds_schema=builds_schema
+    )
+    monkeypatch.setattr(local_test_runtime, "_active", active)
+    warehouse = SimpleNamespace(
+        schema_namespace=namespace, _connection=SimpleNamespace(info=SimpleNamespace(dbname=database))
+    )
+    if built is None:
+        with pytest.raises(AssertionError, match="builds_schema"):
+            helper(warehouse)
+        assert runs == []
+        return
+    for _ in range(calls):
+        helper(warehouse)
+    assert len(runs) == built
+
+
+def test_a_helper_builds_in_a_run_without_slots(monkeypatch) -> None:
+    runs = []
+    monkeypatch.setattr(local_test_runtime, "_active", None)
+    provisions_template(runs.append)("warehouse")
+    assert runs == ["warehouse"]
 
 
 def test_disposable_databases_clone_a_template_per_test_and_drop_it() -> None:

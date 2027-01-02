@@ -15,6 +15,7 @@ from tests import ci_parts
 from tests.local_test_runtime import (
     DOCKER_TESTS_ENV,
     OWNED_POSTGRES_URL_ENV,
+    UNMARKED_DATABASE_URL,
     ActiveDatabase,
     DisposableDatabases,
     LocalTestStartupError,
@@ -29,6 +30,7 @@ from tests.local_test_runtime import (
     docker_tests_enabled,
     host_cpu_count,
     names_only_files,
+    opens_test_database,
     schedule_key,
     set_active_database,
     subscription_tests_enabled,
@@ -165,11 +167,10 @@ def pytest_configure(config: pytest.Config) -> None:
     except LocalTestStartupError as error:
         raise pytest.UsageError(str(error)) from error
     if unit_only and not os.environ.get("POSTGRES_DATABASE_URL"):
-        unit_only_url = "postgresql://unit-only.invalid/pdw"
-        os.environ["POSTGRES_DATABASE_URL"] = unit_only_url
+        os.environ["POSTGRES_DATABASE_URL"] = UNMARKED_DATABASE_URL
 
         def remove_unit_only_url() -> None:
-            if os.environ.get("POSTGRES_DATABASE_URL") == unit_only_url:
+            if os.environ.get("POSTGRES_DATABASE_URL") == UNMARKED_DATABASE_URL:
                 os.environ.pop("POSTGRES_DATABASE_URL", None)
 
         config.add_cleanup(remove_unit_only_url)
@@ -185,10 +186,14 @@ def _disposable_database(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     Only in the run's own cluster or on the server PDW_TEST_POSTGRES_SERVER_URL
     names: a configured POSTGRES_DATABASE_URL keeps the shared database and
     per-schema cleanup. The test's warehouse fixtures read the URL from the
-    environment, so they reach the slot unchanged.
+    environment, so they reach the slot unchanged. A test the runner did not
+    recognise as a Postgres test finds no database there, in any mode.
     """
     databases = request.config.stash.get(_DISPOSABLE_DATABASES, None)
-    if databases is None or request.node.get_closest_marker("local_integration") is None:
+    if request.node.get_closest_marker("local_integration") is None:
+        monkeypatch.setenv("POSTGRES_DATABASE_URL", UNMARKED_DATABASE_URL)
+        databases = None
+    if databases is None:
         yield
         return
     fresh = request.node.get_closest_marker("fresh_db") is not None
@@ -202,6 +207,7 @@ def _disposable_database(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
             provisioner=provisioner,
             namespace=databases.namespace,
             fresh_db=fresh,
+            builds_schema=request.node.get_closest_marker("builds_schema") is not None,
         )
     )
     try:
@@ -456,6 +462,7 @@ def make_test_schema(label: str = "") -> str:
     return f"pdw_test_{stamp}_{suffix}{uuid.uuid4().hex}"
 
 
+@opens_test_database
 def open_test_warehouse(url: str) -> PostgresWarehouse:
     """The first warehouse in a clone already has schemas, grants and comments."""
     from psycopg2.extensions import parse_dsn
