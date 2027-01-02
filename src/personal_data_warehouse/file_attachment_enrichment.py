@@ -35,10 +35,8 @@ from personal_data_warehouse.agent_runner import (
     DEFAULT_AGENT_INPUTS_DIR_NAME,
     AgentRunRequest,
     AgentRunResult,
-    agent_run_event_rows,
-    agent_run_row,
-    agent_run_tool_call_rows,
     logged_output_is_masked,
+    record_agent_run,
 )
 
 # Many real email/WhatsApp images arrive slightly truncated (a few trailing
@@ -448,11 +446,13 @@ class FileAttachmentEnrichmentSummary:
     attachments_failed: int
 
 
-class FileAttachmentEnrichmentRunner:
+class AttachmentEnrichmentRunner:
+    """What a pass over stored attachments needs, whatever it reads them with."""
+
     def __init__(
         self,
         *,
-        source: FileEnrichmentSource,
+        source,
         warehouse,
         agent,
         object_store_factory: Callable[[str], Any],
@@ -462,11 +462,7 @@ class FileAttachmentEnrichmentRunner:
         text_max_chars: int = 20_000,
         max_error_attempts: int = DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
         error_window_days: int = DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
-        claim_lease_seconds: int = DEFAULT_AI_CLAIM_LEASE_SECONDS,
         now: Callable[[], datetime] | None = None,
-        context_builder: Callable[[Any, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-        retry_terminal: bool = False,
-        force_prompt_version: bool = False,
     ) -> None:
         self._source = source
         self._warehouse = warehouse
@@ -479,6 +475,84 @@ class FileAttachmentEnrichmentRunner:
         self._text_max_chars = text_max_chars
         self._max_error_attempts = max_error_attempts
         self._error_window_days = error_window_days
+        self._now = now or (lambda: datetime.now(tz=UTC))
+        self._object_stores: dict[str, Any] = {}
+
+    @property
+    def enrichment_provider(self) -> str:
+        return f"agent_{self._provider}"
+
+    def _record_failure(
+        self, candidate: Mapping[str, Any], *, error: str, status: str = STATUS_ERROR
+    ) -> None:
+        try:
+            self._warehouse.insert_attachment_enrichments(
+                [self._enrichment_row(candidate, status=status, error=error[:2000])]
+            )
+        except Exception as exc:
+            self._logger.warning(
+                "Could not record %s enrichment failure for %s: %s",
+                self._source.label,
+                candidate.get("content_sha256", ""),
+                exc,
+            )
+
+    def _enrichment_row(
+        self,
+        candidate: Mapping[str, Any],
+        *,
+        text: str = "",
+        status: str,
+        error: str = "",
+        prompt: str = "",
+        result: AgentRunResult | None = None,
+        **columns: Any,
+    ) -> dict[str, Any]:
+        updated_at = self._now()
+        elapsed_ms = 0
+        processed_at = updated_at
+        if result is not None:
+            elapsed_ms = int((result.completed_at - result.started_at).total_seconds() * 1000)
+            processed_at = result.completed_at
+        return {
+            "content_sha256": str(candidate.get("content_sha256", "")),
+            "ai_provider": self.enrichment_provider,
+            "ai_model": self._model,
+            "ai_prompt_version": self._prompt_version,
+            "text": text,
+            "text_extraction_status": status,
+            "text_extraction_error": error,
+            "ai_base_url": "",
+            "ai_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest() if prompt else "",
+            "ai_prompt": prompt,
+            "ai_source_status": str(candidate.get("source_status", "")),
+            "ai_elapsed_ms": elapsed_ms,
+            "ai_processed_at": processed_at,
+            "updated_at": updated_at,
+            "sync_version": int(updated_at.timestamp() * 1000),
+            **columns,
+        }
+
+    def _object_store(self, account: str):
+        store = self._object_stores.get(account)
+        if store is None:
+            store = self._object_store_factory(account)
+            self._object_stores[account] = store
+        return store
+
+
+class FileAttachmentEnrichmentRunner(AttachmentEnrichmentRunner):
+    def __init__(
+        self,
+        *,
+        source: FileEnrichmentSource,
+        claim_lease_seconds: int = DEFAULT_AI_CLAIM_LEASE_SECONDS,
+        context_builder: Callable[[Any, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+        retry_terminal: bool = False,
+        force_prompt_version: bool = False,
+        **shared: Any,
+    ) -> None:
+        super().__init__(source=source, **shared)
         self._claim_lease_seconds = claim_lease_seconds
         # One-run escape hatch: re-drive blobs previously retired as
         # unreadable/unsupported, for use right after the preparation pipeline
@@ -487,18 +561,12 @@ class FileAttachmentEnrichmentRunner:
         # Off by default so bumping prompt_version only applies to new items
         # and never triggers a corpus-wide backfill.
         self._force_prompt_version = force_prompt_version
-        self._now = now or (lambda: datetime.now(tz=UTC))
         # Optional (warehouse, candidate) -> mapping hook: sources that know
         # more than the blob (photos: capture time, GPS, nearby calendar
         # events) surface it to the vision agent as capture_context. Context
         # failures never block the vision pass — the enrichment degrades to
         # context-free rather than erroring.
         self._context_builder = context_builder
-        self._object_stores: dict[str, Any] = {}
-
-    @property
-    def enrichment_provider(self) -> str:
-        return f"agent_{self._provider}"
 
     def sync(self, *, limit: int | None) -> FileAttachmentEnrichmentSummary:
         self._warehouse.ensure_file_attachment_enrichment_tables()
@@ -615,7 +683,7 @@ class FileAttachmentEnrichmentRunner:
         # The agent gets the read-only `pdw` CLI through the per-run proxy, to
         # ground names, events and the parent message against the warehouse.
         result = self._agent.run_with_pdw(request)
-        self._record_agent_result(result)
+        record_agent_run(self._warehouse, result)
         if result.status != "completed":
             raise RuntimeError(result.error or f"agent run {result.run_id} failed")
         output = dict(result.final_output_json)
@@ -645,7 +713,7 @@ class FileAttachmentEnrichmentRunner:
                     error="",
                     prompt=prompt,
                     result=result,
-                    is_reused=is_reused,
+                    is_reused=int(is_reused),
                 )
             ]
         )
@@ -658,82 +726,6 @@ class FileAttachmentEnrichmentRunner:
 
             text = redact(text, conversation=False)
         return text[: self._text_max_chars]
-
-    def _record_failure(
-        self, candidate: Mapping[str, Any], *, error: str, status: str = STATUS_ERROR
-    ) -> None:
-        try:
-            self._warehouse.insert_attachment_enrichments(
-                [
-                    self._enrichment_row(
-                        candidate,
-                        text="",
-                        status=status,
-                        error=error[:2000],
-                        prompt="",
-                        result=None,
-                    )
-                ]
-            )
-        except Exception as exc:
-            self._logger.warning(
-                "Could not record %s enrichment failure for %s: %s",
-                self._source.label,
-                candidate.get("content_sha256", ""),
-                exc,
-            )
-
-    def _enrichment_row(
-        self,
-        candidate: Mapping[str, Any],
-        *,
-        text: str,
-        status: str,
-        error: str,
-        prompt: str,
-        result: AgentRunResult | None,
-        is_reused: bool = False,
-    ) -> dict[str, Any]:
-        updated_at = self._now()
-        elapsed_ms = 0
-        processed_at = updated_at
-        if result is not None:
-            elapsed_ms = int((result.completed_at - result.started_at).total_seconds() * 1000)
-            processed_at = result.completed_at
-        return {
-            "content_sha256": str(candidate.get("content_sha256", "")),
-            "ai_provider": self.enrichment_provider,
-            "ai_model": self._model,
-            "ai_prompt_version": self._prompt_version,
-            "text": text,
-            "text_extraction_status": status,
-            "text_extraction_error": error,
-            "ai_base_url": "",
-            "ai_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest() if prompt else "",
-            "ai_prompt": prompt,
-            "ai_source_status": str(candidate.get("source_status", "")),
-            "ai_elapsed_ms": elapsed_ms,
-            "ai_processed_at": processed_at,
-            "updated_at": updated_at,
-            "sync_version": int(updated_at.timestamp() * 1000),
-            "is_reused": int(is_reused),
-        }
-
-    def _record_agent_result(self, result: AgentRunResult) -> None:
-        self._warehouse.insert_agent_runs([agent_run_row(result)])
-        event_rows = agent_run_event_rows(result)
-        if event_rows:
-            self._warehouse.insert_agent_run_events(event_rows)
-        tool_call_rows = agent_run_tool_call_rows(result)
-        if tool_call_rows:
-            self._warehouse.insert_agent_run_tool_calls(tool_call_rows)
-
-    def _object_store(self, account: str):
-        store = self._object_stores.get(account)
-        if store is None:
-            store = self._object_store_factory(account)
-            self._object_stores[account] = store
-        return store
 
     def _find_completed_attachment_run(
         self,
@@ -799,7 +791,7 @@ class FileAttachmentEnrichmentRunner:
             error="",
             prompt="",
             result=None,
-            is_reused=True,
+            is_reused=1,
         )
         # When the file was really read; updated_at says when it was copied.
         self._warehouse.insert_attachment_enrichments([{**row, "ai_processed_at": reading["ai_processed_at"]}])

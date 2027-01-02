@@ -37,9 +37,7 @@ from personal_data_warehouse.agent_runner import (
     DEFAULT_AGENT_INPUTS_DIR_NAME,
     AgentRunRequest,
     AgentRunResult,
-    agent_run_event_rows,
-    agent_run_row,
-    agent_run_tool_call_rows,
+    record_agent_run,
 )
 from personal_data_warehouse.file_attachment_enrichment import (
     AttachmentPreparationError,
@@ -715,7 +713,7 @@ class ManualFinanceExtractionRunner:
         # Read-only warehouse access through the authenticated pdw CLI: the
         # agent can look up known accounts or prior extractions while it works.
         result = self._agent.run_with_pdw(request)
-        self._record_agent_result(warehouse, result)
+        record_agent_run(warehouse, result)
         if result.status != "completed":
             raise RuntimeError(result.error or f"agent run {result.run_id} failed")
         output = dict(result.final_output_json)
@@ -789,15 +787,6 @@ class ManualFinanceExtractionRunner:
             "created_at": created_at,
             "sync_version": int(created_at.timestamp() * 1_000_000),
         }
-
-    def _record_agent_result(self, warehouse, result: AgentRunResult) -> None:
-        warehouse.insert_agent_runs([agent_run_row(result)])
-        event_rows = agent_run_event_rows(result)
-        if event_rows:
-            warehouse.insert_agent_run_events(event_rows)
-        tool_call_rows = agent_run_tool_call_rows(result)
-        if tool_call_rows:
-            warehouse.insert_agent_run_tool_calls(tool_call_rows)
 
     def _known_accounts(self) -> list[dict[str, Any]]:
         try:

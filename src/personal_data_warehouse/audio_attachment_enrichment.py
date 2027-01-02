@@ -22,19 +22,14 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
-import hashlib
 import json
 from pathlib import Path
 import tempfile
-from typing import Any, Callable
+from typing import Any
 
 from personal_data_warehouse.agent_runner import (
     AgentRunRequest,
-    AgentRunResult,
-    agent_run_event_rows,
-    agent_run_row,
-    agent_run_tool_call_rows,
+    record_agent_run,
 )
 from personal_data_warehouse.apple_voice_memos_transcription import ASSEMBLYAI_PROVIDER, clean_transcript_text
 from personal_data_warehouse.audio_transcripts import ContentAddressedTranscriber
@@ -44,6 +39,7 @@ from personal_data_warehouse.file_attachment_enrichment import (
     STATUS_ERROR,
     STATUS_NOT_USEFUL,
     STATUS_OK,
+    AttachmentEnrichmentRunner,
     _clean_str,
     _error_window_clause,
     _indexable_lines,
@@ -143,48 +139,17 @@ class AudioAttachmentEnrichmentSummary:
     attachments_failed: int
 
 
-class AudioAttachmentTranscriptionRunner:
-    def __init__(
-        self,
-        *,
-        source: AudioEnrichmentSource,
-        warehouse,
-        agent,
-        object_store_factory: Callable[[str], Any],
-        transcription_client,
-        logger,
-        provider: str,
-        model: str = "",
-        text_max_chars: int = 20_000,
-        max_error_attempts: int = DEFAULT_AUDIO_ENRICHMENT_MAX_ERROR_ATTEMPTS,
-        error_window_days: int = DEFAULT_AUDIO_ENRICHMENT_ERROR_WINDOW_DAYS,
-        now: Callable[[], datetime] | None = None,
-    ) -> None:
-        self._source = source
-        self._warehouse = warehouse
-        self._agent = agent
-        self._object_store_factory = object_store_factory
+class AudioAttachmentTranscriptionRunner(AttachmentEnrichmentRunner):
+    def __init__(self, *, source: AudioEnrichmentSource, transcription_client, **shared: Any) -> None:
+        super().__init__(source=source, **shared)
         # The same voice message forwarded into another chat, or re-run after an
         # agent model or prompt change, is the same bytes: transcribe once per sha.
         self._transcriber = ContentAddressedTranscriber(
-            warehouse=warehouse,
+            warehouse=self._warehouse,
             client=transcription_client,
             provider=ASSEMBLYAI_PROVIDER,
-            now=now or (lambda: datetime.now(tz=UTC)),
+            now=self._now,
         )
-        self._logger = logger
-        self._provider = provider
-        self._model = model
-        self._prompt_version = source.prompt_version
-        self._text_max_chars = text_max_chars
-        self._max_error_attempts = max_error_attempts
-        self._error_window_days = error_window_days
-        self._now = now or (lambda: datetime.now(tz=UTC))
-        self._object_stores: dict[str, Any] = {}
-
-    @property
-    def enrichment_provider(self) -> str:
-        return f"agent_{self._provider}"
 
     def sync(self, *, limit: int | None) -> AudioAttachmentEnrichmentSummary:
         self._warehouse.ensure_file_attachment_enrichment_tables()
@@ -245,17 +210,7 @@ class AudioAttachmentTranscriptionRunner:
 
         if not raw_transcript:
             self._warehouse.insert_attachment_enrichments(
-                [
-                    self._enrichment_row(
-                        candidate,
-                        text="",
-                        status=STATUS_NOT_USEFUL,
-                        error="",
-                        prompt="",
-                        result=None,
-                        transcription_model=transcription_model,
-                    )
-                ]
+                [self._enrichment_row(candidate, status=STATUS_NOT_USEFUL, transcription_model=transcription_model)]
             )
             return STATUS_NOT_USEFUL
 
@@ -272,7 +227,7 @@ class AudioAttachmentTranscriptionRunner:
             model=self._model,
         )
         result = self._agent.run(request)
-        self._record_agent_result(result)
+        record_agent_run(self._warehouse, result)
         if result.status != "completed":
             raise RuntimeError(result.error or f"agent run {result.run_id} failed")
         output = dict(result.final_output_json)
@@ -308,83 +263,6 @@ class AudioAttachmentTranscriptionRunner:
             path = Path(directory) / _safe_audio_filename(str(candidate.get("filename", "")))
             path.write_bytes(content)
             yield path
-
-    def _record_failure(
-        self, candidate: Mapping[str, Any], *, error: str, status: str = STATUS_ERROR
-    ) -> None:
-        try:
-            self._warehouse.insert_attachment_enrichments(
-                [
-                    self._enrichment_row(
-                        candidate,
-                        text="",
-                        status=status,
-                        error=error[:2000],
-                        prompt="",
-                        result=None,
-                    )
-                ]
-            )
-        except Exception as exc:
-            self._logger.warning(
-                "Could not record %s enrichment failure for %s: %s",
-                self._source.label,
-                candidate.get("content_sha256", ""),
-                exc,
-            )
-
-    def _enrichment_row(
-        self,
-        candidate: Mapping[str, Any],
-        *,
-        text: str,
-        status: str,
-        error: str,
-        prompt: str,
-        result: AgentRunResult | None,
-        transcription_model: str = "",
-    ) -> dict[str, Any]:
-        updated_at = self._now()
-        elapsed_ms = 0
-        processed_at = updated_at
-        if result is not None:
-            elapsed_ms = int((result.completed_at - result.started_at).total_seconds() * 1000)
-            processed_at = result.completed_at
-        return {
-            "content_sha256": str(candidate.get("content_sha256", "")),
-            "ai_provider": self.enrichment_provider,
-            "ai_model": self._model,
-            "ai_prompt_version": self._prompt_version,
-            "text": text,
-            "text_extraction_status": status,
-            "text_extraction_error": error,
-            "ai_base_url": "",
-            "ai_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest() if prompt else "",
-            "ai_prompt": prompt,
-            "ai_source_status": "",
-            "ai_elapsed_ms": elapsed_ms,
-            "ai_processed_at": processed_at,
-            "updated_at": updated_at,
-            "sync_version": int(updated_at.timestamp() * 1000),
-            "transcription_model": transcription_model,
-        }
-
-    def _record_agent_result(self, result: AgentRunResult) -> None:
-        self._warehouse.insert_agent_runs([agent_run_row(result)])
-        event_rows = agent_run_event_rows(result)
-        if event_rows:
-            self._warehouse.insert_agent_run_events(event_rows)
-        tool_call_rows = agent_run_tool_call_rows(result)
-        if tool_call_rows:
-            self._warehouse.insert_agent_run_tool_calls(tool_call_rows)
-
-    def _object_store(self, account: str):
-        store = self._object_stores.get(account)
-        if store is None:
-            store = self._object_store_factory(account)
-            self._object_stores[account] = store
-        return store
-
 
 def _audio_candidate_query(source: AudioEnrichmentSource, *, projection: str, tail: str) -> str:
     """Build a candidate-selection query for ``source``.

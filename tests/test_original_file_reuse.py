@@ -152,7 +152,7 @@ class World:
 
     def reading(self, sha: str) -> dict:
         (row,) = self.readings(sha)
-        assert row["text_extraction_status"] == STATUS_OK
+        assert row["text_extraction_status"] == STATUS_OK, row["text_extraction_error"]
         return row
 
     def held(self) -> int:

@@ -9,6 +9,8 @@ import threading
 import time
 from urllib import request
 
+from unittest.mock import Mock
+
 import pytest
 
 from personal_data_warehouse.agent_resource import AgentResource
@@ -29,6 +31,7 @@ from personal_data_warehouse.agent_runner import (
     default_agent_docker_image,
     default_agent_tool_proxy_public_host,
     ensure_agent_image,
+    record_agent_run,
     volume_copy_command,
     write_builtin_cli_tools,
 )
@@ -480,6 +483,12 @@ def test_agent_result_rows_serialize_events_and_tool_calls() -> None:
     assert [row["tool_name"] for row in tool_rows] == ["query", "pdw sql"]
     assert tool_rows[0]["arguments_json"] == '{"sql":"SELECT 1"}'
     assert "pdw sql" in tool_rows[1]["arguments_json"]
+
+    warehouse = Mock()
+    record_agent_run(warehouse, result)
+    warehouse.insert_agent_runs.assert_called_once_with([agent_run_row(result)])
+    warehouse.insert_agent_run_events.assert_called_once_with(agent_run_event_rows(result))
+    warehouse.insert_agent_run_tool_calls.assert_called_once_with(tool_rows)
 
 
 def test_agent_run_event_rows_redact_recognizable_credentials_in_json_and_text() -> None:

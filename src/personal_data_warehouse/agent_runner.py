@@ -1042,6 +1042,15 @@ def _masked_log_json(payload: Any) -> str:
     return masked
 
 
+def record_agent_run(warehouse, result: AgentRunResult) -> None:
+    """Store a run with its events and tool calls."""
+    warehouse.insert_agent_runs([agent_run_row(result)])
+    if event_rows := agent_run_event_rows(result):
+        warehouse.insert_agent_run_events(event_rows)
+    if tool_call_rows := agent_run_tool_call_rows(result):
+        warehouse.insert_agent_run_tool_calls(tool_call_rows)
+
+
 def agent_run_row(result: AgentRunResult) -> dict[str, Any]:
     return {
         "run_id": result.run_id,

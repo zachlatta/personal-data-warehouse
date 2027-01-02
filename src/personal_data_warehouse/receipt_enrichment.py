@@ -733,20 +733,10 @@ class ReceiptEnrichmentRunner:
         there; receipts previously omitted tool-call rows, making PDW lookups
         invisible in ops.ai_processing_agent_run_tool_calls.
         """
-        from personal_data_warehouse.agent_runner import (
-            agent_run_event_rows,
-            agent_run_row,
-            agent_run_tool_call_rows,
-        )
+        from personal_data_warehouse.agent_runner import record_agent_run
 
         self._warehouse.ensure_agent_tables()
-        self._warehouse.insert_agent_runs([agent_run_row(result)])
-        event_rows = agent_run_event_rows(result)
-        if event_rows:
-            self._warehouse.insert_agent_run_events(event_rows)
-        tool_call_rows = agent_run_tool_call_rows(result)
-        if tool_call_rows:
-            self._warehouse.insert_agent_run_tool_calls(tool_call_rows)
+        record_agent_run(self._warehouse, result)
 
     def _known_evidence(self, result: Mapping[str, Any]) -> set[tuple[str, str]]:
         known: set[tuple[str, str]] = set()

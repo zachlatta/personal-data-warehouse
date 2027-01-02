@@ -11,10 +11,8 @@ from typing import Any, Protocol
 from personal_data_warehouse.agent_runner import (
     AgentRunRequest,
     AgentRunResult,
-    agent_run_event_rows,
-    agent_run_row,
-    agent_run_tool_call_rows,
     extract_tool_name,
+    record_agent_run,
     tool_call_payloads,
 )
 from personal_data_warehouse.apple_voice_memos_transcription import ASSEMBLYAI_KEYTERMS_PROMPT, voice_recording_source
@@ -169,13 +167,7 @@ class ContainerAgentStructuredClient:
         if self._warehouse is None:
             return
         self._warehouse.ensure_agent_tables()
-        self._warehouse.insert_agent_runs([agent_run_row(result)])
-        event_rows = agent_run_event_rows(result)
-        if event_rows:
-            self._warehouse.insert_agent_run_events(event_rows)
-        tool_call_rows = agent_run_tool_call_rows(result)
-        if tool_call_rows:
-            self._warehouse.insert_agent_run_tool_calls(tool_call_rows)
+        record_agent_run(self._warehouse, result)
 
 
 class VoiceMemosEnrichmentRunner:
