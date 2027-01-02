@@ -20,6 +20,7 @@ from personal_data_warehouse.apple_voice_memos_transcription import (
     clean_transcript_text,
     transcription_segment_rows,
 )
+from tests.fakes import FakeLogger
 
 
 class FakeResponse:
@@ -60,17 +61,6 @@ class FakeSession:
     def get(self, url, **kwargs):
         self.gets.append((url, kwargs))
         return FakeResponse(self.get_payloads.pop(0))
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.messages: list[str] = []
-
-    def info(self, *args, **kwargs) -> None:
-        self.messages.append(args[0] % args[1:] if len(args) > 1 else str(args[0]))
-
-    def warning(self, *args, **kwargs) -> None:
-        self.messages.append(args[0] % args[1:] if len(args) > 1 else str(args[0]))
 
 
 class FakeWarehouse:

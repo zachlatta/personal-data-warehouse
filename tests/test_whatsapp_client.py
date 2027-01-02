@@ -47,6 +47,7 @@ from personal_data_warehouse_whatsapp.events import (
 )
 from personal_data_warehouse_whatsapp.state import WhatsAppUploadState
 from personal_data_warehouse_whatsapp.session_store import PostgresWhatsAppSessionStore, sqlite_database_bytes
+from tests.fakes import FakeLogger
 
 # neonize/__init__ imports neonize.client, which loads the Go whatsmeow library:
 # 57 MB of private memory in every process that imports it, and xdist imports
@@ -69,17 +70,6 @@ with warnings.catch_warnings():
 FIXTURES = Path(__file__).parent / "fixtures"
 MESSAGE_AT = datetime(2026, 5, 21, 12, tzinfo=UTC)
 UNIX_TS = int(MESSAGE_AT.timestamp())
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.messages: list[str] = []
-
-    def info(self, *args, **kwargs) -> None:
-        self.messages.append(args[0] % args[1:] if len(args) > 1 else str(args[0]))
-
-    def warning(self, *args, **kwargs) -> None:
-        self.messages.append(args[0] % args[1:] if len(args) > 1 else str(args[0]))
 
 
 class FakeObjectStore:

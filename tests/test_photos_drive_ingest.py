@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 
 import pytest
@@ -21,14 +20,7 @@ from personal_data_warehouse.photos_drive_ingest import (
     photo_source_table,
     promote_payload,
 )
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger, InboxObjectStore
 
 
 class FakeWarehouse:
@@ -45,40 +37,17 @@ class FakeWarehouse:
         self.rows_by_table.setdefault(table, []).extend(rows)
 
 
-class FakeObjectStore:
-    """Minimal, stage-aware ObjectStore for the ingest tests."""
+class FakeObjectStore(InboxObjectStore):
+    kind = "photo_metadata"
 
-    backend = "google_drive"
-
-    def __init__(self, *, metadata_listings=None, files_by_stage=None, json_by_id=None) -> None:
-        self.metadata_listings = list(metadata_listings or [])
-        # {(stage, content_sha256): ObjectListing}
+    def __init__(self, *, files_by_stage=None, **inbox) -> None:
+        super().__init__(**inbox)
         self.files_by_stage = dict(files_by_stage or {})
-        self.json_by_id = dict(json_by_id or {})
-        self.moved: list[tuple[str, str]] = []
-
-    def list_objects(self, *, kind, stage=None, properties=None):
-        return list(self.metadata_listings) if kind == "photo_metadata" else []
 
     def find_object(self, *, kind, stage=None, properties=None):
-        if kind == "photo_metadata":
-            return self.metadata_listings[0] if self.metadata_listings else None
         if kind == "photo_file":
-            sha = str((properties or {}).get("content_sha256", ""))
-            return self.files_by_stage.get((stage, sha))
-        return None
-
-    def get_object(self, ref):
-        return json.dumps(self.json_by_id[str(ref["storage_file_id"])]).encode("utf-8")
-
-    def move_object(self, ref, *, new_object_key, app_properties=None):
-        self.moved.append((str(ref.get("storage_file_id", "")), new_object_key))
-        return {
-            "storage_backend": self.backend,
-            "storage_key": new_object_key,
-            "storage_file_id": str(ref.get("storage_file_id", "")),
-            "storage_url": "https://drive/promoted",
-        }
+            return self.files_by_stage.get((stage, str((properties or {}).get("content_sha256", ""))))
+        return super().find_object(kind=kind)
 
 
 def envelope() -> dict[str, object]:
@@ -199,9 +168,9 @@ def test_find_file_listing_raises_when_blob_is_nowhere() -> None:
 
 def test_iter_metadata_payloads_reads_through_object_store() -> None:
     store = FakeObjectStore(
-        metadata_listings=[_metadata_listing()],
+        listings=[_metadata_listing()],
         files_by_stage={("inbox", "filesha"): _file_listing()},
-        json_by_id={"meta-1": envelope()},
+        payloads={"meta-1": envelope()},
     )
     payloads = list(iter_metadata_payloads(object_store=store))
     assert len(payloads) == 1
@@ -210,15 +179,15 @@ def test_iter_metadata_payloads_reads_through_object_store() -> None:
 
 
 def test_has_metadata_payloads_uses_find_object() -> None:
-    assert has_metadata_payloads(object_store=FakeObjectStore(metadata_listings=[_metadata_listing()]))
+    assert has_metadata_payloads(object_store=FakeObjectStore(listings=[_metadata_listing()]))
     assert not has_metadata_payloads(object_store=FakeObjectStore())
 
 
 def test_runner_writes_rows_and_promotes_inbox_objects() -> None:
     store = FakeObjectStore(
-        metadata_listings=[_metadata_listing()],
+        listings=[_metadata_listing()],
         files_by_stage={("inbox", "filesha"): _file_listing()},
-        json_by_id={"meta-1": envelope()},
+        payloads={"meta-1": envelope()},
     )
     warehouse = FakeWarehouse()
     summary = PhotosDriveIngestRunner(
@@ -361,9 +330,9 @@ def test_promote_payload_fails_loud_when_storage_key_missing() -> None:
 
 def test_runner_promotes_only_metadata_when_blob_already_in_library() -> None:
     store = FakeObjectStore(
-        metadata_listings=[_metadata_listing()],
+        listings=[_metadata_listing()],
         files_by_stage={("library", "filesha"): _file_listing("library")},
-        json_by_id={"meta-1": envelope()},
+        payloads={"meta-1": envelope()},
     )
     warehouse = FakeWarehouse()
     summary = PhotosDriveIngestRunner(
@@ -378,9 +347,9 @@ def test_runner_promotes_only_metadata_when_blob_already_in_library() -> None:
 
 def test_runner_is_idempotent_across_reruns() -> None:
     store = FakeObjectStore(
-        metadata_listings=[_metadata_listing()],
+        listings=[_metadata_listing()],
         files_by_stage={("inbox", "filesha"): _file_listing()},
-        json_by_id={"meta-1": envelope()},
+        payloads={"meta-1": envelope()},
     )
     warehouse = FakeWarehouse()
     run = lambda now: PhotosDriveIngestRunner(  # noqa: E731

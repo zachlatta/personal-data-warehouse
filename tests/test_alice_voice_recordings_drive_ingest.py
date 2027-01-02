@@ -13,11 +13,7 @@ from personal_data_warehouse.schema import (
     ALICE_VOICE_RECORDING_ARTIFACT_COLUMNS,
     ALICE_VOICE_RECORDING_COLUMNS,
 )
-
-
-class FakeLogger:
-    def info(self, *_args, **_kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger
 
 
 class FakeWarehouse:

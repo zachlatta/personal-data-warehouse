@@ -18,14 +18,7 @@ from personal_data_warehouse.contacts_sync import (
     person_to_contact_card_row,
     public_contacts_sync_summary,
 )
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger
 
 
 class FakeContactsRequest:

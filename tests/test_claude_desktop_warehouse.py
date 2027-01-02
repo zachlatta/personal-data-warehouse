@@ -8,6 +8,7 @@ from personal_data_warehouse.agent_sessions_drive_ingest import (
     AgentSessionsDriveIngestRunner,
     claude_desktop_event_row,
 )
+from tests.fakes import FakeLogger
 
 INGESTED = datetime(2026, 6, 22, 18, tzinfo=UTC)
 
@@ -101,14 +102,6 @@ def test_human_message_includes_attachment_text() -> None:
 
 
 # --- DB-backed tests --------------------------------------------------------
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
 
 
 def test_claude_desktop_tables_and_cursor_round_trip(warehouse) -> None:

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from tests.conftest import postgres_url
+from tests.fakes import FakeLogger
 from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.agent_sessions_drive_ingest import (
@@ -15,14 +16,6 @@ from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.relations import relation
 from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
 from personal_data_warehouse.timeline import TimelineSyncEngine
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
 
 
 def _sync_timeline(warehouse: PostgresWarehouse) -> None:

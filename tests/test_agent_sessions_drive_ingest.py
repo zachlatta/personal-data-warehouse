@@ -13,14 +13,7 @@ from personal_data_warehouse.agent_sessions_drive_ingest import (
     pi_event_row,
     record_to_event_row,
 )
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger, InboxObjectStore
 
 
 class FakeWarehouse:
@@ -64,33 +57,8 @@ def test_pi_event_row_normalizes_session_messages_and_tools() -> None:
     assert (assistant["input_tokens"], assistant["output_tokens"], assistant["cache_read_tokens"], assistant["cache_creation_tokens"]) == (10, 4, 3, 2)
 
 
-class FakeObjectStore:
-    backend = "google_drive"
-
-    def __init__(self, *, batch_listings=None, gz_by_id=None) -> None:
-        self.batch_listings = list(batch_listings or [])
-        self.gz_by_id = dict(gz_by_id or {})
-        self.moved: list[tuple[str, str]] = []
-
-    def list_objects(self, *, kind, stage=None, properties=None):
-        return list(self.batch_listings) if kind == "agent_sessions_export_batch" else []
-
-    def find_object(self, *, kind, stage=None, properties=None):
-        if kind == "agent_sessions_export_batch" and self.batch_listings:
-            return self.batch_listings[0]
-        return None
-
-    def get_object(self, ref):
-        return self.gz_by_id[str(ref["storage_file_id"])]
-
-    def move_object(self, ref, *, new_object_key, app_properties=None):
-        self.moved.append((str(ref.get("storage_file_id", "")), new_object_key))
-        return {
-            "storage_backend": self.backend,
-            "storage_key": new_object_key,
-            "storage_file_id": str(ref.get("storage_file_id", "")),
-            "storage_url": "https://drive/promoted",
-        }
+class FakeObjectStore(InboxObjectStore):
+    kind = "agent_sessions_export_batch"
 
 
 INGESTED_AT = datetime(2026, 6, 14, 18, tzinfo=UTC)

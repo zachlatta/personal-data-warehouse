@@ -19,17 +19,7 @@ from personal_data_warehouse.calendar_sync import (
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.defs.calendar_sync import calendar_event_sync_every_five_minutes
 from personal_data_warehouse.google_auth import google_token_json_from_env
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.warnings = []
-
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, message, *args, **kwargs) -> None:
-        self.warnings.append(message % args if args else message)
+from tests.fakes import FakeLogger
 
 
 class FakeCalendarRequest:

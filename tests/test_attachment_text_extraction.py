@@ -17,18 +17,7 @@ from personal_data_warehouse.attachment_text_extraction import (
     vcard_to_text,
 )
 from personal_data_warehouse.file_attachment_enrichment import IMAGE_MIME_TYPES
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.infos: list[str] = []
-        self.warnings: list[str] = []
-
-    def info(self, message, *args) -> None:
-        self.infos.append(message % args if args else message)
-
-    def warning(self, message, *args) -> None:
-        self.warnings.append(message % args if args else message)
+from tests.fakes import FakeLogger
 
 
 class FakeWarehouse:

@@ -16,14 +16,7 @@ from personal_data_warehouse_alice_voice_recordings.gmail_recovery import (
     recording_guid_from_text,
 )
 from personal_data_warehouse.objectstore import ObjectPresence
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger
 
 
 class FakeObjectStore:

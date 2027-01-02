@@ -12,17 +12,7 @@ from personal_data_warehouse.plaid_sync import (
     PlaidSyncRunner,
     PlaidLinkedItem,
 )
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.warnings: list[str] = []
-
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, message, *args, **kwargs) -> None:
-        self.warnings.append(str(message) % args if args else str(message))
+from tests.fakes import FakeLogger
 
 
 class FakePlaidClient:

@@ -10,16 +10,9 @@ from personal_data_warehouse_claude_desktop.sync import (
     ClaudeDesktopUploadRunner,
     conversation_lines,
 )
+from tests.fakes import FakeLogger
 
 NOW = datetime(2026, 6, 22, 18, tzinfo=UTC)
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
 
 
 class FakeBatchUploader:

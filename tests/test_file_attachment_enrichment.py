@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema, postgres_url
+from tests.fakes import FakeLogger
 from personal_data_warehouse.agent_runner import AgentRunRequest, AgentRunResult
 from personal_data_warehouse.file_attachment_enrichment import (
     AGENT_ATTACHMENT_PROMPT_VERSION,
@@ -43,18 +44,6 @@ from personal_data_warehouse.file_attachment_enrichment import (
     sniff_content_type,
     validate_attachment_vision_result,
 )
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.infos: list[str] = []
-        self.warnings: list[str] = []
-
-    def info(self, message, *args) -> None:
-        self.infos.append(message % args if args else message)
-
-    def warning(self, message, *args) -> None:
-        self.warnings.append(message % args if args else message)
 
 
 class FakeWarehouse:

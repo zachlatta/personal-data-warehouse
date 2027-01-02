@@ -15,6 +15,7 @@ from personal_data_warehouse.agent_sessions_drive_ingest import (
     muse_file_row,
     record_to_event_row,
 )
+from tests.fakes import FakeLogger
 
 INGESTED_AT = datetime(2026, 9, 28, 22, tzinfo=UTC)
 MAIN = "9f210000-0000-4000-8000-000000000011"
@@ -37,14 +38,6 @@ def row(line: dict, *, session: dict = CHAT_SESSION, session_id: str = MAIN, seq
 
 def item(seq: int, body: dict, *, source: str = "runtime") -> dict:
     return {"type": "item", "seq": seq, "source": source, "item": body, "created_at": "2026-09-27T21:27:02.404728148+00:00"}
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
 
 
 class FakeWarehouse:

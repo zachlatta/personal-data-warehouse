@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import json
 
 from personal_data_warehouse.apple_voice_memos_drive_ingest import (
     VoiceMemosDriveIngestRunner,
@@ -13,14 +12,7 @@ from personal_data_warehouse.apple_voice_memos_drive_ingest import (
     metadata_to_row,
 )
 from personal_data_warehouse.objectstore import ObjectListing
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger, InboxObjectStore
 
 
 class FakeWarehouse:
@@ -39,38 +31,15 @@ class FakeWarehouse:
         self.rows.extend(rows)
 
 
-class FakeObjectStore:
-    """Minimal ObjectStore for ingest tests (no Google Drive)."""
+class FakeObjectStore(InboxObjectStore):
+    kind = "voice_memo_metadata"
 
-    backend = "google_drive"
-
-    def __init__(self, *, metadata_listings=None, audio_listing=None, json_by_id=None) -> None:
-        self.metadata_listings = list(metadata_listings or [])
+    def __init__(self, *, audio_listing=None, **inbox) -> None:
+        super().__init__(**inbox)
         self.audio_listing = audio_listing
-        self.json_by_id = dict(json_by_id or {})
-        self.moved: list[tuple[str, str]] = []
-
-    def list_objects(self, *, kind, stage=None, properties=None):
-        return list(self.metadata_listings) if kind == "voice_memo_metadata" else []
 
     def find_object(self, *, kind, stage=None, properties=None):
-        if kind == "voice_memo_metadata":
-            return self.metadata_listings[0] if self.metadata_listings else None
-        if kind == "voice_memo_audio":
-            return self.audio_listing
-        return None
-
-    def get_object(self, ref):
-        return json.dumps(self.json_by_id[str(ref["storage_file_id"])]).encode("utf-8")
-
-    def move_object(self, ref, *, new_object_key, app_properties=None):
-        self.moved.append((str(ref.get("storage_file_id", "")), new_object_key))
-        return {
-            "storage_backend": self.backend,
-            "storage_key": new_object_key,
-            "storage_file_id": str(ref.get("storage_file_id", "")),
-            "storage_url": "https://drive/promoted",
-        }
+        return self.audio_listing if kind == "voice_memo_audio" else super().find_object(kind=kind)
 
 
 def metadata_payload() -> dict[str, object]:
@@ -183,9 +152,9 @@ def test_library_metadata_payload_rewrites_inbox_storage_keys() -> None:
 
 def test_iter_metadata_payloads_reads_through_object_store() -> None:
     store = FakeObjectStore(
-        metadata_listings=[metadata_listing()],
+        listings=[metadata_listing()],
         audio_listing=audio_listing(),
-        json_by_id={"drive-metadata-file-id": metadata_payload()},
+        payloads={"drive-metadata-file-id": metadata_payload()},
     )
 
     payloads = list(iter_metadata_payloads(object_store=store))
@@ -199,7 +168,7 @@ def test_iter_metadata_payloads_reads_through_object_store() -> None:
 
 
 def test_has_metadata_payloads_uses_find_object() -> None:
-    assert has_metadata_payloads(object_store=FakeObjectStore(metadata_listings=[metadata_listing()])) is True
+    assert has_metadata_payloads(object_store=FakeObjectStore(listings=[metadata_listing()])) is True
     assert has_metadata_payloads(object_store=FakeObjectStore()) is False
 
 
@@ -262,9 +231,9 @@ def test_a_corrected_sidecar_finds_audio_already_in_the_library() -> None:
     corrected = metadata_payload()
     corrected["recording"]["recorded_at"] = "2025-01-15T19:00:00+00:00"
     store = LibraryAudioObjectStore(
-        metadata_listings=[metadata_listing()],
+        listings=[metadata_listing()],
         audio_listing=audio_listing(),
-        json_by_id={"drive-metadata-file-id": corrected},
+        payloads={"drive-metadata-file-id": corrected},
     )
     warehouse = FakeWarehouse()
 

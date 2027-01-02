@@ -11,11 +11,7 @@ from personal_data_warehouse.scans_drive_ingest import (
     record_to_row,
     ScansDriveIngestRunner,
 )
-
-
-class FakeLogger:
-    def info(self, *_args, **_kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger, InboxObjectStore
 
 
 class FakeWarehouse:
@@ -30,28 +26,8 @@ class FakeWarehouse:
         self.rows.extend(rows)
 
 
-class FakeObjectStore:
-    backend = "google_drive"
-
-    def __init__(self, *, listings=None, payloads=None) -> None:
-        self.listings = list(listings or [])
-        self.payloads = dict(payloads or {})
-        self.moved: list[tuple[str, str]] = []
-
-    def list_objects(self, *, kind, stage=None, properties=None):
-        return list(self.listings) if kind == "scan_export_batch" else []
-
-    def find_object(self, *, kind, stage=None, properties=None):
-        if kind == "scan_export_batch" and self.listings:
-            return self.listings[0]
-        return None
-
-    def get_object(self, ref):
-        return self.payloads[str(ref["storage_file_id"])]
-
-    def move_object(self, ref, *, new_object_key, app_properties=None):
-        self.moved.append((str(ref["storage_file_id"]), new_object_key))
-        return {**ref, "storage_key": new_object_key}
+class FakeObjectStore(InboxObjectStore):
+    kind = "scan_export_batch"
 
 
 def scan(scan_id: str = "scan-1", **overrides):

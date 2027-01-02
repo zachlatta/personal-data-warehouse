@@ -20,22 +20,12 @@ from personal_data_warehouse.simplefin_sync import (
     claim_setup_token,
     redact_access_url,
 )
+from tests.fakes import FakeLogger
 
 
 ACCESS_URL = "https://user1:secret2@bridge.example/simplefin"
 NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 CONFIG = SimpleFINConfig(account="z@x.test", access_url=ACCESS_URL, lookback_days=100, window_days=60, overlap_days=7)
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.warnings: list[str] = []
-
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, message, *args, **kwargs) -> None:
-        self.warnings.append(str(message) % args if args else str(message))
 
 
 def _org():

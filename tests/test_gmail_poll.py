@@ -22,18 +22,7 @@ from httplib2 import Response
 from personal_data_warehouse import gmail_sync
 from personal_data_warehouse.config import load_settings
 from personal_data_warehouse.gmail_sync import GmailPollConfig, GmailSyncRunner, SyncState
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.warnings: list[str] = []
-        self.infos: list[str] = []
-
-    def info(self, message, *args, **kwargs) -> None:
-        self.infos.append(message % args if args else message)
-
-    def warning(self, message, *args, **kwargs) -> None:
-        self.warnings.append(message % args if args else message)
+from tests.fakes import FakeLogger
 
 
 def _message(message_id: str, history_id: int) -> dict:

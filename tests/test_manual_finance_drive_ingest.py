@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 
 import pytest
@@ -18,14 +17,7 @@ from personal_data_warehouse.manual_finance_drive_ingest import (
     promote_payload,
 )
 from personal_data_warehouse.objectstore import ObjectListing
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger, InboxObjectStore
 
 
 class FakeWarehouse:
@@ -40,37 +32,17 @@ class FakeWarehouse:
         self.rows.extend(rows)
 
 
-class FakeObjectStore:
-    backend = "google_drive"
+class FakeObjectStore(InboxObjectStore):
+    kind = "manual_finance_metadata"
 
-    def __init__(self, *, metadata_listings=None, files_by_stage=None, json_by_id=None) -> None:
-        self.metadata_listings = list(metadata_listings or [])
+    def __init__(self, *, files_by_stage=None, **inbox) -> None:
+        super().__init__(**inbox)
         self.files_by_stage = dict(files_by_stage or {})
-        self.json_by_id = dict(json_by_id or {})
-        self.moved: list[tuple[str, str]] = []
-
-    def list_objects(self, *, kind, stage=None, properties=None):
-        return list(self.metadata_listings) if kind == "manual_finance_metadata" else []
 
     def find_object(self, *, kind, stage=None, properties=None):
-        if kind == "manual_finance_metadata":
-            return self.metadata_listings[0] if self.metadata_listings else None
         if kind == "manual_finance_document":
-            sha = str((properties or {}).get("content_sha256", ""))
-            return self.files_by_stage.get((stage, sha))
-        return None
-
-    def get_object(self, ref):
-        return json.dumps(self.json_by_id[str(ref["storage_file_id"])]).encode("utf-8")
-
-    def move_object(self, ref, *, new_object_key, app_properties=None):
-        self.moved.append((str(ref.get("storage_file_id", "")), new_object_key))
-        return {
-            "storage_backend": self.backend,
-            "storage_key": new_object_key,
-            "storage_file_id": str(ref.get("storage_file_id", "")),
-            "storage_url": "",
-        }
+            return self.files_by_stage.get((stage, str((properties or {}).get("content_sha256", ""))))
+        return super().find_object(kind=kind)
 
 
 def envelope() -> dict[str, object]:
@@ -157,9 +129,9 @@ def test_promote_payload_fails_loud_when_storage_key_missing():
 
 def test_runner_ingests_and_promotes():
     store = FakeObjectStore(
-        metadata_listings=[_metadata_listing()],
+        listings=[_metadata_listing()],
         files_by_stage={("inbox", "filesha"): _file_listing()},
-        json_by_id={"meta-1": envelope()},
+        payloads={"meta-1": envelope()},
     )
     warehouse = FakeWarehouse()
     summary = ManualFinanceDriveIngestRunner(
@@ -187,7 +159,7 @@ def test_find_file_listing_falls_back_to_library():
 
 
 def test_has_metadata_payloads():
-    assert has_metadata_payloads(object_store=FakeObjectStore(metadata_listings=[_metadata_listing()]))
+    assert has_metadata_payloads(object_store=FakeObjectStore(listings=[_metadata_listing()]))
     assert not has_metadata_payloads(object_store=FakeObjectStore())
 
 

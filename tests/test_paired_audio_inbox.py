@@ -9,7 +9,6 @@ transcribes and enriches the recording with the code every voice source uses.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 
 import pytest
@@ -17,20 +16,13 @@ import pytest
 from personal_data_warehouse.google_recorder_drive_ingest import INBOX
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.paired_audio_inbox import PairedAudioIngestRunner
+from tests.fakes import FakeLogger, InboxObjectStore
 
 AUDIO_KIND, METADATA_KIND = INBOX.audio_kind, INBOX.metadata_kind
 has_metadata_payloads = INBOX.has_metadata_payloads
 iter_metadata_payloads = INBOX.iter_metadata_payloads
 
 AUDIO_SHA = "3c01b5369cf46460c46ffd796365fc40736c614a48239e67447039344cf1c723"
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
 
 
 class FakeWarehouse:
@@ -45,33 +37,19 @@ class FakeWarehouse:
         self.rows.extend(rows)
 
 
-class FakeObjectStore:
-    backend = "google_drive"
+class FakeObjectStore(InboxObjectStore):
+    kind = METADATA_KIND
 
-    def __init__(self, *, metadata_listings, audio_by_stage, json_by_id) -> None:
-        self.metadata_listings = list(metadata_listings)
+    def __init__(self, *, audio_by_stage, **inbox) -> None:
+        super().__init__(**inbox)
         self.audio_by_stage = dict(audio_by_stage)
-        self.json_by_id = dict(json_by_id)
-        self.moved: list[tuple[str, str]] = []
         self.audio_lookups: list[tuple[str, dict]] = []
 
-    def list_objects(self, *, kind, stage=None, properties=None):
-        return list(self.metadata_listings) if kind == METADATA_KIND else []
-
     def find_object(self, *, kind, stage=None, properties=None):
-        if kind == METADATA_KIND:
-            return self.metadata_listings[0] if self.metadata_listings else None
         if kind == AUDIO_KIND:
             self.audio_lookups.append((str(stage), dict(properties or {})))
             return self.audio_by_stage.get(stage)
-        return None
-
-    def get_object(self, ref):
-        return json.dumps(self.json_by_id[str(ref["storage_file_id"])]).encode("utf-8")
-
-    def move_object(self, ref, *, new_object_key, app_properties=None):
-        self.moved.append((str(ref.get("storage_file_id", "")), new_object_key))
-        return {**ref, "storage_key": new_object_key}
+        return super().find_object(kind=kind)
 
 
 def sidecar(**recording_overrides) -> dict[str, object]:
@@ -119,9 +97,9 @@ INBOX_SIDECAR_KEY = f"google-recorder/inbox/2025/01/2025-01-15-{AUDIO_SHA}.json"
 
 def test_inbox_sidecars_are_paired_with_their_audio_by_content_sha() -> None:
     store = FakeObjectStore(
-        metadata_listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
+        listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
         audio_by_stage={"inbox": listing("audio-id", INBOX_AUDIO_KEY)},
-        json_by_id={"meta-id": sidecar()},
+        payloads={"meta-id": sidecar()},
     )
 
     payloads = list(iter_metadata_payloads(object_store=store))
@@ -138,9 +116,9 @@ def test_a_renamed_recordings_sidecar_finds_audio_already_in_the_library() -> No
     """A rename re-sends only the sidecar; its audio was promoted long ago."""
     library_audio = listing("audio-id", INBOX_AUDIO_KEY.replace("/inbox/", "/library/"))
     store = FakeObjectStore(
-        metadata_listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
+        listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
         audio_by_stage={"library": library_audio},
-        json_by_id={"meta-id": sidecar(title="Grocery list")},
+        payloads={"meta-id": sidecar(title="Grocery list")},
     )
 
     [payload] = list(iter_metadata_payloads(object_store=store))
@@ -152,26 +130,26 @@ def test_a_renamed_recordings_sidecar_finds_audio_already_in_the_library() -> No
 
 def test_a_sidecar_whose_audio_never_arrived_fails_loudly() -> None:
     store = FakeObjectStore(
-        metadata_listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
+        listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
         audio_by_stage={},
-        json_by_id={"meta-id": sidecar()},
+        payloads={"meta-id": sidecar()},
     )
     with pytest.raises(ValueError, match=AUDIO_SHA):
         list(iter_metadata_payloads(object_store=store))
 
 
 def test_has_metadata_payloads_reads_one_inbox_listing() -> None:
-    empty = FakeObjectStore(metadata_listings=[], audio_by_stage={}, json_by_id={})
-    full = FakeObjectStore(metadata_listings=[listing("meta-id", INBOX_SIDECAR_KEY)], audio_by_stage={}, json_by_id={})
+    empty = FakeObjectStore(listings=[], audio_by_stage={}, payloads={})
+    full = FakeObjectStore(listings=[listing("meta-id", INBOX_SIDECAR_KEY)], audio_by_stage={}, payloads={})
     assert has_metadata_payloads(object_store=empty) is False
     assert has_metadata_payloads(object_store=full) is True
 
 
 def test_a_sync_writes_library_rows_then_promotes_both_objects() -> None:
     store = FakeObjectStore(
-        metadata_listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
+        listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
         audio_by_stage={"inbox": listing("audio-id", INBOX_AUDIO_KEY)},
-        json_by_id={"meta-id": sidecar()},
+        payloads={"meta-id": sidecar()},
     )
     warehouse = FakeWarehouse()
 
@@ -203,9 +181,9 @@ def test_a_sync_writes_library_rows_then_promotes_both_objects() -> None:
 def test_audio_already_in_the_library_is_not_moved_again() -> None:
     library_audio = listing("audio-id", INBOX_AUDIO_KEY.replace("/inbox/", "/library/"))
     store = FakeObjectStore(
-        metadata_listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
+        listings=[listing("meta-id", INBOX_SIDECAR_KEY)],
         audio_by_stage={"library": library_audio},
-        json_by_id={"meta-id": sidecar(title="Grocery list")},
+        payloads={"meta-id": sidecar(title="Grocery list")},
     )
     warehouse = FakeWarehouse()
 

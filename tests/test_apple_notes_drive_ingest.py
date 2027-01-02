@@ -15,14 +15,7 @@ from personal_data_warehouse.apple_notes_drive_ingest import (
     metadata_to_revision_row,
 )
 from personal_data_warehouse.objectstore import ObjectListing
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger
 
 
 class FakeWarehouse:

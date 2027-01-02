@@ -13,6 +13,7 @@ from personal_data_warehouse.gmail_settings_sync import (
     filter_row,
     label_row,
 )
+from tests.fakes import FakeLogger
 
 
 @pytest.fixture
@@ -61,17 +62,6 @@ class FakeSettingsGmail:
                 return Filters()
 
         return Settings()
-
-
-class FakeLogger:
-    def __init__(self):
-        self.warnings = []
-
-    def info(self, *args, **kwargs):
-        pass
-
-    def warning(self, message, *args, **kwargs):
-        self.warnings.append(str(message) % args if args else str(message))
 
 
 NEWSLETTERS = {

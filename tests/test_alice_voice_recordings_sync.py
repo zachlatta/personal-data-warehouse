@@ -15,14 +15,7 @@ from personal_data_warehouse_alice_voice_recordings.sync import (
     recording_id_from_upload_request,
 )
 from personal_data_warehouse.objectstore import ObjectPresence
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
+from tests.fakes import FakeLogger
 
 
 class FakeResponse:

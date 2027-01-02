@@ -43,6 +43,7 @@ from personal_data_warehouse.gmail_sync import (
     mime_part_by_gmail_id,
     strip_quoted_history,
 )
+from tests.fakes import FakeLogger
 
 
 _ALICE_ENV_VARS = (
@@ -86,14 +87,6 @@ class FakeGmailAttachmentService:
 
     def execute(self):
         return {"data": _gmail_data(self.attachment_bytes[self._current_attachment_id])}
-
-
-class FakeLogger:
-    def info(self, *args, **kwargs) -> None:
-        pass
-
-    def warning(self, *args, **kwargs) -> None:
-        pass
 
 
 class FakeObjectStore:
