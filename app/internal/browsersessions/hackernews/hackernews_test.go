@@ -305,7 +305,7 @@ func TestRunVerbDispatch(t *testing.T) {
 
 // TestRunPublishesThroughTheSignedEndpoint drives the real ingest client at
 // an httptest warehouse: the payload shape and endpoint are what
-// app/internal/hackernewssession expects, and the cookie travels only in the
+// app/internal/sessionpublish expects, and the cookie travels only in the
 // signed body.
 func TestRunPublishesThroughTheSignedEndpoint(t *testing.T) {
 	var gotPath string

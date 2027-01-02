@@ -2523,7 +2523,7 @@ WHOOP_PRIVATE_UNSERVED_DAY_COLUMNS = (
 )
 
 #: The captured browser session. This tuple is the Python half of a table the
-#: app also writes: ``app/internal/whoopsession/store.go`` creates the
+#: app also writes: ``app/internal/sessionpublish`` creates the
 #: idempotent twin so the very first ``pdw whoop publish-session`` succeeds
 #: before any poll has run. The two definitions must agree column for column --
 #: the app's upsert names ``ON CONFLICT (account, session_key)``, so even the
@@ -3817,7 +3817,7 @@ HACKER_NEWS_SYNC_STATE_COLUMNS = (
 
 #: The news.ycombinator.com `user` cookie, published by
 #: ``pdw hn publish-session``. PK (account, session_key) is load-bearing:
-#: the app upserts this same table (app/internal/hackernewssession/store.go).
+#: the app upserts this same table (app/internal/sessionpublish).
 HACKER_NEWS_SESSION_COLUMNS = (
     "account",
     "session_key",

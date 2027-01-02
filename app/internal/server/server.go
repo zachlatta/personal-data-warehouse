@@ -16,12 +16,10 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/api"
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/buildinfo"
-	"github.com/zachlatta/personal-data-warehouse/app/internal/chatgptsession"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/clirelease"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/config"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/externalfeeds"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/feed"
-	"github.com/zachlatta/personal-data-warehouse/app/internal/hackernewssession"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpapps"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mcpproxy"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
@@ -34,11 +32,10 @@ import (
 	"github.com/zachlatta/personal-data-warehouse/app/internal/query"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/screenguard"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/scripts"
-	"github.com/zachlatta/personal-data-warehouse/app/internal/slacksession"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/sessionpublish"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/tool"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/warehouse"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/webapp"
-	"github.com/zachlatta/personal-data-warehouse/app/internal/whoopsession"
 )
 
 func mcpToolHooks(logger *slog.Logger) tool.Hooks {
@@ -510,46 +507,18 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 			}
 		}
 	}
-	// The ChatGPT session-publish endpoint writes to Postgres (not object
-	// storage), so it is independent of Drive ingestion. The exact path wins
-	// over the "/ingest/" subtree handler above.
+	// A published site session goes to Postgres, not object storage, so these are
+	// independent of Drive ingestion. Each exact path wins over the "/ingest/"
+	// subtree handler above.
 	if cfg.PostgresDatabaseURL != "" {
-		sessionStore, serr := chatgptsession.NewPostgresStore(cfg.PostgresDatabaseURL, cfg.QueryTimeout)
-		if serr != nil {
-			logger.Error("chatgpt session store failed to initialize; session publishing disabled", "error", serr.Error())
-		} else {
-			mux.Handle(chatgptsession.Endpoint, chatgptsession.NewService(sessionStore, authSvc, time.Now, logger).Handler())
-			logger.Info("chatgpt session publishing enabled", "endpoint", chatgptsession.Endpoint)
-		}
-
-		// Hacker News: the login-only lists (upvoted, hidden) need the
-		// browser's `user` cookie. Same signed-publish shape.
-		hnStore, herr := hackernewssession.NewPostgresStore(cfg.PostgresDatabaseURL, cfg.QueryTimeout)
-		if herr != nil {
-			logger.Error("hacker news session store failed to initialize; session publishing disabled", "error", herr.Error())
-		} else {
-			mux.Handle(hackernewssession.Endpoint, hackernewssession.NewService(hnStore, authSvc, time.Now, logger).Handler())
-			logger.Info("hacker news session publishing enabled", "endpoint", hackernewssession.Endpoint)
-		}
-
-		// WHOOP's private API enforces MFA, so the credential is a captured
-		// browser session rather than an OAuth grant. Same signed-publish shape.
-		whoopStore, werr := whoopsession.NewPostgresStore(cfg.PostgresDatabaseURL, cfg.QueryTimeout)
-		if werr != nil {
-			logger.Error("whoop session store failed to initialize; session publishing disabled", "error", werr.Error())
-		} else {
-			mux.Handle(whoopsession.Endpoint, whoopsession.NewService(whoopStore, authSvc, time.Now, logger).Handler())
-			logger.Info("whoop private session publishing enabled", "endpoint", whoopsession.Endpoint)
-		}
-
-		// Reviewed Slack writes use a real client session, pasted by Zach. Same
-		// signed-publish shape.
-		slackStore, sderr := slacksession.NewPostgresStore(cfg.PostgresDatabaseURL, cfg.QueryTimeout)
-		if sderr != nil {
-			logger.Error("slack session store failed to initialize; session publishing disabled", "error", sderr.Error())
-		} else {
-			mux.Handle(slacksession.Endpoint, slacksession.NewService(slackStore, authSvc, time.Now, logger).Handler())
-			logger.Info("slack client session publishing enabled", "endpoint", slacksession.Endpoint)
+		for _, site := range sessionpublish.Sites {
+			store, serr := sessionpublish.NewPostgresStore(site, cfg.PostgresDatabaseURL, cfg.QueryTimeout)
+			if serr != nil {
+				logger.Error(site.Name+" session store failed to initialize; session publishing disabled", "error", serr.Error())
+				continue
+			}
+			mux.Handle(site.Endpoint, sessionpublish.Handler(site, store, authSvc, time.Now, logger))
+			logger.Info(site.Name+" session publishing enabled", "endpoint", site.Endpoint)
 		}
 
 		// The Claude Desktop credential endpoint persists a secret in Postgres

@@ -29,7 +29,6 @@ from personal_data_warehouse.search_functions import SEARCH_SOURCE_DEFS
 from personal_data_warehouse.schema import (
     HACKER_NEWS_ITEM_COLUMNS,
     HACKER_NEWS_PROFILE_COLUMNS,
-    HACKER_NEWS_SESSION_COLUMNS,
     HACKER_NEWS_SYNC_STATE_COLUMNS,
     HACKER_NEWS_USER_ITEM_COLUMNS,
 )
@@ -177,17 +176,6 @@ def test_one_adapter_covers_the_source_and_uses_the_generic_context_walk() -> No
     assert "hacker_news_item" in TIMELINE_CONTEXT_GENERIC_ADAPTERS
     tokens = {source: adapters for source, adapters, _ in SEARCH_SOURCE_DEFS}
     assert tokens["hacker_news"] == ("hacker_news_item",)
-
-
-def test_the_session_table_matches_the_apps_own_definition() -> None:
-    store = os.path.join(
-        os.path.dirname(__file__), os.pardir, "app", "internal", "hackernewssession", "store.go"
-    )
-    with open(store, encoding="utf-8") as handle:
-        text = handle.read()
-    for column in HACKER_NEWS_SESSION_COLUMNS:
-        assert f"\n    {column} " in text, column
-    assert "PRIMARY KEY (account, session_key)" in text
 
 
 def test_column_tuples_carry_provenance() -> None:

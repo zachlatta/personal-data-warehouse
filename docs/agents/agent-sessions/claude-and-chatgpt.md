@@ -215,7 +215,7 @@ Two pieces:
   (native Go — the Python `chatgpt_cookies.py` is gone). It validates the
   session against `/api/auth/session`, then POSTs the full cookie header (HMAC-signed, like every
   other ingest) to the app endpoint `POST /ingest/chatgpt/session`, which upserts it into Postgres
-  `private.chatgpt_sessions` (`app/internal/chatgptsession`). The cookie never goes to Drive. Re-run
+  `private.chatgpt_sessions` (`app/internal/sessionpublish`). The cookie never goes to Drive. Re-run
   this whenever the server reports the session expired. Flags: `--account` (defaults through the
   same account fallback), `--session-key`, `--dry-run`.
 - **Server-side poll (Dagster): `chatgpt_backend_ingest` asset + `chatgpt_backend_ingest_sensor`.**

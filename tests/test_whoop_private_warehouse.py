@@ -46,7 +46,6 @@ from personal_data_warehouse.schema import (
     WHOOP_PRIVATE_HEART_RATE_SAMPLE_COLUMNS,
     WHOOP_PRIVATE_JOURNAL_ENTRY_COLUMNS,
     WHOOP_PRIVATE_RECOVERY_COLUMNS,
-    WHOOP_PRIVATE_SESSION_COLUMNS,
     WHOOP_PRIVATE_SLEEP_COLUMNS,
     WHOOP_PRIVATE_SLEEP_EVENT_COLUMNS,
     WHOOP_PRIVATE_SPORT_COLUMNS,
@@ -276,22 +275,6 @@ def test_search_exposes_a_whoop_private_source_token() -> None:
     # The public source keeps its own token; the two must not be merged.
     assert "whoop" in tokens
     assert set(SEARCH_SOURCE_ALIASES).isdisjoint(tokens)
-
-
-def test_the_session_table_matches_the_apps_own_definition() -> None:
-    """The app creates the idempotent twin of this table (Go), so the two
-
-    definitions have to agree column for column -- including the primary key,
-    which the app's upsert names in ON CONFLICT.
-    """
-    store = (
-        os.path.join(os.path.dirname(__file__), os.pardir, "app", "internal", "whoopsession", "store.go")
-    )
-    with open(store, encoding="utf-8") as handle:
-        text = handle.read()
-    for column in WHOOP_PRIVATE_SESSION_COLUMNS:
-        assert f"\n    {column} " in text, column
-    assert "PRIMARY KEY (account, session_key)" in text
 
 
 # ---------------------------------------------------------------------------

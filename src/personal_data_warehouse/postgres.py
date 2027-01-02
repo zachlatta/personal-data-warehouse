@@ -1393,14 +1393,14 @@ POSTGRES_TABLES: dict[str, TableSpec] = {
     ),
     # PK (account, session_key) is load-bearing: the app's publish endpoint
     # upserts this same table with ON CONFLICT (account, session_key). See
-    # app/internal/slacksession/store.go.
+    # app/internal/sessionpublish.
     "slack_sessions": TableSpec(
         SLACK_SESSION_COLUMNS,
         ("account", "session_key"),
     ),
     # PK (account, session_key) is load-bearing: the app's publish endpoint
     # upserts this same table with ON CONFLICT (account, session_key). See
-    # app/internal/whoopsession/store.go.
+    # app/internal/sessionpublish.
     "whoop_private_sessions": TableSpec(
         WHOOP_PRIVATE_SESSION_COLUMNS,
         ("account", "session_key"),
@@ -4099,6 +4099,7 @@ TIMESTAMP_COLUMNS = {
     "optimal_sleep_start",
     "optimal_sleep_end",
     "access_expires_at",
+    "cookie_expires_at",
     "refresh_expires_at",
 }
 
@@ -6586,7 +6587,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         """
         self._ensure_table_group(list(_WHOOP_PRIVATE_TABLES))
         # The session table is written by the app too
-        # (app/internal/whoopsession/store.go), whose CREATE gives these two
+        # (app/internal/sessionpublish), whose CREATE gives these two
         # columns semantic defaults. Restate them here so it makes no difference
         # which side created the table first: a publish that omits session_key
         # must land on the same row the poller reads, and a row that has never
@@ -13648,7 +13649,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         """Server-side store for the news.ycombinator.com ``user`` cookie.
 
         ``pdw hn publish-session`` captures it from a browser and POSTs it to
-        the app, which upserts it here (app/internal/hackernewssession); the
+        the app, which upserts it here (app/internal/sessionpublish); the
         Dagster poller reads it to fetch the login-only lists (upvoted,
         hidden). Same shape as ``chatgpt_sessions``: raw DDL because
         ``expired_at`` is genuinely nullable -- NULL means "never rejected",
@@ -14609,7 +14610,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
         silently lose whichever committed second.
 
         The app writes this same row over its own HMAC-signed endpoint
-        (app/internal/whoopsession); this method is the Python-side twin used by
+        (app/internal/sessionpublish); this method is the Python-side twin used by
         tests and by any in-process publisher.
         """
 
