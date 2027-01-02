@@ -22,7 +22,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.config import load_settings

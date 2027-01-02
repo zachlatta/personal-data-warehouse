@@ -792,7 +792,6 @@ def test_a_stale_snapshot_reports_unknown(warehouse):
 
 def test_duplicate_key_finding_is_classified_as_failing(warehouse):
     """Pin the ladder without needing a corrupt index to produce one."""
-    from personal_data_warehouse.collation_health import CollationFinding
 
     warehouse.write_collation_health(
         [

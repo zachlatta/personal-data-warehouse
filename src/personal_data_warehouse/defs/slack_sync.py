@@ -12,7 +12,6 @@ from dagster import (
     asset,
     define_asset_job,
     definitions,
-    schedule,
 )
 
 from personal_data_warehouse.build_info import build_metadata

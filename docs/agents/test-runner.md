@@ -150,6 +150,7 @@ the collector's own test took the suite for a crashed run and dropped the databa
 
 ## Templates
 
+A test takes the `warehouse` fixture (`tests/conftest.py`), and common fakes come from `tests/fakes.py`.
 A test that needs source tables calls `provision_every_table` (`tests/warehouse_setup.py`), which
 runs production's own `provision_everything`. Do not write a helper for a few tables: each costs a
 template build and a comparison, and a test that reaches two helpers gets no template at all.

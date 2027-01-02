@@ -49,7 +49,7 @@ from personal_data_warehouse.pipeline_health import (
     pipeline,
     pipeline_tables,
 )
-from personal_data_warehouse.postgres import POSTGRES_INDEXES, POSTGRES_TABLES, PostgresWarehouse
+from personal_data_warehouse.postgres import POSTGRES_INDEXES, POSTGRES_TABLES
 from personal_data_warehouse.relations import CANONICAL_RELATIONS, CATALOG, relation
 from personal_data_warehouse.schema import voice_memo_transcription_failure_status
 from personal_data_warehouse.timeline import RAW_DDL_TABLES, TIMELINE_TABLE_COVERAGE

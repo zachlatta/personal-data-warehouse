@@ -208,17 +208,7 @@ def _settings(**overrides) -> Settings:
         exclude_path_globs=overrides.pop("exclude_path_globs", ()),
         **overrides,
     )
-    return Settings(
-        gmail_scopes=(),
-        gmail_page_size=100,
-        gmail_attachment_max_bytes=0,
-        gmail_attachment_text_max_chars=0,
-        gmail_attachment_backfill_batch_size=0,
-        slack_page_size=0,
-        slack_lookback_days=0,
-        slack_thread_audit_days=0,
-        google_drive_source=config,
-    )
+    return Settings(gmail_scopes=(), gmail_attachment_max_bytes=0, google_drive_source=config)
 
 
 def _now():

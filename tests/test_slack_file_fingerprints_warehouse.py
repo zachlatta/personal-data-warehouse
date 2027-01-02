@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
+from personal_data_warehouse.postgres import POSTGRES_TABLES
 from personal_data_warehouse.photo_fingerprint import HASH_VERSION
 from personal_data_warehouse.slack_file_fingerprints import (
     NO_RETRY,
