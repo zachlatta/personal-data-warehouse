@@ -83,18 +83,19 @@ def test_postgres_reexports_the_search_names_and_defines_none_of_them() -> None:
     defined = _top_level_names(search_functions)
     assert not defined & _top_level_names(postgres_module), "defined twice"
     reexported = {name for name in defined if hasattr(postgres_module, name)}
-    assert {"SEARCH_SOURCE_DEFS", "SEARCH_EMBEDDING_DIMENSIONS", "SearchTrigramShard"} <= reexported
+    assert {"SEARCH_EMBEDDING_DIMENSIONS", "SearchFunctions"} <= reexported
     for name in reexported:
         assert getattr(postgres_module, name) is getattr(search_functions, name), name
 
 
+@pytest.mark.parametrize("name", ["SEARCH_TEXT_DATED_SLICE_CAP", "SEARCH_EMBEDDING_DIMENSIONS"])
 def test_a_setting_changed_here_moves_the_sql_and_the_signature_and_restoring_it_undoes_both(
-    warehouse: PostgresWarehouse,
+    warehouse: PostgresWarehouse, name: str
 ) -> None:
     signature, sql = warehouse._search_schema_signature(), _search_text_function_sql(include_all=True)
     assert signature
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(search_functions, "SEARCH_TEXT_DATED_SLICE_CAP", 7)
+        patch.setattr(search_functions, name, 7)
         assert warehouse._search_schema_signature() != signature
         assert _search_text_function_sql(include_all=True) != sql
     assert warehouse._search_schema_signature() == signature
@@ -106,7 +107,7 @@ def test_a_setting_changed_on_the_postgres_copy_moves_neither(
 ) -> None:
     """Never one without the other: that would skip a rebuild, or force one that changes nothing."""
     signature, sql = warehouse._search_schema_signature(), _search_text_function_sql(include_all=True)
-    monkeypatch.setattr(postgres_module, "SEARCH_TEXT_DATED_SLICE_CAP", 7)
+    monkeypatch.setattr(postgres_module, "SEARCH_EMBEDDING_DIMENSIONS", 7)
     assert warehouse._search_schema_signature() == signature
     assert _search_text_function_sql(include_all=True) == sql
 
