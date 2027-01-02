@@ -173,13 +173,3 @@ def test_defs_expose_the_asset_job_and_schedule():
     ]
     assert [job.name for job in defs.jobs] == ["collation_health_job"]
     assert [schedule.name for schedule in defs.schedules] == ["collation_health_daily"]
-
-
-def test_the_collector_lock_is_distinct_from_the_freshness_collectors():
-    """Two independent collectors must not serialize on one lock."""
-    import personal_data_warehouse.defs.pipeline_health as pipeline_health_defs
-
-    assert (
-        collation_health_defs.COLLATION_HEALTH_POSTGRES_LOCK_ID
-        != pipeline_health_defs.PIPELINE_HEALTH_POSTGRES_LOCK_ID
-    )

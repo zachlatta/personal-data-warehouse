@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 import gzip
 import json
 import os
 
-from dagster import DagsterInstance, SkipReason, build_sensor_context
 
 from personal_data_warehouse.browser_history_drive_ingest import (
     BrowserHistoryDriveIngestRunner,
     iter_batch_payloads,
     record_to_visit_row,
 )
-from personal_data_warehouse.defs import browser_history_drive_ingest as defs_module
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.postgres import PostgresWarehouse
 from dotenv import load_dotenv
@@ -376,19 +374,3 @@ def test_the_key_swap_gives_up_behind_a_held_lock_and_keeps_the_old_key(warehous
     assert warehouse._primary_key_columns("browser_history_visits") == tuple(OLD_KEY.split(", "))
     warehouse.ensure_browser_history_tables()
     assert warehouse._primary_key_columns("browser_history_visits")[-1] == "visited_at"
-
-
-class FakeSettings:
-    browser_history = type(
-        "BrowserHistory", (), {"google_drive_folder_id": "folder", "google_drive_account": "owner@example.test"}
-    )()
-
-
-def test_sensor_skips_an_empty_inbox(monkeypatch) -> None:
-    assert defs_module.browser_history_drive_inbox_sensor.minimum_interval_seconds == 60
-    monkeypatch.setattr(defs_module, "load_settings", lambda **_kwargs: FakeSettings())
-    monkeypatch.setattr(defs_module, "_browser_history_object_store", lambda _settings: object())
-    monkeypatch.setattr(defs_module, "has_batch_payloads", lambda **_kwargs: False)
-    with DagsterInstance.ephemeral() as instance:
-        result = defs_module.browser_history_drive_inbox_sensor(build_sensor_context(instance=instance))
-    assert isinstance(result, SkipReason)

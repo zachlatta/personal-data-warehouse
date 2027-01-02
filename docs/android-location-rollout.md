@@ -35,7 +35,7 @@ coordinates, credentials, or actual account values into public evidence.
    the source before collection. This is production DDL and belongs only to landing:
 
    ```sh
-   ssh mew-coolify 'D=$(sudo -n docker ps --format "{{.Names}} {{.Command}}" --no-trunc | awk "/dagster/ && !/postgres/ {print \$1}"); test "$(printf "%s\n" "$D" | wc -l)" = 1; test -n "$D"; sudo -n docker exec "$D" /app/.venv/bin/python -c "from dagster import materialize; from personal_data_warehouse.defs.android_location_drive_ingest import android_location_drive_ingest; raise SystemExit(0 if materialize([android_location_drive_ingest]).success else 1)"'
+   ssh mew-coolify 'D=$(sudo -n docker ps --format "{{.Names}} {{.Command}}" --no-trunc | awk "/dagster/ && !/postgres/ {print \$1}"); test "$(printf "%s\n" "$D" | wc -l)" = 1; test -n "$D"; sudo -n docker exec "$D" /app/.venv/bin/python -c "from dagster import materialize; from personal_data_warehouse.defs.drive_inboxes import DRIVE_INGEST_ASSETS; raise SystemExit(0 if materialize([DRIVE_INGEST_ASSETS[\"android_location\"]]).success else 1)"'
    ```
 
    Expect success with zero batches before activation. If container selection is ambiguous,

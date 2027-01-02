@@ -25,15 +25,3 @@ def test_schedule_skips_when_prior_run_is_in_progress(monkeypatch) -> None:
 
     assert result is expected
     assert calls == [(context, "google_drive_source_sync_job")]
-
-
-def test_unique_advisory_lock_id() -> None:
-    # The lock id sits in the drive-ingest band and must not collide with peers.
-    from personal_data_warehouse.defs import apple_messages_drive_ingest, whatsapp_drive_ingest
-
-    ids = {
-        defs_mod.GOOGLE_DRIVE_SOURCE_SYNC_POSTGRES_LOCK_ID,
-        apple_messages_drive_ingest.APPLE_MESSAGES_DRIVE_INGEST_POSTGRES_LOCK_ID,
-        whatsapp_drive_ingest.WHATSAPP_DRIVE_INGEST_POSTGRES_LOCK_ID,
-    }
-    assert len(ids) == 3

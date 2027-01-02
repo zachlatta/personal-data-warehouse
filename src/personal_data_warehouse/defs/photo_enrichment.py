@@ -21,8 +21,8 @@ from dagster import (
 
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.config import load_settings
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES
 from personal_data_warehouse.defs.photo_identity import photo_identity
-from personal_data_warehouse.defs.photos_drive_ingest import photos_object_store
 from personal_data_warehouse.file_attachment_enrichment import (
     DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
     DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
@@ -202,7 +202,7 @@ def photo_object_store_factory(*, settings):
     # Photos use a single account/object store; the enrichment runner keys its
     # store cache by account, so return the same store regardless of the
     # account string it passes in.
-    store = photos_object_store(settings)
+    store = DRIVE_INBOXES["photos"].object_store(settings)
 
     def factory(_account: str):
         return store

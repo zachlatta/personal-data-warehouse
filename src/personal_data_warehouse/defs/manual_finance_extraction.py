@@ -20,10 +20,7 @@ from dagster import (
 
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.manual_finance_drive_ingest import (
-    manual_finance_drive_ingest,
-    manual_finance_object_store,
-)
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.manual_finance_extraction import (
     DEFAULT_ERROR_WINDOW_DAYS,
     DEFAULT_MAX_ERROR_ATTEMPTS,
@@ -53,7 +50,7 @@ MANUAL_FINANCE_RENDER_MAX_PAGES_ENV = "MANUAL_FINANCE_RENDER_MAX_PAGES"
 
 @asset(
     group_name="finance",
-    deps=[manual_finance_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["manual_finance"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def manual_finance_extraction(context, agent: AgentResource) -> MaterializeResult:
@@ -157,7 +154,7 @@ def manual_finance_extraction_runner(
     return ManualFinanceExtractionRunner(
         warehouse=warehouse,
         agent=agent_resource,
-        object_store_factory=lambda: manual_finance_object_store(settings),
+        object_store_factory=lambda: DRIVE_INBOXES["manual_finance"].object_store(settings),
         logger=logger,
         provider=settings.agent.provider,
         model=settings.agent.model,

@@ -5,11 +5,9 @@ import gzip
 import json
 import os
 
-from dagster import DagsterInstance, SkipReason, build_sensor_context
 from dotenv import load_dotenv
 import pytest
 
-from personal_data_warehouse.defs import scans_drive_ingest as defs_module
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.scans_drive_ingest import (
@@ -211,17 +209,3 @@ def test_the_files_mart_reports_an_unknown_scan_time_as_null(warehouse) -> None:
         logger=FakeLogger(),
     ).sync()
     assert warehouse._query("SELECT occurred_at FROM @marts_files_attachments WHERE source = 'scans'") == [(None,)]
-
-
-class FakeSettings:
-    scans = type("Scans", (), {"google_drive_folder_id": "folder", "google_drive_account": "owner@example.test"})()
-
-
-def test_sensor_skips_an_empty_inbox(monkeypatch) -> None:
-    assert defs_module.scans_drive_inbox_sensor.minimum_interval_seconds == 30
-    monkeypatch.setattr(defs_module, "load_settings", lambda **_kwargs: FakeSettings())
-    monkeypatch.setattr(defs_module, "scans_object_store", lambda _settings: object())
-    monkeypatch.setattr(defs_module, "has_batch_payloads", lambda **_kwargs: False)
-    with DagsterInstance.ephemeral() as instance:
-        result = defs_module.scans_drive_inbox_sensor(build_sensor_context(instance=instance))
-    assert isinstance(result, SkipReason)

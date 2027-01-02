@@ -33,10 +33,10 @@ from personal_data_warehouse.attachment_text_extraction import (
     AttachmentTextExtractionRunner,
 )
 from personal_data_warehouse.config import load_settings
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INGEST_ASSETS
 from personal_data_warehouse.defs.apple_messages_attachment_enrichment import (
     apple_messages_attachment_object_store_factory,
 )
-from personal_data_warehouse.defs.apple_messages_drive_ingest import apple_messages_drive_ingest
 from personal_data_warehouse.schedule_guards import skip_if_job_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
@@ -47,7 +47,7 @@ APPLE_MESSAGES_ATTACHMENT_TEXT_BATCH_SIZE_ENV = "APPLE_MESSAGES_ATTACHMENT_TEXT_
 
 @asset(
     group_name="apple_messages",
-    deps=[apple_messages_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["apple_messages"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def apple_messages_attachment_text(context) -> MaterializeResult:

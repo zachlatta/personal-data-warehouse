@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dagster import AssetKey, DagsterInstance, Definitions, RunRequest, SkipReason, build_sensor_context
 
-from personal_data_warehouse.defs.apple_voice_memos_drive_ingest import apple_voice_memos_drive_ingest
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INGEST_ASSETS
 from personal_data_warehouse.defs import apple_voice_memos_transcription as apple_voice_memos_transcription_defs
 from personal_data_warehouse.defs.apple_voice_memos_transcription import (
     DEFAULT_VOICE_MEMOS_TRANSCRIPTION_BATCH_SIZE,
@@ -24,7 +24,7 @@ def test_apple_voice_memos_transcription_depends_on_drive_ingest() -> None:
 
 def test_apple_voice_memos_transcription_job_selects_upstream_ingest() -> None:
     repository = Definitions(
-        assets=[apple_voice_memos_drive_ingest, apple_voice_memos_transcription],
+        assets=[DRIVE_INGEST_ASSETS["apple_voice_memos"], apple_voice_memos_transcription],
     ).get_repository_def()
 
     assert apple_voice_memos_transcription_job.selection.resolve(repository.asset_graph) == {

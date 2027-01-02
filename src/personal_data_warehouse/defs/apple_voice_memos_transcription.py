@@ -17,9 +17,8 @@ from dagster import (
 )
 
 from personal_data_warehouse.config import load_settings
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.defs.alice_voice_recordings import alice_object_store
-from personal_data_warehouse.defs.apple_notes_drive_ingest import apple_notes_object_store
-from personal_data_warehouse.defs.apple_voice_memos_drive_ingest import apple_voice_memos_drive_ingest
 from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
 from personal_data_warehouse.schedule_guards import skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
@@ -83,7 +82,7 @@ def transcribe_voice_recordings(*, settings, logger, limit: int) -> VoiceMemosTr
             # objects; without this store the mart would list those recordings
             # and the runner could not fetch a single byte of them.
             if settings.apple_notes is not None:
-                object_stores["apple_notes"] = apple_notes_object_store(settings)
+                object_stores["apple_notes"] = DRIVE_INBOXES["apple_notes"].object_store(settings)
             return VoiceMemosTranscriptionRunner(
                 warehouse=warehouse,
                 audio_source=GoogleDriveVoiceMemoAudioSource(
@@ -116,7 +115,7 @@ def voice_memos_transcription_batch_size() -> int:
 
 @asset(
     group_name="apple_voice_memos",
-    deps=[apple_voice_memos_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["apple_voice_memos"]],
     retry_policy=RetryPolicy(max_retries=2, delay=120),
 )
 def apple_voice_memos_transcription(context) -> MaterializeResult:

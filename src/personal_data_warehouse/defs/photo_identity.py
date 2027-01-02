@@ -19,7 +19,7 @@ from dagster import (
 )
 
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.photos_drive_ingest import photos_drive_ingest, photos_object_store
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.photo_identity import PhotoIdentityRunner, has_unresolved_photo_files
 from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
@@ -37,7 +37,7 @@ def photo_identity_batch_size() -> int:
 
 @asset(
     group_name="photos",
-    deps=[photos_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["photos"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def photo_identity(context) -> MaterializeResult:
@@ -57,7 +57,7 @@ def photo_identity(context) -> MaterializeResult:
         else:
             summary = PhotoIdentityRunner(
                 warehouse=warehouse,
-                object_store=photos_object_store(settings),
+                object_store=DRIVE_INBOXES["photos"].object_store(settings),
                 logger=context.log,
                 batch_size=batch_size if batch_size > 0 else None,
             ).sync()

@@ -28,7 +28,7 @@ def test_apple_notes_attachment_passes_are_registered_and_read_the_mart() -> Non
 
 def test_apple_notes_attachment_store_factory_reuses_the_source_store(monkeypatch) -> None:
     store = object()
-    monkeypatch.setattr(defs_module, "apple_notes_object_store", lambda _settings: store)
+    monkeypatch.setattr(defs_module, "DRIVE_INBOXES", {"apple_notes": SimpleNamespace(object_store=lambda _settings: store)})
 
     factory = defs_module.apple_notes_attachment_object_store_factory(
         settings=SimpleNamespace()

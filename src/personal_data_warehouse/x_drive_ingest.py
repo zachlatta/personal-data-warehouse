@@ -23,7 +23,7 @@ from personal_data_warehouse.browser_history_drive_ingest import (
     nested_mapping,
     parse_datetime,
 )
-from personal_data_warehouse.objectstore import ObjectStore, build_object_store, google_drive_spec
+from personal_data_warehouse.objectstore import ObjectStore
 from personal_data_warehouse.schema import X_POST_METRIC_COUNT_COLUMNS
 
 SOURCE = "x"
@@ -178,20 +178,6 @@ class XDriveIngestRunner:
             post_engagements_written=post_engagements_written,
             post_metric_snapshots_written=post_metric_snapshots_written,
         )
-
-
-def x_object_store(settings) -> ObjectStore:
-    """The Drive folder the X batches land in (inbox) and are promoted to (library)."""
-    return build_object_store(
-        google_drive_spec(
-            folder_id=settings.x.google_drive_folder_id,
-            account=settings.x.google_drive_account,
-            source=SOURCE,
-            blob_kind=BLOB_KIND,
-            metadata_kind=BATCH_KIND,
-        ),
-        settings=settings,
-    )
 
 
 def iter_batch_payloads(*, object_store: ObjectStore, stage: str = "inbox") -> Iterable[Mapping[str, Any]]:

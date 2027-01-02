@@ -37,7 +37,7 @@ from typing import Any
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.agent_runner import AgentRunRequest
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.photos_drive_ingest import photos_object_store
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES
 from personal_data_warehouse.file_attachment_enrichment import (
     PHOTOS_SOURCE,
     attachment_storage_ref,
@@ -173,7 +173,7 @@ def main() -> int:
 
     settings = load_settings(require_gmail=False, require_photos=True, require_agent=True)
     warehouse = warehouse_from_settings(settings)
-    store = photos_object_store(settings)
+    store = DRIVE_INBOXES["photos"].object_store(settings)
     base_config = settings.agent  # frozen dataclass; per-config variants via replace()
 
     if args.photo_ids:

@@ -12,14 +12,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-import pytest
 from dagster import build_asset_context
 
 from personal_data_warehouse.defs import agent_sessions_drive_ingest as agent_defs
-from personal_data_warehouse.defs import apple_messages_drive_ingest as apple_messages_defs
 from personal_data_warehouse.defs import gmail_sync as gmail_defs
 from personal_data_warehouse.defs import slack_sync as slack_defs
-from personal_data_warehouse.defs import whatsapp_drive_ingest as whatsapp_defs
 
 URL = "postgresql://example/warehouse"
 
@@ -60,54 +57,23 @@ def _capture(monkeypatch, module):
     return calls
 
 
-def _whatsapp_summary(messages: int):
-    return SimpleNamespace(
-        batches_seen=1, chats_written=0, chat_participants_written=0, chats_backfilled=0,
-        contacts_written=0, messages_written=messages, media_items_written=0, files_promoted=1,
-    )
+def test_agent_sessions_land_on_the_timeline_only_when_the_ingest_wrote_rows(monkeypatch) -> None:
+    """Every other Drive inbox: tests/test_drive_inboxes.py."""
+    monkeypatch.setattr(agent_defs, "load_settings", lambda **_k: _Settings(agent_sessions=object()))
+    monkeypatch.setattr(agent_defs, "warehouse_from_settings", lambda _s: _FakeWarehouse())
+    monkeypatch.setattr(agent_defs, "iter_batch_payloads", lambda **_k: iter(()))
+    monkeypatch.setattr(agent_defs, "_agent_sessions_object_store", lambda _s: object())
+    calls = _capture(monkeypatch, agent_defs)
 
+    def run(events: int):
+        summary = SimpleNamespace(batches_seen=1, events_written=events, files_promoted=1)
+        monkeypatch.setattr(agent_defs, "AgentSessionsDriveIngestRunner", _runner_returning(summary))
+        return agent_defs.agent_sessions_drive_ingest(build_asset_context()).metadata["timeline_fast_lane"].value
 
-def _apple_messages_summary(messages: int):
-    return SimpleNamespace(
-        batches_seen=1, handles_written=0, chats_written=0, chat_handles_written=0,
-        messages_written=messages, chat_messages_written=0, attachments_written=0, files_promoted=1,
-    )
-
-
-@pytest.mark.parametrize(
-    ("module", "asset", "runner_name", "summary_for", "source", "extra"),
-    [
-        (whatsapp_defs, "whatsapp_drive_ingest", "WhatsAppDriveIngestRunner", _whatsapp_summary, "whatsapp",
-         {"whatsapp": object()}),
-        (apple_messages_defs, "apple_messages_drive_ingest", "AppleMessagesDriveIngestRunner",
-         _apple_messages_summary, "apple_messages", {"apple_messages": object()}),
-        (agent_defs, "agent_sessions_drive_ingest", "AgentSessionsDriveIngestRunner",
-         lambda n: SimpleNamespace(batches_seen=1, events_written=n, files_promoted=1), "agent_sessions",
-         {"agent_sessions": object()}),
-    ],
-)
-def test_drive_ingest_lands_its_source_on_the_timeline_only_when_it_wrote_rows(
-    monkeypatch, module, asset, runner_name, summary_for, source, extra
-) -> None:
-    monkeypatch.setattr(module, "load_settings", lambda **_k: _Settings(**extra))
-    monkeypatch.setattr(module, "warehouse_from_settings", lambda _s: _FakeWarehouse())
-    monkeypatch.setattr(module, "iter_batch_payloads", lambda **_k: iter(()))
-    for name in ("_whatsapp_object_store", "_apple_messages_object_store", "_agent_sessions_object_store"):
-        if hasattr(module, name):
-            monkeypatch.setattr(module, name, lambda _s: object())
-    if hasattr(module, "exclusive_sync_lock"):
-        monkeypatch.setattr(module, "exclusive_sync_lock", _acquired)
-    calls = _capture(monkeypatch, module)
-
-    monkeypatch.setattr(module, runner_name, _runner_returning(summary_for(0)))
-    result = getattr(module, asset)(build_asset_context())
+    assert run(0) == {"enabled": False, "rows": 0}
     assert calls == [], "nothing written, nothing to land"
-    assert result.metadata["timeline_fast_lane"].value == {"enabled": False, "rows": 0}
-
-    monkeypatch.setattr(module, runner_name, _runner_returning(summary_for(3)))
-    result = getattr(module, asset)(build_asset_context())
-    assert calls == [{"postgres_url": URL, "sources": [source]}]
-    assert result.metadata["timeline_fast_lane"].value["rows"] == 1
+    assert run(3)["rows"] == 1
+    assert calls == [{"postgres_url": URL, "sources": ["agent_sessions"]}]
 
 
 def test_gmail_poll_lands_gmail_on_the_timeline_in_each_tick_that_wrote(monkeypatch) -> None:

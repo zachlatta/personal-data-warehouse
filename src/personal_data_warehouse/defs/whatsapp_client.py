@@ -33,7 +33,7 @@ from dagster import (
 )
 
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.objectstore import build_object_store, google_drive_spec
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES
 from personal_data_warehouse.schedule_guards import (
     KEEPALIVE_CRASH_COOLDOWN_SECONDS,
     finished_job_runs,
@@ -66,21 +66,6 @@ def whatsapp_crash_backoff_skip(
 
 def _finished_client_runs(instance) -> list[tuple[str, float | None]]:
     return finished_job_runs(instance, job_name="whatsapp_client_job")
-
-
-def _whatsapp_object_store(settings):
-    # Same spec the whatsapp_drive_ingest reader builds, so the client writes
-    # byte/tag-identical objects into the folder the reader promotes from.
-    return build_object_store(
-        google_drive_spec(
-            folder_id=settings.whatsapp.google_drive_folder_id,
-            account=settings.whatsapp.google_drive_account,
-            source="whatsapp",
-            blob_kind="whatsapp_media_item",
-            metadata_kind="whatsapp_export_batch",
-        ),
-        settings=settings,
-    )
 
 
 @asset(group_name="whatsapp")
@@ -124,7 +109,7 @@ def whatsapp_client(context) -> MaterializeResult:
                 summary = WhatsAppClientRunner(
                     account=settings.whatsapp.account,
                     session_path=session_path,
-                    object_store_factory=lambda: _whatsapp_object_store(settings),
+                    object_store_factory=lambda: DRIVE_INBOXES["whatsapp"].object_store(settings),
                     upload_state=state,
                     logger=context.log,
                     run_seconds=settings.whatsapp.client_run_seconds,

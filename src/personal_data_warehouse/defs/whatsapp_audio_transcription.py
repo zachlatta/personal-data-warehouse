@@ -28,10 +28,7 @@ from personal_data_warehouse.audio_attachment_enrichment import (
     has_audio_enrichment_candidate,
 )
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.whatsapp_drive_ingest import (
-    _whatsapp_object_store,
-    whatsapp_drive_ingest,
-)
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.schedule_guards import skip_if_job_active, skip_if_job_in_progress
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
@@ -47,7 +44,7 @@ WHATSAPP_AUDIO_TEXT_MAX_CHARS = 20_000
 
 @asset(
     group_name="whatsapp",
-    deps=[whatsapp_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["whatsapp"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def whatsapp_audio_transcription(context, agent: AgentResource) -> MaterializeResult:
@@ -172,7 +169,7 @@ def whatsapp_audio_object_store_factory(*, settings):
     # WhatsApp has a single account/object store; the runner keys its store
     # cache by account, so return the same store regardless of the account
     # string it passes in.
-    store = _whatsapp_object_store(settings)
+    store = DRIVE_INBOXES["whatsapp"].object_store(settings)
 
     def factory(_account: str):
         return store

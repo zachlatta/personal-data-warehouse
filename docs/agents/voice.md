@@ -49,7 +49,7 @@ run start, then the five-minute `timeline_sync`. AssemblyAI itself took 7 s on a
 Recordings directory (10 s throttle), the run waits out a 5 s settle itself, the app NOTIFYs
 `pdw_voice_memo_landing` when it stores a sidecar, and the resident
 `voice_memo_landing_worker` in the Dagster container runs the same ingest and transcription
-functions the assets run (`ingest_voice_memos_inbox`, `transcribe_voice_recordings`), then the
+functions the assets run (`DRIVE_INBOXES[...].ingest`, `transcribe_voice_recordings`), then the
 timeline fast lane. AssemblyAI is polled every second for the first 30 s. Every voice asset
 (ingest, transcription, enrichment) also lands what it wrote through the fast lane. The
 sensors stay as the floor and the inbox is the durable queue, so a lost notification costs

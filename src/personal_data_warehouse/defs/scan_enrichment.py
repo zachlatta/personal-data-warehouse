@@ -18,7 +18,7 @@ from dagster import (
 
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.scans_drive_ingest import scans_drive_ingest, scans_object_store
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.file_attachment_enrichment import (
     DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
     DEFAULT_ATTACHMENT_ENRICHMENT_MAX_ERROR_ATTEMPTS,
@@ -42,7 +42,7 @@ def _settings():
 
 @asset(
     group_name="scans",
-    deps=[scans_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["scans"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def scan_enrichment(context, agent: AgentResource) -> MaterializeResult:
@@ -142,7 +142,7 @@ def scan_enrichment_runner(*, settings, warehouse, logger, agent: AgentResource 
 
 def scan_object_store_factory(*, settings):
     # Every scan is in the one scans store, whatever account the runner asks for.
-    store = scans_object_store(settings)
+    store = DRIVE_INBOXES["scans"].object_store(settings)
 
     def factory(_account: str):
         return store

@@ -29,10 +29,7 @@ from personal_data_warehouse.attachment_text_extraction import (
     AttachmentTextExtractionRunner,
 )
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.apple_notes_drive_ingest import (
-    apple_notes_drive_ingest,
-    apple_notes_object_store,
-)
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.file_attachment_enrichment import (
     APPLE_NOTES_SOURCE,
     DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
@@ -51,7 +48,7 @@ DEFAULT_APPLE_NOTES_ATTACHMENT_ENRICHMENT_BATCH_SIZE = 25
 
 
 def apple_notes_attachment_object_store_factory(*, settings):
-    store = apple_notes_object_store(settings)
+    store = DRIVE_INBOXES["apple_notes"].object_store(settings)
 
     def factory(_account: str):
         return store
@@ -77,7 +74,7 @@ def apple_notes_attachment_text_batch_size() -> int:
 
 @asset(
     group_name="apple_notes",
-    deps=[apple_notes_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["apple_notes"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def apple_notes_attachment_enrichment(context, agent: AgentResource) -> MaterializeResult:
@@ -127,7 +124,7 @@ def apple_notes_attachment_enrichment(context, agent: AgentResource) -> Material
 
 @asset(
     group_name="apple_notes",
-    deps=[apple_notes_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["apple_notes"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def apple_notes_attachment_text(context) -> MaterializeResult:

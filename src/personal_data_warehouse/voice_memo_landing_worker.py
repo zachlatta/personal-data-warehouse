@@ -26,27 +26,12 @@ import threading
 from typing import Any
 
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.apple_voice_memos_drive_ingest import (
-    ingest_voice_memos_inbox,
-    voice_memos_inbox_has_metadata,
-)
-from personal_data_warehouse.defs.google_recorder_drive_ingest import (
-    google_recorder_inbox_has_metadata,
-    ingest_google_recorder_inbox,
-)
-from personal_data_warehouse.defs.android_call_recordings_drive_ingest import (
-    android_call_recordings_inbox_has_metadata,
-    ingest_android_call_recordings_inbox,
-)
-from personal_data_warehouse.defs.android_voicemails_drive_ingest import (
-    android_voicemails_inbox_has_metadata,
-    ingest_android_voicemails_inbox,
-)
 from personal_data_warehouse.defs.apple_voice_memos_transcription import (
     transcribe_voice_recordings,
     voice_memos_transcription_batch_size,
     voice_recordings_await_transcription,
 )
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES
 from personal_data_warehouse.mutation_notifications import (
     PostgresMutationNotificationListener,
     run_notification_loop,
@@ -56,6 +41,7 @@ from personal_data_warehouse.timeline_fast_lane import land_sources_on_timeline
 
 logger = logging.getLogger(__name__)
 
+VOICE_INBOXES = ("apple_voice_memos", "google_recorder", "android_call_recordings", "android_voicemails")
 VOICE_MEMO_LANDING_CHANNEL = "pdw_voice_memo_landing"
 # The fallback poll. The Dagster sensors already poll every 60 s, so this only
 # needs to catch work the worker was woken for while it was busy.
@@ -98,15 +84,11 @@ class VoiceMemoLandingProcessor:
         # Each inbox is checked first so an idle wake costs one Drive list per
         # source, not a run.
         written = 0
-        for has_metadata, ingest in (
-            (voice_memos_inbox_has_metadata, ingest_voice_memos_inbox),
-            (google_recorder_inbox_has_metadata, ingest_google_recorder_inbox),
-            (android_call_recordings_inbox_has_metadata, ingest_android_call_recordings_inbox),
-            (android_voicemails_inbox_has_metadata, ingest_android_voicemails_inbox),
-        ):
-            if not has_metadata(self.settings):
+        for name in VOICE_INBOXES:
+            inbox = DRIVE_INBOXES[name]
+            if not inbox.has_pending(self.settings):
                 continue
-            summary = ingest(settings=self.settings, logger=logger)
+            summary = inbox.ingest(settings=self.settings, logger=logger)
             written += summary.rows_written if summary is not None else 0
         return written
 

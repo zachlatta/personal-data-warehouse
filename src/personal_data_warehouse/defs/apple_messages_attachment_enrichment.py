@@ -20,10 +20,7 @@ from dagster import (
 
 from personal_data_warehouse.agent_resource import AgentResource
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.apple_messages_drive_ingest import (
-    _apple_messages_object_store,
-    apple_messages_drive_ingest,
-)
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.file_attachment_enrichment import (
     APPLE_MESSAGES_SOURCE,
     DEFAULT_ATTACHMENT_ENRICHMENT_ERROR_WINDOW_DAYS,
@@ -47,7 +44,7 @@ APPLE_MESSAGES_ATTACHMENT_TEXT_MAX_CHARS = 20_000
 
 @asset(
     group_name="apple_messages",
-    deps=[apple_messages_drive_ingest],
+    deps=[DRIVE_INGEST_ASSETS["apple_messages"]],
     retry_policy=RetryPolicy(max_retries=1, delay=120),
 )
 def apple_messages_attachment_enrichment(context, agent: AgentResource) -> MaterializeResult:
@@ -175,7 +172,7 @@ def apple_messages_attachment_object_store_factory(*, settings):
     # Apple Messages has a single account/object store; the enrichment runner
     # keys its store cache by account, so return the same store regardless of
     # the account string it passes in.
-    store = _apple_messages_object_store(settings)
+    store = DRIVE_INBOXES["apple_messages"].object_store(settings)
 
     def factory(_account: str):
         return store

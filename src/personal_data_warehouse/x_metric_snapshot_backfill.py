@@ -154,16 +154,16 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     from personal_data_warehouse.config import load_settings
-    from personal_data_warehouse.defs.x_drive_ingest import X_DRIVE_INGEST_POSTGRES_LOCK_ID
+    from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES
     from personal_data_warehouse.sync_locks import exclusive_sync_lock
     from personal_data_warehouse.warehouse import warehouse_from_settings
-    from personal_data_warehouse.x_drive_ingest import iter_batch_payloads, x_object_store
+    from personal_data_warehouse.x_drive_ingest import iter_batch_payloads
 
     settings = load_settings(require_gmail=False, require_x=True)
     if settings.x is None:
         print("X sync is not configured", file=sys.stderr)
         return 2
-    object_store = x_object_store(settings)
+    object_store = DRIVE_INBOXES["x"].object_store(settings)
 
     def backfill(warehouse) -> XMetricSnapshotBackfillSummary:
         return XMetricSnapshotBackfill(
@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     with exclusive_sync_lock(
         name="x_drive_ingest",
-        postgres_lock_id=X_DRIVE_INGEST_POSTGRES_LOCK_ID,
+        postgres_lock_id=DRIVE_INBOXES["x"].lock_id,
         wait_seconds=LOCK_WAIT_SECONDS,
     ) as acquired:
         if not acquired:

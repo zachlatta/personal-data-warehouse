@@ -6,7 +6,7 @@ from dagster import AssetKey, DagsterInstance, Definitions, RunRequest, SkipReas
 
 from personal_data_warehouse.defs.calendar_sync import calendar_event_sync
 from personal_data_warehouse.defs import apple_voice_memos_enrichment as apple_voice_memos_enrichment_defs
-from personal_data_warehouse.defs.apple_voice_memos_drive_ingest import apple_voice_memos_drive_ingest
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INGEST_ASSETS
 from personal_data_warehouse.defs.apple_voice_memos_enrichment import (
     DEFAULT_VOICE_MEMOS_ENRICHMENT_BATCH_SIZE,
     UNCONFIGURED_AGENT_RESOURCE,
@@ -142,7 +142,7 @@ def test_apple_voice_memos_enrichment_job_selects_full_upstream_lineage() -> Non
     repository = Definitions(
         assets=[
             calendar_event_sync,
-            apple_voice_memos_drive_ingest,
+            DRIVE_INGEST_ASSETS["apple_voice_memos"],
             apple_voice_memos_transcription,
             apple_voice_memos_enrichment,
         ],

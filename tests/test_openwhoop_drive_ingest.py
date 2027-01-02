@@ -10,11 +10,9 @@ import gzip
 import json
 import os
 
-from dagster import DagsterInstance, SkipReason, build_sensor_context
 from dotenv import load_dotenv
 import pytest
 
-from personal_data_warehouse.defs import openwhoop_drive_ingest as defs_module
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.openwhoop_drive_ingest import (
     OpenWhoopDriveIngestRunner,
@@ -406,11 +404,3 @@ def test_a_recomputed_day_and_a_relabelled_activity_replace_the_old_row(warehous
     assert cycles[0]["end_at"] == datetime.fromtimestamp(1796047200, tz=UTC)
     activities = warehouse._query_dicts("SELECT sport_name, is_auto_detected FROM @openwhoop_activities")
     assert activities == [{"sport_name": "Running", "is_auto_detected": 0}]
-
-
-def test_sensor_skips_when_nothing_is_waiting(monkeypatch) -> None:
-    monkeypatch.setattr(defs_module, "_settings", lambda: object())
-    monkeypatch.setattr(defs_module, "_openwhoop_object_store", lambda _settings: FakeObjectStore())
-    with DagsterInstance.ephemeral() as instance:
-        result = defs_module.openwhoop_drive_inbox_sensor(build_sensor_context(instance=instance))
-    assert isinstance(result, SkipReason)

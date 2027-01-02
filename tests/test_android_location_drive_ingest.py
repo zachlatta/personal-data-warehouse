@@ -36,6 +36,7 @@ def test_server_receipt_required():
         record_to_row(e)
 
 
+@pytest.mark.local_integration
 def test_retry_is_idempotent_in_real_warehouse():
     import os
     wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema())

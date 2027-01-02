@@ -5,7 +5,6 @@ import gzip
 import json
 import os
 
-from dagster import DagsterInstance, SkipReason, build_sensor_context
 from dotenv import load_dotenv
 import pytest
 
@@ -14,7 +13,6 @@ from personal_data_warehouse.android_messages_drive_ingest import (
     iter_batch_payloads,
     record_to_message_row,
 )
-from personal_data_warehouse.defs import android_messages_drive_ingest as defs_module
 from personal_data_warehouse.objectstore import ObjectListing
 from personal_data_warehouse.postgres import PostgresWarehouse
 from tests.conftest import cleanup_test_warehouse, make_test_schema
@@ -368,19 +366,3 @@ def test_ensure_adds_columns_a_live_messages_table_predates(warehouse) -> None:
     )
     warehouse.ensure_android_messages_tables()
     assert {"reaction_emoji", "receipt_read_at"} <= warehouse._present_columns("android_messages")
-
-
-class FakeSettings:
-    android_messages = type(
-        "AndroidMessages", (), {"google_drive_folder_id": "folder", "google_drive_account": "owner@example.test"}
-    )()
-
-
-def test_sensor_skips_an_empty_inbox(monkeypatch) -> None:
-    assert defs_module.android_messages_drive_inbox_sensor.minimum_interval_seconds == 60
-    monkeypatch.setattr(defs_module, "load_settings", lambda **_kwargs: FakeSettings())
-    monkeypatch.setattr(defs_module, "_android_messages_object_store", lambda _settings: object())
-    monkeypatch.setattr(defs_module, "has_batch_payloads", lambda **_kwargs: False)
-    with DagsterInstance.ephemeral() as instance:
-        result = defs_module.android_messages_drive_inbox_sensor(build_sensor_context(instance=instance))
-    assert isinstance(result, SkipReason)

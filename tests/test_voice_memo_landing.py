@@ -18,9 +18,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from dagster import build_asset_context
+import pytest
 
 from personal_data_warehouse import voice_memo_landing_worker as worker
-from personal_data_warehouse.defs import apple_voice_memos_drive_ingest as ingest_defs
 from personal_data_warehouse.defs import apple_voice_memos_enrichment as enrichment_defs
 from personal_data_warehouse.defs import apple_voice_memos_transcription as transcription_defs
 
@@ -83,89 +83,49 @@ def test_an_ingest_whose_transcription_is_elsewhere_still_lands_the_recording() 
     assert did_work is False, "nothing left for this worker to drain"
 
 
-def test_the_processor_skips_ingest_and_transcription_when_nothing_is_waiting(monkeypatch) -> None:
-    monkeypatch.setattr(
-        worker,
-        "load_settings",
-        lambda **_k: SimpleNamespace(postgres_database_url=URL, voice_memos=object(), assemblyai=object()),
-    )
-    monkeypatch.setattr(worker, "voice_memos_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "android_call_recordings_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "android_voicemails_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "google_recorder_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "voice_recordings_await_transcription", lambda _settings: False)
-    monkeypatch.setattr(worker, "ingest_voice_memos_inbox", lambda **_k: (_ for _ in ()).throw(AssertionError("ingest ran")))
-    monkeypatch.setattr(
-        worker, "ingest_google_recorder_inbox", lambda **_k: (_ for _ in ()).throw(AssertionError("recorder ingest ran"))
-    )
-    monkeypatch.setattr(
-        worker, "transcribe_voice_recordings", lambda **_k: (_ for _ in ()).throw(AssertionError("transcription ran"))
-    )
-    monkeypatch.setattr(
-        worker, "land_sources_on_timeline", lambda **_k: (_ for _ in ()).throw(AssertionError("timeline ran"))
-    )
-
-    assert worker.VoiceMemoLandingProcessor().process_pending() is False
-
-
-def test_the_processor_runs_the_dagster_assets_own_code(monkeypatch) -> None:
+def _processor(monkeypatch, *, pending=(), untranscribed=False):
+    """A processor whose ``pending`` inboxes hold something, and what each pass called."""
     settings = SimpleNamespace(postgres_database_url=URL, voice_memos=object(), assemblyai=object())
+    seen: list[object] = []
+
+    def inbox(name: str):
+        def ingest(*, settings, logger):
+            seen.append((name, settings))
+            return SimpleNamespace(rows_written=1)
+
+        return SimpleNamespace(has_pending=lambda _settings: name in pending, ingest=ingest)
+
     monkeypatch.setattr(worker, "load_settings", lambda **_k: settings)
-    monkeypatch.setattr(worker, "voice_memos_inbox_has_metadata", lambda _settings: True)
-    monkeypatch.setattr(worker, "android_call_recordings_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "android_voicemails_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "google_recorder_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "voice_recordings_await_transcription", lambda _settings: True)
-    seen: dict[str, object] = {}
+    monkeypatch.setattr(worker, "DRIVE_INBOXES", {name: inbox(name) for name in worker.DRIVE_INBOXES})
+    monkeypatch.setattr(worker, "voice_recordings_await_transcription", lambda _settings: untranscribed)
 
-    def fake_ingest(*, settings, logger):
-        seen["ingest"] = settings
-        return SimpleNamespace(rows_written=1)
-
-    def fake_transcribe(*, settings, logger, limit):
-        seen["transcribe"] = settings
+    def transcribe(*, settings, logger, limit):
+        seen.append(("transcribe", settings))
         return SimpleNamespace(recordings_transcribed=1)
 
-    def fake_land(*, postgres_url, sources, logger):
-        seen["timeline"] = (postgres_url, list(sources))
+    def land(*, postgres_url, sources, logger):
+        seen.append(("timeline", postgres_url, list(sources)))
         return {"rows": 1}
 
-    monkeypatch.setattr(worker, "ingest_voice_memos_inbox", fake_ingest)
-    monkeypatch.setattr(worker, "transcribe_voice_recordings", fake_transcribe)
-    monkeypatch.setattr(worker, "land_sources_on_timeline", fake_land)
-
-    assert worker.VoiceMemoLandingProcessor().process_pending() is True
-    assert seen == {"ingest": settings, "transcribe": settings, "timeline": (URL, ["voice_memos"])}
+    monkeypatch.setattr(worker, "transcribe_voice_recordings", transcribe)
+    monkeypatch.setattr(worker, "land_sources_on_timeline", land)
+    return worker.VoiceMemoLandingProcessor(), settings, seen
 
 
-def test_the_processor_lands_a_pixel_recording_the_same_way(monkeypatch) -> None:
-    """The phone's Recorder sidecars wake the same worker (the app notifies the
-    same channel), so the Pixel inbox is drained beside the Mac's."""
-    settings = SimpleNamespace(postgres_database_url=URL, voice_memos=object(), assemblyai=object())
-    monkeypatch.setattr(worker, "load_settings", lambda **_k: settings)
-    monkeypatch.setattr(worker, "voice_memos_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "android_call_recordings_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "android_voicemails_inbox_has_metadata", lambda _settings: False)
-    monkeypatch.setattr(worker, "google_recorder_inbox_has_metadata", lambda _settings: True)
-    monkeypatch.setattr(worker, "voice_recordings_await_transcription", lambda _settings: True)
-    seen: list[str] = []
-    monkeypatch.setattr(
-        worker, "ingest_voice_memos_inbox", lambda **_k: (_ for _ in ()).throw(AssertionError("empty Mac inbox read"))
-    )
-    monkeypatch.setattr(
-        worker,
-        "ingest_google_recorder_inbox",
-        lambda *, settings, logger: seen.append("recorder") or SimpleNamespace(rows_written=1),
-    )
-    monkeypatch.setattr(
-        worker,
-        "transcribe_voice_recordings",
-        lambda *, settings, logger, limit: seen.append("transcribe") or SimpleNamespace(recordings_transcribed=1),
-    )
-    monkeypatch.setattr(worker, "land_sources_on_timeline", lambda **_k: seen.append("timeline") or {"rows": 1})
+def test_the_processor_does_nothing_when_nothing_is_waiting(monkeypatch) -> None:
+    processor, _, seen = _processor(monkeypatch)
+    assert processor.process_pending() is False
+    assert seen == []
 
-    assert worker.VoiceMemoLandingProcessor().process_pending() is True
-    assert seen == ["recorder", "transcribe", "timeline"]
+
+@pytest.mark.parametrize(
+    "name", ["apple_voice_memos", "google_recorder", "android_call_recordings", "android_voicemails"]
+)
+def test_the_processor_drains_whichever_voice_inbox_holds_something(monkeypatch, name) -> None:
+    """Every device's sidecars wake the same worker, and it runs the Dagster assets' own ingest."""
+    processor, settings, seen = _processor(monkeypatch, pending=(name,), untranscribed=True)
+    assert processor.process_pending() is True
+    assert seen == [(name, settings), ("transcribe", settings), ("timeline", URL, ["voice_memos"])]
 
 
 def test_the_app_wakes_the_worker_for_recorder_sidecars_too() -> None:
@@ -208,21 +168,6 @@ def _capture(monkeypatch, module) -> list[dict]:
 
     monkeypatch.setattr(module, "land_sources_on_timeline", fake_land)
     return calls
-
-
-def test_drive_ingest_lands_voice_memos_on_the_timeline_only_when_it_wrote(monkeypatch) -> None:
-    settings = SimpleNamespace(postgres_database_url=URL)
-    monkeypatch.setattr(ingest_defs, "load_settings", lambda **_k: settings)
-    calls = _capture(monkeypatch, ingest_defs)
-
-    monkeypatch.setattr(ingest_defs, "ingest_voice_memos_inbox", lambda **_k: SimpleNamespace(metadata_seen=0, rows_written=0, recordings_promoted=0))
-    ingest_defs.apple_voice_memos_drive_ingest(build_asset_context())
-    assert calls == []
-
-    monkeypatch.setattr(ingest_defs, "ingest_voice_memos_inbox", lambda **_k: SimpleNamespace(metadata_seen=1, rows_written=1, recordings_promoted=1))
-    result = ingest_defs.apple_voice_memos_drive_ingest(build_asset_context())
-    assert calls == [{"postgres_url": URL, "sources": ["voice_memos"]}]
-    assert result.metadata["timeline_fast_lane"].value["rows"] == 1
 
 
 def test_transcription_lands_voice_memos_on_the_timeline_only_when_it_transcribed(monkeypatch) -> None:
