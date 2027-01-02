@@ -9420,6 +9420,7 @@ class PostgresWarehouse(PipelineHealthViews, SearchFunctions, FinanceViews, Sche
                 "slack_sessions",
             ]
         )
+        self._migrate_slack_cookie_expiry_to_a_time()
         self._ensure_slack_conversation_stats_backfilled()
         self._ensure_slack_sync_state_gone_reclassified()
         self._ensure_clean_slack_inbox_view()

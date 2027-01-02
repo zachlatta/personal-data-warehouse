@@ -1543,9 +1543,9 @@ def test_agents_md_and_landing_rules_state_the_anti_magnet_rule() -> None:
 # postgres.py stays split
 # ---------------------------------------------------------------------------
 
-#: Lines in postgres.py when the finance views left it, with no margin. Lower it
+#: Lines in postgres.py now, with no margin. Lower it
 #: when code moves out. Never raise it to make room for a new view or source.
-POSTGRES_PY_MAX_LINES = 23_848
+POSTGRES_PY_MAX_LINES = 23_697
 
 
 def test_postgres_py_does_not_grow_back() -> None:

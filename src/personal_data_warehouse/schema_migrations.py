@@ -123,3 +123,34 @@ class SchemaMigrations:
                 for table, kind in pending.items()
             ),
         )
+
+    def _migrate_slack_cookie_expiry_to_a_time(self) -> None:
+        """Make ``slack_sessions.cookie_expires_at`` the timestamp the app declares.
+
+        Whichever side made the table first decided the type, and the warehouse
+        once made it text. The app's writes then stored Go's printed form
+        (``1970-01-01 00:00:00 +0000 UTC``), which Postgres reads once the zone
+        name is off the end. The app writes the same value to either type, so
+        this may run before or after it deploys. A value that still does not read
+        as a time leaves the column as it is rather than lose it.
+        """
+        rel = canonical_relation("slack_sessions").with_namespace(self._schema)
+        found = self._query(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = %s AND table_name = %s"
+            " AND column_name = 'cookie_expires_at' AND data_type = 'text'",
+            (rel.schema, rel.name),
+        )
+        if not found:
+            return
+        epoch = "1970-01-01 00:00:00+00"
+        value = f"COALESCE(NULLIF(regexp_replace(cookie_expires_at, ' UTC$', ''), ''), '{epoch}')"
+        if self._query(f"SELECT 1 FROM @slack_sessions WHERE NOT pg_input_is_valid({value}, 'timestamptz') LIMIT 1"):
+            logger.warning("slack_sessions.cookie_expires_at holds a value that is not a time; left as text")
+            return
+        # One statement, so a failure leaves the column exactly as it was.
+        self._raw_command(
+            f"ALTER TABLE {self.sql_relation('slack_sessions')}"
+            " ALTER COLUMN cookie_expires_at DROP DEFAULT,"
+            f" ALTER COLUMN cookie_expires_at TYPE timestamptz USING ({value})::timestamptz,"
+            f" ALTER COLUMN cookie_expires_at SET DEFAULT '{epoch}'::timestamptz"
+        )
