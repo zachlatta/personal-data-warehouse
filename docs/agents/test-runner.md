@@ -146,6 +146,9 @@ the collector's own test took the suite for a crashed run and dropped the databa
 
 ## Templates
 
+A test that needs source tables calls `provision_every_table` (`tests/warehouse_setup.py`), which
+runs production's own `provision_everything`. Do not write a helper for a few tables: each costs a
+template build and a comparison, and a test that reaches two helpers gets no template at all.
 A test that calls an `@provisions_template` helper starts from a clone of a template that
 helper built; every other Postgres test starts from the constructor template (a
 `PostgresWarehouse` constructed in the test namespace: its schemas, query-role grants and

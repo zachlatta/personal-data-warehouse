@@ -12,10 +12,11 @@ from personal_data_warehouse.timeline import AdapterSyncStats
 from tests.test_timeline import (  # noqa: F401 - `warehouse` is the DB fixture
     _NOW,
     _engine,
-    _ensure_all_source_tables,
+    provision_every_table,
     _seed_sources,
     warehouse,
 )
+from tests.warehouse_setup import provision_every_table
 
 
 class _FakeEngine:
@@ -103,7 +104,7 @@ def test_an_engine_failure_never_reaches_the_ingest_run() -> None:
 
 
 def test_fast_lane_lands_new_rows_for_one_source_only(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -138,7 +139,7 @@ def test_fast_lane_lands_new_rows_for_one_source_only(warehouse):
 
 
 def test_fast_lane_skips_an_adapter_the_scheduled_pass_has_not_initialized(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -153,7 +154,7 @@ def test_fast_lane_skips_an_adapter_the_scheduled_pass_has_not_initialized(wareh
 
 
 def test_fast_lane_skips_an_adapter_whose_incremental_lock_is_held(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     scheduled = _engine(warehouse)
     fast = _engine(warehouse)
@@ -187,7 +188,7 @@ def test_fast_lane_skips_an_adapter_whose_incremental_lock_is_held(warehouse):
 
 
 def test_a_stale_scheduled_save_cannot_rewind_a_watermark_the_fast_lane_advanced(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     scheduled = _engine(warehouse)
     fast = _engine(warehouse)

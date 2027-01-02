@@ -21,25 +21,9 @@ from personal_data_warehouse.postgres import (
     search_chunk_vectors_lock_key,
 )
 from personal_data_warehouse.relations import ALL_CANONICAL_SCHEMAS, physical_schema_name
-from tests.conftest import provision_timeline
 from tests.local_test_runtime import DisposableDatabases
-from tests.test_agent_usage import _provision_agent_usage
-from tests.test_collation_health import _provision_pipeline_health
-from tests.test_conversation_card_storage import _provision_conversations
-from tests.test_finance_ledger import _provision_finance
-from tests.test_github_sync import _provision_github
-from tests.test_google_drive_source_sync import _ensure_all_table_groups as _gdrive_sync_ensure_all
-from tests.test_google_drive_source_warehouse import _ensure_all_table_groups as _gdrive_wh_ensure_all
-from tests.test_marts_layering import _provision_health, _provision_messages, _provision_voice_memos
-from tests.test_pipeline_health import _provision_every_table
-from tests.test_postgres_warehouse import _ensure_all_table_groups as _pg_wh_ensure_all
-from tests.test_postgres_warehouse import _provision_slack
-from tests.test_schema_reorg_contract import _provision_everything
-from tests.test_search_index import _provision as _search_index_provision
 from tests.test_search_text_dated import _provision_history
-from tests.test_slack_file_fingerprints_warehouse import _provision_slack_fingerprints
-from tests.test_timeline import _ensure_all_source_tables
-from tests.test_whoop_private_warehouse import _provision_whoop_private
+from tests.warehouse_setup import provision_every_table
 
 # Columns whose value is the moment provisioning ran, so a template built
 # minutes earlier legitimately differs from a fresh build.
@@ -159,53 +143,9 @@ def _catalog(url: str, namespace: str) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("provision", "worker", "min_relations"),
-    [
-        (_ensure_all_source_tables, "gw9000", 500),
-        (_provision_every_table, "gw9001", 500),
-        (_pg_wh_ensure_all, "gw9003", 500),
-        (_search_index_provision, "gw9004", 500),
-        (_gdrive_wh_ensure_all, "gw9005", 500),
-        (_gdrive_sync_ensure_all, "gw9006", 400),
-        (_provision_pipeline_health, "gw9007", 20),
-        (_provision_agent_usage, "gw9008", 20),
-        (_provision_whoop_private, "gw9009", 10),
-        (_provision_everything, "gw9010", 500),
-        (_provision_conversations, "gw9011", 20),
-        (provision_timeline, "gw9012", 20),
-        (_provision_slack, "gw9013", 20),
-        (_provision_finance, "gw9014", 20),
-        (_provision_voice_memos, "gw9015", 20),
-        (_provision_messages, "gw9016", 20),
-        (_provision_health, "gw9017", 20),
-        (_provision_slack_fingerprints, "gw9018", 20),
-        (_provision_history, "gw9019", 500),
-        (_provision_github, "gw9020", 5),
-    ],
-    ids=[
-        "_ensure_all_source_tables",
-        "_provision_every_table",
-        "test_postgres_warehouse._ensure_all_table_groups",
-        "test_search_index._provision",
-        "test_google_drive_source_warehouse._ensure_all_table_groups",
-        "test_google_drive_source_sync._ensure_all_table_groups",
-        "test_collation_health._provision_pipeline_health",
-        "test_agent_usage._provision_agent_usage",
-        "test_whoop_private_warehouse._provision_whoop_private",
-        "_provision_everything",
-        "_provision_conversations",
-        "provision_timeline",
-        "_provision_slack",
-        "_provision_finance",
-        "_provision_voice_memos",
-        "_provision_messages",
-        "_provision_health",
-        "_provision_slack_fingerprints",
-        "_provision_history",
-        "_provision_github",
-    ],
+    ("provision", "worker"), [(provision_every_table, "gw9001"), (_provision_history, "gw9019")]
 )
-def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, min_relations) -> None:
+def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker) -> None:
     databases = DisposableDatabases.create(_owned_postgres_url(), worker=worker)
     try:
         fresh_url = databases.clone(databases.base_template)
@@ -220,7 +160,7 @@ def test_a_cloned_template_is_exactly_what_its_helper_builds(provision, worker, 
 
         fresh = _catalog(fresh_url, fresh_namespace)
         cloned = _catalog(cloned_url, databases.namespace)
-        assert len(fresh["relations"]) > min_relations, "the helper built fewer relations than expected"
+        assert len(fresh["relations"]) > 500, "the helper built fewer relations than expected"
         for kind in fresh:
             assert cloned[kind] == fresh[kind], f"cloned template differs from a fresh build in {kind}"
     finally:

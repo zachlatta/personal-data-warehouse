@@ -24,7 +24,7 @@ from personal_data_warehouse.slack_file_fingerprints import (
 )
 from personal_data_warehouse.slack_image_lookup import build_lookup_sql, parse_matches
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.warehouse_setup import provision_every_table
 
 NOW = datetime(2026, 8, 18, 12, 0, tzinfo=UTC)
 POSTER_DHASH = "f0e1d2c3b4a59687" * 4
@@ -40,17 +40,11 @@ def _postgres_url() -> str:
     return url
 
 
-@provisions_template
-def _provision_slack_fingerprints(wh: PostgresWarehouse) -> None:
-    wh.ensure_slack_tables()
-    wh.ensure_slack_file_fingerprint_tables()
-
-
 @pytest.fixture()
 def warehouse():
     wh = open_test_warehouse(_postgres_url())
     try:
-        _provision_slack_fingerprints(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

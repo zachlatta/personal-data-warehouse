@@ -21,8 +21,8 @@ from personal_data_warehouse.whoop_private_sync import (
     WhoopPrivateSyncRunner,
 )
 from tests.test_marts_layering import warehouse  # noqa: F401
-from tests.test_schema_reorg_contract import _provision_everything
 from tests.test_whoop_private_sync import ACCOUNT, FakeAnswer, NullLogger, _settings
+from tests.warehouse_setup import provision_every_table
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MINUTE = timedelta(minutes=1)
@@ -132,7 +132,7 @@ class Feed:
 
 @pytest.fixture
 def feed(warehouse, monkeypatch) -> Feed:  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     return Feed(warehouse, monkeypatch)
 
 

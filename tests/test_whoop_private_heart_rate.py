@@ -24,7 +24,8 @@ from tests.test_whoop_private_sync import (
     _session_row,
     _settings,
 )
-from tests.test_whoop_private_warehouse import _postgres_url, _provision_whoop_private
+from tests.test_whoop_private_warehouse import _postgres_url
+from tests.warehouse_setup import provision_every_table
 
 HOUR = 3_600_000
 
@@ -422,7 +423,7 @@ def test_the_backfill_is_on_by_default(monkeypatch):
 def warehouse():
     wh = open_test_warehouse(_postgres_url())
     try:
-        _provision_whoop_private(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

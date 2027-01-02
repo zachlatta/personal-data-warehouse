@@ -15,9 +15,8 @@ from decimal import Decimal
 import pytest
 from dotenv import load_dotenv
 
-from personal_data_warehouse.postgres import PostgresWarehouse
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.finance_ledger import (
     NON_VALUE_OBSERVATION_KINDS,
@@ -47,18 +46,11 @@ def _postgres_url() -> str:
     return url
 
 
-@provisions_template
-def _provision_finance(wh: PostgresWarehouse) -> None:
-    wh.ensure_plaid_tables()
-    wh.ensure_manual_finance_tables()
-    wh.ensure_finance_tables()
-
-
 @pytest.fixture()
 def warehouse():
     wh = open_test_warehouse(_postgres_url())
     try:
-        _provision_finance(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

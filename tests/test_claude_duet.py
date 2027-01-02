@@ -13,7 +13,8 @@ from personal_data_warehouse.claude_duet import (
     sync,
     should_wait,
 )
-from tests.test_timeline import _engine, _ensure_all_source_tables, warehouse
+from tests.test_timeline import _engine, warehouse
+from tests.warehouse_setup import provision_every_table
 from personal_data_warehouse.timeline import adapter_by_name
 
 WHEN = "2025-01-01T00:00:00Z"
@@ -170,7 +171,7 @@ class Sample(Client):
 
 
 def test_recovery_marts_and_timeline(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     client = Sample()
     with pytest.raises(RateLimited):
         sync(warehouse, client)
@@ -216,7 +217,7 @@ def test_recovery_marts_and_timeline(warehouse):
 
 
 def test_missing_login_rotation_and_empty_orgs(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     with pytest.raises(LoginRequired):
         poll(warehouse)
     warehouse._command("UPDATE @claude_duet_credentials SET session_key='synthetic'")
@@ -237,7 +238,7 @@ def test_missing_login_rotation_and_empty_orgs(warehouse):
 
 
 def test_backdated_message_keeps_existing_turn_references(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     sample = Sample()
     sample.fail = False
     sync(warehouse, sample)
@@ -259,7 +260,7 @@ def test_backdated_message_keeps_existing_turn_references(warehouse):
 
 
 def test_interrupted_event_page_resumes_at_committed_cursor(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     sample = Sample()
     sample.fail = False
     original = sample.get
@@ -288,7 +289,7 @@ def test_interrupted_event_page_resumes_at_committed_cursor(warehouse):
 def test_missing_login_surfaces_as_attention_like_desktop(warehouse):
     from personal_data_warehouse.pipeline_health import PipelineHealthCollector
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("""
         INSERT INTO @claude_desktop_credentials (account,session_key,status,error)
         VALUES ('test@example.com','synthetic','action_required','desktop sign-in required')
@@ -307,7 +308,7 @@ def test_missing_login_surfaces_as_attention_like_desktop(warehouse):
 
 
 def test_invalid_page_cannot_complete_a_channel(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     sample = Sample()
     sample.fail = False
     original = sample.get
@@ -324,7 +325,7 @@ def test_invalid_page_cannot_complete_a_channel(warehouse):
 
 
 def test_session_cursor_is_validated_before_saving(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     sample = Sample()
     sample.fail = False
     original = sample.get
@@ -363,7 +364,7 @@ def test_standalone_plain_assistant_and_invalid_time():
 def test_an_old_poll_cannot_reject_a_rotated_login(warehouse):
     from personal_data_warehouse import duet_store
 
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('old')")
 
     def rotate(key):
@@ -377,7 +378,7 @@ def test_an_old_poll_cannot_reject_a_rotated_login(warehouse):
 
 
 def test_failed_walk_is_visible_until_newest_channel_lands(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     sample = Sample()
     sample.activity = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
 
@@ -426,7 +427,7 @@ def test_sensor_is_registered_and_retries_only_after_backoff(monkeypatch):
 
 
 def test_new_org_and_reply_without_reimporting_quiet_channels(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     sample = Sample()
     sample.fail = False
     sync(warehouse, sample)
@@ -525,7 +526,7 @@ class WorkSample(Sample):
 
 
 def test_quiet_channel_work_task_and_new_post(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     client = WorkSample()
     sync(warehouse, client)
 
@@ -580,7 +581,7 @@ def test_quiet_channel_work_task_and_new_post(warehouse):
     ],
 )
 def test_session_failure_retries_without_blocking_other_sources(warehouse, failure, caplog):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('synthetic')")
     client = WorkSample()
     client.failure = failure
@@ -625,7 +626,7 @@ def test_session_failure_retries_without_blocking_other_sources(warehouse, failu
     "path", ["/channels", "/chan_test/tasks", "/threads/cmsg_root", "/chan_test/artifacts"]
 )
 def test_resource_forbidden_is_not_auth_rejection(warehouse, path):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('synthetic')")
     client = WorkSample()
     client.broken = path
@@ -648,7 +649,7 @@ def test_resource_forbidden_is_not_auth_rejection(warehouse, path):
 @pytest.mark.parametrize("path", ["/api/account", "/api/organizations"])
 @pytest.mark.parametrize("status", [401, 403])
 def test_account_rejection_requires_action(warehouse, path, status, monkeypatch):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     warehouse._command("INSERT INTO @claude_duet_credentials (session_key) VALUES ('synthetic')")
     transport = Mock()
     identity = SimpleNamespace(
@@ -665,7 +666,7 @@ def test_account_rejection_requires_action(warehouse, path, status, monkeypatch)
 
 
 def test_incomplete_new_task_thread_on_quiet_channel_is_retried(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     client = WorkSample()
     sync(warehouse, client)
     original = client.get
@@ -693,7 +694,7 @@ def test_incomplete_new_task_thread_on_quiet_channel_is_retried(warehouse):
 
 
 def test_sla_compares_latest_work_with_its_own_completed_import(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     client = WorkSample()
     sync(warehouse, client)
     original = client.get

@@ -24,23 +24,18 @@ from personal_data_warehouse.slack_sync import (
     message_to_row,
 )
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.warehouse_setup import provision_every_table
 
 ACCOUNT, TEAM = "zrl", "T1"
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 OLD = NOW - timedelta(days=200)
 
 
-@provisions_template
-def _provision_slack(warehouse) -> None:
-    warehouse.ensure_slack_tables()
-
-
 @pytest.fixture()
 def warehouse():
     wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
     try:
-        _provision_slack(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

@@ -23,8 +23,9 @@ from personal_data_warehouse.file_attachment_enrichment import (
     normalized_model_image,
 )
 from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.test_photos_warehouse import _link_row, _photo_asset_row, _photo_file_row, _postgres_url
+from tests.warehouse_setup import provision_every_table
 
 NOW = datetime(2026, 6, 11, 12, 0, tzinfo=UTC)
 LEASE = 300
@@ -177,13 +178,9 @@ class World:
 
 @pytest.fixture
 def world():
-    warehouse = PostgresWarehouse(_postgres_url(), schema=make_test_schema("original_reuse"))
+    warehouse = open_test_warehouse(_postgres_url())
     try:
-        warehouse.ensure_tables()
-        warehouse.ensure_agent_tables()
-        warehouse.ensure_apple_messages_tables()
-        warehouse.ensure_whatsapp_tables()
-        warehouse.ensure_photos_tables()
+        provision_every_table(warehouse)
         yield World(warehouse)
     finally:
         cleanup_test_warehouse(warehouse)

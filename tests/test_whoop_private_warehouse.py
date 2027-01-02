@@ -24,7 +24,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.postgres import (
     POSTGRES_INDEXES,
@@ -117,11 +117,6 @@ def _postgres_url() -> str:
     if not url:
         pytest.skip("POSTGRES_DATABASE_URL is not set")
     return url
-
-
-@provisions_template
-def _provision_whoop_private(wh: PostgresWarehouse) -> None:
-    wh.ensure_whoop_private_tables()
 
 
 @pytest.fixture()
@@ -319,7 +314,7 @@ def test_ensure_creates_every_contracted_relation(warehouse: PostgresWarehouse) 
 
 
 def test_hrv_survives_the_round_trip_in_both_units(warehouse: PostgresWarehouse) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     seconds = 0.0643
 
@@ -369,7 +364,7 @@ def test_hrv_survives_the_round_trip_in_both_units(warehouse: PostgresWarehouse)
 
 
 def test_samples_upsert_by_their_natural_key(warehouse: PostgresWarehouse) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     sample_at = datetime(2026, 8, 23, 11, 30, tzinfo=UTC)
 
@@ -404,7 +399,7 @@ def test_replace_heart_rate_samples_atomically_replaces_slice_and_preserves_boun
     new grid atomically, leaving rows before ``start``, on/after ``end``, and
     belonging to other accounts untouched.
     """
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     start = datetime(2026, 8, 23, 6, tzinfo=UTC)
     end = datetime(2026, 8, 23, 12, tzinfo=UTC)
@@ -466,7 +461,7 @@ def test_replace_heart_rate_samples_empty_rows_is_noop(
     warehouse: PostgresWarehouse,
 ) -> None:
     """An empty replacement batch must never wipe existing samples."""
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     start = datetime(2026, 8, 23, 6, tzinfo=UTC)
     end = datetime(2026, 8, 23, 12, tzinfo=UTC)
@@ -499,7 +494,7 @@ def test_replace_heart_rate_samples_rolls_back_on_insert_failure(
     warehouse: PostgresWarehouse,
 ) -> None:
     """DELETE and INSERT run in one transaction, so a failed insert keeps the old slice intact."""
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     start = datetime(2026, 8, 23, 6, tzinfo=UTC)
     end = datetime(2026, 8, 23, 12, tzinfo=UTC)
@@ -537,7 +532,7 @@ def test_replace_heart_rate_samples_keeps_workout_mart_at_single_grid(
 ) -> None:
     """marts_health.workout_heart_rate_samples must reflect only the single replaced grid."""
     warehouse.ensure_whoop_tables()
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     warehouse._ensure_health_marts_views()
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     workout_start = datetime(2026, 8, 23, 10, 0, 0, tzinfo=UTC)
@@ -610,7 +605,7 @@ def test_pruning_state_removes_retired_collections_and_keeps_live_ones(
     warehouse: PostgresWarehouse,
 ) -> None:
     """Scoped to the account, and to collections this sync no longer has."""
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     for account, collection in (
         (ACCOUNT, "heart_rate"),
@@ -672,7 +667,7 @@ def test_every_insert_method_writes_its_table(warehouse: PostgresWarehouse) -> N
     exercised against a fake. The row is built FROM the column tuple, so a
     column added later is written too rather than quietly skipped.
     """
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -800,7 +795,7 @@ def test_workouts_without_a_cardio_details_document_are_listed_newest_first(
     another account's workout are all excluded; the rest come newest first
     under the limit.
     """
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 27, 12, tzinfo=UTC)
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -871,7 +866,7 @@ def test_workouts_without_a_cardio_details_document_are_listed_newest_first(
 
 
 def test_sync_state_round_trips_per_collection(warehouse: PostgresWarehouse) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     updated_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
 
     for collection in ("cycles", "heart_rate", "journal"):
@@ -953,7 +948,7 @@ def test_an_older_database_starts_its_mark_where_the_stored_readings_break_off(
     The runs after such an outage already recorded success, so their own time
     says nothing. The last heart-rate reading before a gap of a day or more does.
     """
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     last_before_the_hole = now - timedelta(days=20)
     _insert_heart_rate(
@@ -992,7 +987,7 @@ def test_an_older_database_starts_its_mark_where_the_stored_readings_break_off(
 def test_an_older_database_without_a_hole_starts_its_mark_at_the_newest_reading(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     _insert_heart_rate(warehouse, *(now - timedelta(hours=9 * step) for step in range(1, 11)))
     _seed_state_from_before_the_mark(warehouse, now=now)
@@ -1003,7 +998,7 @@ def test_an_older_database_without_a_hole_starts_its_mark_at_the_newest_reading(
 
 
 def test_stored_sleeps_are_listed_by_the_window_they_start_in(warehouse: PostgresWarehouse) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     start = datetime(2026, 8, 10, 3, tzinfo=UTC)
     warehouse.insert_whoop_private_sleeps(
         [
@@ -1032,7 +1027,7 @@ def test_stored_sleeps_are_listed_by_the_window_they_start_in(warehouse: Postgre
 def test_publishing_a_session_stores_it_and_fingerprints_the_refresh_token(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 8, 23, 12, tzinfo=UTC)
 
     assert warehouse.load_whoop_private_session(account=ACCOUNT) == {}
@@ -1062,7 +1057,7 @@ def test_publishing_a_session_stores_it_and_fingerprints_the_refresh_token(
 def test_publishing_a_session_repairs_a_rejected_one(warehouse: PostgresWarehouse) -> None:
     """A publish is a human repair action, so it always wins and clears state."""
 
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     warehouse.replace_whoop_private_session(
         account=ACCOUNT,
         access_token="dead",
@@ -1092,7 +1087,7 @@ def test_publishing_a_session_repairs_a_rejected_one(warehouse: PostgresWarehous
 
 
 def test_rotation_installs_the_new_credential(warehouse: PostgresWarehouse) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     _publish(warehouse, "refresh-1", "access-1")
 
     rotated = warehouse.rotate_whoop_private_session(
@@ -1123,7 +1118,7 @@ def test_a_rotation_from_a_superseded_token_adopts_the_winner(
     token is already superseded at WHOOP -- so it makes no change and adopts
     what it finds.
     """
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     _publish(warehouse, "refresh-1", "access-1")
 
     warehouse.rotate_whoop_private_session(
@@ -1161,7 +1156,7 @@ def test_concurrent_rotations_serialize_on_the_authority_lock(
     and the second UPDATE silently installs a credential the first already
     superseded. Same failure shape as the three public-WHOOP incidents.
     """
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     _publish(warehouse, "refresh-1", "access-1")
     first_holds_lock = Event()
     release_first = Event()
@@ -1205,7 +1200,7 @@ def test_concurrent_rotations_serialize_on_the_authority_lock(
 def test_rotation_without_a_published_session_fails_loudly(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     with pytest.raises(RuntimeError, match="publish-session"):
         warehouse.rotate_whoop_private_session(
             account=ACCOUNT,
@@ -1223,7 +1218,7 @@ def test_a_rotation_that_returns_no_refresh_token_is_rejected(
 ) -> None:
     """Storing an empty refresh token is how the source loses its credential."""
 
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     _publish(warehouse, "refresh-1", "access-1")
     with pytest.raises(ValueError):
         warehouse.rotate_whoop_private_session(
@@ -1244,7 +1239,7 @@ def test_absent_timestamps_are_the_epoch_not_null(warehouse: PostgresWarehouse) 
     absent: a cycle still running has no end_at, and a sleep with no computed
     optimal window has no optimal_sleep_start.
     """
-    _provision_whoop_private(warehouse)
+    provision_every_table(warehouse)
     synced_at = datetime(2026, 8, 23, 12, tzinfo=UTC)
     warehouse._command(
         "INSERT INTO @whoop_private_cycles (account, cycle_id, synced_at) VALUES (%s, %s, %s)",

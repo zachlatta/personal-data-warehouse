@@ -15,11 +15,11 @@ from personal_data_warehouse.postgres import _AI_CONVERSATION_EVENT_TABLES, Post
 from personal_data_warehouse.relations import physical_schema_name
 from personal_data_warehouse.warehouse_catalog import CATALOG
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
-from tests.test_schema_reorg_contract import _provision_everything
+from tests.warehouse_setup import provision_every_table
 
 
 def test_every_column_synonym_is_a_wrong_name_for_a_real_column(warehouse: PostgresWarehouse) -> None:  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     assert CATALOG.column_synonyms
     for logical_id, names in CATALOG.column_synonyms.items():
         obj = CATALOG.object(logical_id)
@@ -85,7 +85,7 @@ def test_a_look_alike_of_another_fact_is_not_suggested(logical_id: str, wrong: s
 
 
 def test_no_warehouse_relation_has_both_synced_at_and_ingested_at(warehouse: PostgresWarehouse) -> None:  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     rows = warehouse._query(
         """
         SELECT table_schema, table_name

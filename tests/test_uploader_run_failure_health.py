@@ -32,7 +32,7 @@ from personal_data_warehouse.schema import (
 )
 from tests.go_test_runner import compiled_go_binary
 from tests.test_marts_layering import _row, warehouse  # noqa: F401
-from tests.test_schema_reorg_contract import _provision_everything
+from tests.warehouse_setup import provision_every_table
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 
@@ -199,7 +199,7 @@ def test_a_device_whose_source_cannot_be_read_is_failing_until_a_run_reads_it(wa
         PDW_GOOGLE_RECORDER_STATE_DIR=state, VOICE_MEMOS_ACCOUNT="owner@example.com",
         VOICE_MEMOS_WRITEBACK_ENABLED="0",
     )
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
 
     def run() -> int:
         """One run of the wrapper; its post becomes the device's row, as the app makes it."""
@@ -226,7 +226,7 @@ def test_a_device_whose_source_cannot_be_read_is_failing_until_a_run_reads_it(wa
 
 def test_a_refused_argon_run_export_root_is_failing_until_it_can_be_read(warehouse, app, tmp_path):  # noqa: F811
     url, posts = app
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     home = tmp_path.resolve() / "examplename"
     exports = home / ".intelligence" / "antigravity-sessions"
     session = "intelligence-run-0a0a0a0a-1111-4222-8333-444444444444-5e55e55e-aaaa-4bbb-8ccc-dddddddddddd"
@@ -279,7 +279,7 @@ def test_a_refused_argon_run_export_root_is_failing_until_it_can_be_read(warehou
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_a_failed_run_is_failing_whatever_was_seen_before_and_a_success_clears_only_it(warehouse, source):  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     _beat(warehouse, source)
     assert _verdict(warehouse, source) == ("ok", CALM[source], "")
 
@@ -308,7 +308,7 @@ def test_a_failed_run_is_failing_whatever_was_seen_before_and_a_success_clears_o
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_a_working_device_does_not_hide_a_failed_one(warehouse, source):  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     for failed_ago, good_ago in ((timedelta(minutes=10), timedelta(0)), (timedelta(0), timedelta(minutes=10))):
         _beat(warehouse, source, "phone-a", ago=good_ago)
         _beat(warehouse, source, "phone-b", error=REFUSED, ago=failed_ago)
@@ -321,7 +321,7 @@ def test_a_working_device_does_not_hide_a_failed_one(warehouse, source):  # noqa
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_quiet_deferred_asleep_and_absent_devices_are_not_failures(warehouse, source):  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     # No device has reported: nothing says a run failed.
     status, detector, _reason = _verdict(warehouse, source)
     assert status != "failing" and detector != "failing"
@@ -335,7 +335,7 @@ def test_quiet_deferred_asleep_and_absent_devices_are_not_failures(warehouse, so
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_a_success_does_not_hide_a_recording_that_is_missing_or_late(warehouse, source):  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     if source in INVENTORY_VIEWS:
         # The device has a recording PDW does not.
         missing, words = dict(newest_ago=timedelta(minutes=20)), "has not landed"
@@ -354,7 +354,7 @@ def test_a_success_does_not_hide_a_recording_that_is_missing_or_late(warehouse, 
 
 @pytest.mark.parametrize("source", sorted(INVENTORY_VIEWS))
 def test_the_device_view_names_each_device_on_its_own(warehouse, source):  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     _beat(warehouse, source, "phone-a")
     _beat(warehouse, source, "phone-b", error=REFUSED)
     _beat(warehouse, source, "phone-c", ago=timedelta(hours=1), newest_ago=timedelta(hours=2))
@@ -368,7 +368,7 @@ def test_the_device_view_names_each_device_on_its_own(warehouse, source):  # noq
 
 
 def test_the_recording_sources_failures_move_no_other_source(warehouse):  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     others = ("browser_history", "claude_code", "mac_screenshots")
     for pipeline in (*SOURCES, *others):
         _beat(warehouse, pipeline)

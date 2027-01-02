@@ -15,15 +15,14 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
-from tests.test_collation_health import _provision_pipeline_health
 from tests.test_postgres_warehouse import (
-    _ensure_all_table_groups,
+    provision_every_table,
     _health_conversation_row,
     _poll_every_health_conversation,
     _slack_message_row,
     _sync_timeline,
 )
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.calendar_sync import RESYNCED_STATUS
 from personal_data_warehouse.pipeline_health import (
@@ -351,7 +350,7 @@ def test_whatsapp_pairing_required_is_surfaced_as_attention():
 
 
 def test_whatsapp_session_status_colours_the_pipeline_row(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.record_whatsapp_client_session_status(
         account="z@x.test", session_key="default", status="action_required",
@@ -381,7 +380,7 @@ def test_a_rejected_whatsapp_client_version_reads_failing_and_never_asks_for_pai
     Read as "needs pairing" it asks for a phone pairing that
     cannot work, so the row fails with its own reason instead.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     line = "Client outdated (405) connect failure (client version: 2.3000.1)"
     warehouse.record_whatsapp_client_session_status(
         account="z@x.test", session_key="default", status="failed",
@@ -402,7 +401,7 @@ def test_a_rejected_whatsapp_client_version_reads_failing_and_never_asks_for_pai
 def test_a_calendar_the_sync_resynced_on_its_own_reads_attention_with_the_reason(warehouse):
     """A sync token Google rejected or that skipped a change is recovered by a
     full resync; the alert is the pipeline row, not only a log line."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     epoch = datetime.fromtimestamp(0, tz=UTC)
     reason = f"full resync at {now.isoformat()}: sync token rejected by Google (HTTP 410 Gone)"
@@ -426,7 +425,7 @@ def test_a_calendar_the_sync_resynced_on_its_own_reads_attention_with_the_reason
 
 
 def test_the_calendar_newest_landed_lookup_reads_one_calendar(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     assert warehouse.load_calendar_newest_updated_at(account="z@x.test", calendar_id="primary") is None
     warehouse._command(
@@ -492,49 +491,9 @@ class _FakeWarehouse:
 # --- live schema + collector (Postgres) ---------------------------------------
 
 
-@provisions_template
-def _provision_every_table(wh: PostgresWarehouse) -> None:
-    wh.ensure_tables()
-    wh.ensure_calendar_tables()
-    wh.ensure_contacts_tables()
-    wh.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    wh.ensure_alice_voice_recordings_tables()
-    wh.ensure_apple_notes_tables()
-    wh.ensure_apple_messages_tables()
-    wh.ensure_whatsapp_tables()
-    wh.ensure_whatsapp_client_session_table()
-    wh.ensure_photos_tables()
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_claude_desktop_tables()
-    wh.ensure_agent_tables()
-    wh.ensure_slack_tables()
-    wh.ensure_upstream_mutation_tables()
-    wh.ensure_google_drive_source_tables()
-    wh.ensure_whoop_tables()
-    wh.ensure_whoop_private_tables()
-    wh.ensure_hacker_news_tables()
-    wh.ensure_github_tables()
-    wh.ensure_browser_history_tables()
-    wh.ensure_x_tables()
-    wh.ensure_android_notifications_tables()
-    wh.ensure_android_messages_tables()
-    wh.ensure_android_location_tables()
-    wh.ensure_android_screen_time_tables()
-    wh.ensure_openwhoop_tables()
-    wh.ensure_screen_timelapse_tables()
-    wh.ensure_plaid_tables()
-    wh.ensure_simplefin_tables()
-    wh.ensure_finance_tables()
-    wh.ensure_manual_finance_tables()
-    wh.ensure_receipt_tables()
-    wh.ensure_search_index_tables()
-    wh.ensure_timeline_tables()
-    wh.ensure_pipeline_health_tables()
-
-
 def test_declared_columns_exist_in_the_live_schema(warehouse):
     """Covers the raw-DDL tables the pure column test cannot check."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     live: dict[tuple[str, str], set[str]] = {}
     for schema, table, column in warehouse._query(
         """
@@ -558,7 +517,7 @@ def test_declared_columns_exist_in_the_live_schema(warehouse):
 
 
 def test_live_schema_has_no_unmonitored_tables(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     rows = warehouse._query(
         """
         SELECT table_schema, table_name
@@ -592,7 +551,7 @@ def test_ensure_pipeline_health_tables_is_idempotent(warehouse):
 
 
 def test_collector_writes_a_row_for_every_pipeline_and_table(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     pipelines, tables = PipelineHealthCollector(warehouse).run()
     assert {entry.pipeline for entry in pipelines} == {entry.id for entry in PIPELINES}
     assert {entry.table_id for entry in tables} == set(TABLE_PIPELINES)
@@ -630,7 +589,7 @@ def test_collector_writes_a_row_for_every_pipeline_and_table(warehouse):
 
 
 def test_collector_measures_real_writes_and_derives_status(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -675,7 +634,7 @@ def test_collector_measures_real_writes_and_derives_status(warehouse):
 
 
 def test_status_ladder_reports_lateness_staleness_and_failure(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     expected = pipeline("gmail").expected_data_interval
     assert expected is not None
@@ -722,7 +681,7 @@ def test_terminal_gone_state_rows_do_not_surface_as_failures(warehouse):
     # the terminal status 'gone', keeping the failure text as the reason. Those
     # rows are expected, closed-out facts: they must not count as failing and
     # their error text must not surface as the pipeline's current last_error.
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -757,7 +716,7 @@ def test_one_errored_scope_among_thousands_reads_attention_not_failing(warehouse
     # many-scope state table is `attention`; `failing` is reserved for an error
     # share of at least one percent, which on a one-row table (gmail, voice
     # transcription) or a four-row one (whoop) is still the very first error.
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     ok_rows = ",\n".join(
         f"('zrl', 'T1', 'conversation', 'C{i}', '', 'partial', 'ok', '', %s, 1)" for i in range(150)
@@ -805,7 +764,7 @@ def test_uploader_heartbeats_give_each_uploader_pipeline_its_own_run_status(ware
     uploader's runs keyed by (pipeline, device), and the StateSource scope
     filter is what keeps one uploader's success from greening another.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -851,7 +810,7 @@ def test_a_device_that_refuses_a_pdw_release_fails_the_heartbeat_row(warehouse):
     It clears when the device installs a release, and a device that stopped
     repeating its daily report is gone rather than stuck.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
 
     def row_after(status: str, error: str, ran_at: datetime):
@@ -898,7 +857,7 @@ def test_slack_users_reads_late_without_a_finished_users_walk(warehouse):
     assert entry.state is not None and entry.state.table == "slack_sync_state"
     assert (entry.state.scope_column, entry.state.scope_value) == ("object_type", SLACK_USER_LIST_PASS_STATE_TYPE)
 
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
 
     def stamp(object_type, at):
@@ -1006,8 +965,7 @@ def test_priority_mix_counts_each_sources_tiers_and_flags_unclassified(warehouse
     question answered from that source is wrong. It must read `failing` here,
     where the adapter row (which only knows about SQL errors) reads `ok`.
     """
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     for event_id, source, priority, hours_ago in (
         ("s1", "slack", "noise", 1),
         ("s2", "slack", "noise", 30),
@@ -1046,7 +1004,7 @@ def test_a_rejected_transcription_provider_call_reads_failing(warehouse):
     hours on 2026-08-27 while the transcription pipeline read green: the runs
     table recorded each rejection and nothing read it. The error row is the
     pipeline's state, and a later success overwrites it."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1077,7 +1035,7 @@ def test_an_impossible_recording_does_not_pin_transcription_to_failing(warehouse
     AssemblyAI balance outage arrived, and the StateSource that was added to
     catch that outage could not have caught it.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     for index, error in enumerate(
         (
@@ -1111,7 +1069,7 @@ def test_an_impossible_recording_does_not_pin_transcription_to_failing(warehouse
 
 def test_an_impossible_recording_is_still_terminal_and_never_retried(warehouse):
     """'rejected' must stay terminal, or the fix trades a red row for a retry loop."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1128,7 +1086,7 @@ def test_an_impossible_recording_is_still_terminal_and_never_retried(warehouse):
 
 def test_a_legacy_error_row_for_an_impossible_recording_is_reclassified(warehouse):
     """Rows written before 'rejected' existed must migrate, or the row stays red."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1194,7 +1152,7 @@ def test_a_dead_retryable_failure_ages_out_while_a_live_one_stays_red(warehouse)
     requested_at every run, so it stays inside the window; an error that has
     stopped being re-stamped is history, not state.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1251,7 +1209,7 @@ def test_only_a_history_state_source_ages_its_failures_out(warehouse):
 
 def test_a_stale_snapshot_reports_unknown_instead_of_stale_facts(warehouse):
     """The dashboard must distrust itself when the collector stops running."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     collector = PipelineHealthCollector(warehouse)
     old = datetime.now(tz=UTC) - timedelta(seconds=COLLECTOR_STALE_SECONDS * 2)
     pipelines, tables = collector.collect()
@@ -1265,7 +1223,7 @@ def test_a_stale_snapshot_reports_unknown_instead_of_stale_facts(warehouse):
 
 
 def test_collector_prunes_rows_for_retired_pipelines(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     collector = PipelineHealthCollector(warehouse)
     collector.run()
     warehouse._command(
@@ -1299,7 +1257,7 @@ def test_collector_skips_probes_it_cannot_afford(warehouse, monkeypatch):
     A skipped probe records why, so "no timestamp" on the dashboard is never
     mistaken for "no data".
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     monkeypatch.setattr(
         "personal_data_warehouse.pipeline_health.PROBE_MAX_UNINDEXED_BYTES", -1
     )
@@ -1319,7 +1277,7 @@ def test_read_only_query_role_can_read_the_marts_views(warehouse, query_login):
     The snapshot lives in ops, which the query role cannot read directly; the
     marts_ops views are the sanctioned surface.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     PipelineHealthCollector(warehouse).run()
     query_login(warehouse)
     connection = warehouse.read_only_connection()
@@ -1348,7 +1306,7 @@ def test_timeline_adapter_health_exposes_every_adapter_to_the_query_role(warehou
     """
     from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TimelineSyncEngine
 
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     PipelineHealthCollector(warehouse).run()
     TimelineSyncEngine(
         source_url=_postgres_url(),
@@ -1383,8 +1341,7 @@ def test_timeline_adapter_health_exposes_every_adapter_to_the_query_role(warehou
 def test_timeline_adapter_health_judges_ingest_lag_against_source_cadence(warehouse):
     """A watermark behind a newer source write must not still read ``ok``."""
 
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     PipelineHealthCollector(warehouse).run()
     now = datetime.now(tz=UTC)
     for adapter, table_id, age in (
@@ -1719,7 +1676,7 @@ def test_the_finance_ledger_event_interval_prevents_a_measured_false_positive():
 
 
 def test_collector_writes_a_row_for_every_marts_view(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _, _, marts = PipelineHealthCollector(warehouse).run_all()
     assert {view.view_id for view in marts} == set(mart_view_ids())
 
@@ -1749,7 +1706,7 @@ def test_mart_inputs_are_resolved_from_pg_depend_not_a_hardcoded_map(warehouse):
     ``marts_ai_conversations.events`` unions the six agent-source event tables;
     the resolver has to find all of them, including through intermediate views.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _, _, marts = PipelineHealthCollector(warehouse).run_all()
     by_id = {view.view_id: view for view in marts}
 
@@ -1776,7 +1733,7 @@ def test_a_stale_input_makes_the_mart_that_reads_it_stale(warehouse):
     -- with nothing anywhere saying so. pi itself is usage-driven now (its
     silence never escalates), so codex, which has a real data SLA, stands in.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     stale_by = pipeline("codex").expected_data_interval
     assert stale_by is not None
@@ -1803,7 +1760,7 @@ def test_a_stale_agent_source_reaches_the_sessions_mart_through_its_trigger_kept
     """marts_ai_conversations.sessions reads derived_ai_conversations.sessions,
     which triggers keep; pg_depend sees only that one table, so the mart is
     still judged on every agent source the triggers read."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     stale_by = pipeline("codex").expected_data_interval
     assert stale_by is not None
@@ -1832,7 +1789,7 @@ def test_declared_upstream_failure_attention_and_recovery_reach_the_mart(warehou
     The mart probe remains successful throughout: ``failing`` and ``attention``
     come from the declared Plaid input, not from a fabricated SQL probe error.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1899,7 +1856,7 @@ def test_declared_upstream_failure_attention_and_recovery_reach_the_mart(warehou
 
 
 def test_an_unrelated_failed_pipeline_does_not_colour_the_mart(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1926,7 +1883,7 @@ def test_an_unrelated_failed_pipeline_does_not_colour_the_mart(warehouse):
 
 
 def test_missing_declared_input_snapshot_is_unknown_not_accidentally_ok(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     PipelineHealthCollector(warehouse).run_all()
     warehouse._command("DELETE FROM @pipeline_health WHERE pipeline = 'plaid'")
 
@@ -1941,7 +1898,7 @@ def test_missing_declared_input_snapshot_is_unknown_not_accidentally_ok(warehous
 
 
 def test_manual_and_empty_input_states_remain_explicit_non_failures(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1984,7 +1941,7 @@ def test_manual_and_empty_input_states_remain_explicit_non_failures(warehouse):
 
 
 def test_mart_probe_failures_keep_their_own_severity_and_detail(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -2030,7 +1987,7 @@ def test_each_mart_input_is_judged_against_its_own_pipelines_sla(warehouse):
     permanently nominate whichever source is legitimately the quietest and
     never notice the one actually misbehaving.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     claude_interval = pipeline("claude_code").expected_data_interval
     codex_interval = pipeline("codex").expected_data_interval
@@ -2068,7 +2025,7 @@ def test_each_mart_input_is_judged_against_its_own_pipelines_sla(warehouse):
 
 
 def test_a_bounded_non_empty_probe_reports_empty_rather_than_hanging(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _, _, marts = PipelineHealthCollector(warehouse).run_all()
     probed = [
         view
@@ -2096,7 +2053,7 @@ def test_a_redefined_view_is_visible_as_definition_drift(warehouse):
     So the definition itself is what is watched: the hash changes and
     ``first_seen_at`` resets, which is the only signal such a change produces.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     collector = PipelineHealthCollector(warehouse)
     _, _, first = collector.run_all()
     before = {view.view_id: (view.definition_sha256, view.first_seen_at) for view in first}
@@ -2127,7 +2084,7 @@ def test_a_redefined_view_is_visible_as_definition_drift(warehouse):
 
 
 def test_a_stale_mart_snapshot_reports_unknown(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     collector = PipelineHealthCollector(warehouse)
     pipelines, tables = collector.collect()
     marts = collector.collect_marts(pipelines, tables)
@@ -2141,7 +2098,7 @@ def test_a_stale_mart_snapshot_reports_unknown(warehouse):
 
 
 def test_mart_health_is_readable_by_the_query_role(warehouse, query_login):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     PipelineHealthCollector(warehouse).run_all()
     query_login(warehouse)
     connection = warehouse.read_only_connection()
@@ -2158,7 +2115,7 @@ def test_mart_health_is_readable_by_the_query_role(warehouse, query_login):
 
 def test_event_lateness_escalates_but_a_measurement_gap_never_does(warehouse):
     """Judging ``newest_event_at`` must not turn "we did not look" into red."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     event_interval = pipeline("gmail").event_interval
     assert event_interval is not None
@@ -2213,7 +2170,7 @@ def test_an_unmeasured_event_column_is_not_reported_as_no_data(warehouse):
     and much quieter claim than "nothing has ever arrived", and it must never
     colour the pipeline late or stale.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     collector = PipelineHealthCollector(warehouse)
     pipelines, tables = collector.collect()
     drive = next(entry for entry in pipelines if entry.pipeline == "google_drive")
@@ -2248,7 +2205,7 @@ def test_a_mart_is_never_more_broken_than_the_pipelines_feeding_it(warehouse):
     through. Per-table detail lives in marts_ops.table_freshness, which is where
     a quiet table inside a healthy pipeline belongs.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     ledger = pipeline("finance_ledger")
     assert ledger.expected_data_interval is not None
@@ -2293,7 +2250,7 @@ def test_a_mart_is_never_more_broken_than_the_pipelines_feeding_it(warehouse):
 def test_mart_input_pipelines_are_recorded_alongside_the_tables(warehouse):
     """Both facts are stored: the tables are the pg_depend evidence and the
     drift signal, the pipelines are what gets judged."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _, _, marts = PipelineHealthCollector(warehouse).run_all()
     by_id = {view.view_id: view for view in marts}
     conversations = by_id["ai_conversation_events"]
@@ -2408,7 +2365,7 @@ def test_no_valid_backup_is_the_loudest_state_there_is(warehouse):
     what must NOT be allowed to redeem it: you cannot restore from WAL alone.
     """
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _backup_row(
         warehouse,
         backup_count=0,
@@ -2431,7 +2388,7 @@ def test_no_valid_backup_is_the_loudest_state_there_is(warehouse):
 def test_a_healthy_repository_reads_ok(warehouse):
     """Healthy means backups exist, WAL ships, AND a restore has been verified."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="20260826-120000F", rows=1, note="")
     assert warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]["status"] == "ok"
@@ -2442,7 +2399,7 @@ def test_a_failing_retention_is_attention_even_when_every_backup_succeeds(wareho
     retention policy is not what is on disk: 2.3 TiB and ~8 days of history
     on 2026-09-28 while this row read ok."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     _backup_row(
         warehouse,
         last_expire_at="now() - interval '2 hours'",
@@ -2463,7 +2420,7 @@ def test_a_newest_backup_that_copied_corrupt_pages_is_attention_and_names_the_cl
     this row read ok. Restoring the newest backup would restore the corruption;
     the row must say so, and name the newest backup that is clean."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     _backup_row(
         warehouse,
         last_backup_error=1,
@@ -2483,7 +2440,7 @@ def test_a_newest_backup_that_copied_corrupt_pages_is_attention_and_names_the_cl
 def test_no_clean_backup_at_all_is_failing(warehouse):
     """Every retained backup copied corrupt pages: nothing restores clean."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _backup_row(
         warehouse,
         last_backup_error=1,
@@ -2496,7 +2453,7 @@ def test_no_clean_backup_at_all_is_failing(warehouse):
 
 
 def test_a_clean_newest_backup_reads_ok_integrity(warehouse):
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="20260826-120000F", rows=1, note="")
     row = warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]
@@ -2507,7 +2464,7 @@ def test_a_clean_newest_backup_reads_ok_integrity(warehouse):
 def test_a_failing_loop_with_an_older_good_backup_is_attention_not_ok(warehouse):
     """Distinct from "no backup": the clock is running but the floor still holds."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _backup_row(warehouse, last_attempt_ok=0, last_error="incr backup failed")
     assert row["status"] == "attention"
 
@@ -2515,7 +2472,7 @@ def test_a_failing_loop_with_an_older_good_backup_is_attention_not_ok(warehouse)
 def test_stalled_wal_archiving_is_reported_even_with_a_recent_full(warehouse):
     """A backup is a floor, not a recovery point, once shipping stops."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _backup_row(warehouse, last_archived_at="now() - interval '6 hours'")
     assert row["status"] == "attention"
 
@@ -2526,7 +2483,7 @@ def test_a_stale_snapshot_reports_unknown_rather_than_stale_facts(warehouse):
     A row nobody has refreshed cannot testify that backups are fine.
     """
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _backup_row(warehouse, collected_at="now() - interval '30 days'")
     assert row["status"] == "unknown"
 
@@ -2546,7 +2503,7 @@ def test_a_fresh_daily_collation_snapshot_reads_ok_not_unknown(warehouse):
     it.
     """
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("DELETE FROM @collation_health")
     warehouse._command(
         """
@@ -2568,7 +2525,7 @@ def test_a_fresh_daily_collation_snapshot_reads_ok_not_unknown(warehouse):
 def test_a_genuinely_abandoned_collation_snapshot_still_reads_unknown(warehouse):
     """Loosening the window must not remove the self-distrust that motivates it."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("DELETE FROM @collation_health")
     warehouse._command(
         """
@@ -2593,7 +2550,7 @@ def test_a_backup_nobody_has_restored_reads_attention(warehouse):
     themselves are all good and this is the row saying "unverified".
     """
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _backup_row(warehouse)
     assert row["status"] == "attention"
     assert row["restore_status"] == "never"
@@ -2601,7 +2558,7 @@ def test_a_backup_nobody_has_restored_reads_attention(warehouse):
 
 
 def test_a_recorded_restore_drill_makes_the_row_ok(warehouse):
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(
         stanza="pdw",
@@ -2622,7 +2579,7 @@ def test_a_recorded_restore_drill_makes_the_row_ok(warehouse):
 def test_a_stale_restore_drill_reads_attention_again(warehouse):
     """Weekly fulls and a monthly drill: 45 days is one missed month plus margin."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     _backup_row(warehouse)
     warehouse.record_pgbackrest_restore_drill(
         stanza="pdw",
@@ -2639,7 +2596,7 @@ def test_a_stale_restore_drill_reads_attention_again(warehouse):
 def test_a_restore_drill_never_stands_in_for_a_backup_report(warehouse):
     """A drill recorded before the loop has reported must not read ok."""
 
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("DELETE FROM @pgbackrest_health")
     warehouse.record_pgbackrest_restore_drill(stanza="pdw", label="x", rows=1, note="")
     row = warehouse._query_dicts("SELECT * FROM @marts_pgbackrest_health")[0]
@@ -2647,7 +2604,7 @@ def test_a_restore_drill_never_stands_in_for_a_backup_report(warehouse):
 
 
 def test_a_restore_drill_must_carry_a_label_and_a_count(warehouse):
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     with pytest.raises(ValueError):
         warehouse.record_pgbackrest_restore_drill(stanza="pdw", label=" ", rows=1, note="")
     with pytest.raises(ValueError):
@@ -2702,7 +2659,7 @@ def test_receipt_heartbeat_reads_only_the_receipt_agents_runs():
 def test_a_failed_voice_memo_enrichment_reads_failing(warehouse):
     """The enrichment row IS the pass's state: a failed agent run lands as
     status='error' with the exception text, and a later success overwrites it."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -2731,7 +2688,7 @@ def test_a_failed_receipt_agent_run_reads_failing_and_other_agents_do_not(wareho
     shared table must not colour the receipt row."""
     from personal_data_warehouse.receipt_enrichment import RECEIPT_AGENT_TASK_TYPE
 
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     for run_id, task_type, status, error in (
         ("run-other", "gmail_attachment_enrichment", "error", "vision model timed out"),
@@ -2782,7 +2739,7 @@ def test_receipt_health_reports_only_the_latest_outcome_for_the_same_work(wareho
     """
     from personal_data_warehouse.receipt_enrichment import RECEIPT_AGENT_TASK_TYPE
 
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
 
     def insert_run(
@@ -2937,7 +2894,7 @@ def test_a_refused_receipt_model_shows_until_another_model_does_the_same_work(wa
     from personal_data_warehouse.agent_runner import AgentRunRequest, AgentRunResult, agent_run_row
     from personal_data_warehouse.receipt_enrichment import RECEIPT_AGENT_TASK_TYPE
 
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     started_at = datetime.now(tz=UTC) - timedelta(hours=5)
 
     def attempt(minute: int, subject_id: str, *, model: str, prompt: str = "p", error: str = "") -> dict:
@@ -3034,7 +2991,7 @@ def _seed_search_benchmark_run(warehouse, **over):
     ],
 )
 def test_search_benchmark_view_judges_host_saturation(warehouse, over, expected):
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _seed_search_benchmark_run(warehouse, **over)
     assert row["saturation"] == expected
     assert row["cpu_count"] == over.get("cpu_count", 28)
@@ -3147,7 +3104,7 @@ def test_health_view_pipelines_read_their_own_verdict():
 
 
 def test_a_failing_search_health_component_fails_the_search_index_pipeline(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command("DELETE FROM @search_health")
     warehouse._command(
@@ -3241,7 +3198,7 @@ def _pi_row(warehouse) -> dict:
 
 
 def test_a_usage_driven_source_quiet_for_100_days_with_a_fresh_heartbeat_reads_ok(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_pi(warehouse, written_ago=timedelta(days=100), heartbeat_ago=timedelta(minutes=5))
     PipelineHealthCollector(warehouse).run_all()
 
@@ -3254,7 +3211,7 @@ def test_a_usage_driven_source_quiet_for_100_days_with_a_fresh_heartbeat_reads_o
 
 
 def test_a_usage_driven_source_with_a_stale_heartbeat_reads_stale(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_pi(warehouse, written_ago=timedelta(days=100), heartbeat_ago=timedelta(hours=5))
     PipelineHealthCollector(warehouse).run_all()
 
@@ -3304,7 +3261,7 @@ def _seed_apple_voice_memos(warehouse, *, written_ago: timedelta, heartbeat_ago:
 def test_a_quiet_mac_voice_memos_library_is_ok_while_its_uploader_runs_clean(
     warehouse, heartbeat_ago, heartbeat_status, expected
 ):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_apple_voice_memos(
         warehouse, written_ago=timedelta(days=21), heartbeat_ago=heartbeat_ago, status=heartbeat_status
     )
@@ -3330,7 +3287,7 @@ def test_a_quiet_mac_voice_memos_library_is_ok_while_its_uploader_runs_clean(
 def test_voice_memo_continuity_is_judged_by_its_run_not_by_how_often_zach_records(
     warehouse, heartbeat_ago, heartbeat_ok, expected
 ):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
     warehouse._command(
@@ -3405,7 +3362,7 @@ def _search_requests_row(warehouse) -> dict:
 def test_search_requests_pipeline_is_judged_by_the_writer_heartbeat_not_by_traffic(
     warehouse, status, ticked_ago, error, dropped, expected_status, expected_run_status
 ):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_search_timing_heartbeat(
         warehouse, status=status, ticked_ago=ticked_ago, error=error, dropped=dropped
     )
@@ -3426,7 +3383,7 @@ def test_a_replaced_containers_error_tick_does_not_pin_search_requests_red(wareh
     StateSource counts every error row in its table and never ages one out, so
     a row per container would leave a deploy's last error behind forever.
     """
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_search_timing_heartbeat(
         warehouse, status="error", ticked_ago=timedelta(minutes=12), error="connection reset"
     )
@@ -3438,7 +3395,7 @@ def test_a_replaced_containers_error_tick_does_not_pin_search_requests_red(wareh
 
 
 def test_search_request_timings_are_pruned_after_thirty_days(warehouse):
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -3460,7 +3417,7 @@ def test_search_request_timings_are_pruned_after_thirty_days(warehouse):
 
 def test_a_search_timing_row_defaults_unmeasured_legs_and_pressure_to_minus_one(warehouse):
     """0 ms reads as an instant leg and 0 pressure as an idle host; absent is -1."""
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @search_request_timings (occurred_at, request_id, mode, duration_ms)"
         " VALUES (now(), 'keyword-1', 'keyword', 300)"
@@ -3480,7 +3437,7 @@ def test_a_search_timing_row_defaults_unmeasured_legs_and_pressure_to_minus_one(
 
 
 def test_a_mart_reading_a_quiet_usage_driven_source_is_not_coloured_by_it(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _seed_pi(warehouse, written_ago=timedelta(days=100), heartbeat_ago=timedelta(minutes=5))
     # A healthy escalating input beside it, so the mart has something current.
@@ -3527,7 +3484,7 @@ def test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval
     """
     from personal_data_warehouse.postgres import SLACK_DM_LANDING_LATE_P95_SECONDS
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     conversations = {
@@ -3629,7 +3586,7 @@ def test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval
 
 
 def test_benchmark_slow_p90_grades_attention_and_idle(warehouse):
-    _provision_pipeline_health(warehouse)
+    provision_every_table(warehouse)
     row = _seed_search_benchmark_run(warehouse, latency_p50_ms=900, latency_p90_ms=2001)
     assert row['status'] == 'attention'
     assert row['saturation'] == 'idle'
@@ -3689,7 +3646,7 @@ def _screen_timelapse_health_row(warehouse) -> dict:
 
 
 def test_screen_timelapse_reads_attention_when_an_active_phone_sends_no_frames_for_six_hours(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     # crobat is fresh, so table-level max(captured_at) and max(ingested_at) are 5 min old.
     _seed_screen_timelapse_frame(warehouse, "crobat", captured_ago=timedelta(minutes=5))
     _seed_screen_timelapse_heartbeat(warehouse, "crobat", ran_ago=timedelta(minutes=2))
@@ -3708,7 +3665,7 @@ def test_screen_timelapse_reads_attention_when_an_active_phone_sends_no_frames_f
 
 
 def test_screen_timelapse_reads_attention_when_an_active_mac_sends_no_frames_past_four_days(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     # pichu is fresh, while crobat sent frames 5 days ago (inside 7d lookback, past 4d silence).
     _seed_screen_timelapse_frame(warehouse, "pichu", captured_ago=timedelta(minutes=5))
     _seed_screen_timelapse_heartbeat(warehouse, "pichu", ran_ago=timedelta(minutes=2))
@@ -3724,7 +3681,7 @@ def test_screen_timelapse_reads_attention_when_an_active_mac_sends_no_frames_pas
 
 
 def test_screen_timelapse_stays_ok_for_three_day_old_retired_device_and_weekend_mac(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     # crobat had a 2.5-day weekend away (inside the 4-day late threshold).
     _seed_screen_timelapse_frame(warehouse, "crobat", captured_ago=timedelta(hours=60))
     _seed_screen_timelapse_heartbeat(warehouse, "crobat", ran_ago=timedelta(minutes=2))
@@ -3743,7 +3700,7 @@ def test_screen_timelapse_stays_ok_for_three_day_old_retired_device_and_weekend_
 
 
 def test_screen_timelapse_stays_ok_when_intermittent_kindle_is_unread_past_four_days(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_screen_timelapse_frame(warehouse, "crobat", captured_ago=timedelta(minutes=5))
     _seed_screen_timelapse_heartbeat(warehouse, "crobat", ran_ago=timedelta(minutes=2))
     # kindle sent a frame 5 days ago (inside 7d lookback, past 4d silence), but is intermittent.
@@ -3758,7 +3715,7 @@ def test_screen_timelapse_stays_ok_when_intermittent_kindle_is_unread_past_four_
 
 
 def test_location_recent_upload_does_not_hide_old_measurement(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(UTC)
     warehouse.insert_android_location_samples([dict(
         account="test@example.test", device="testphone", sample_id="stale-fix",
@@ -3815,7 +3772,7 @@ def _android_notifications_health(warehouse) -> dict:
 
 
 def test_a_system_log_reader_silent_for_six_hours_is_failing_while_the_listener_still_writes(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_android_phone(warehouse, reader_ago=timedelta(hours=6))
     row = _android_notifications_health(warehouse)
     # Everything the row judged before is green: only the reader's own rows tell.
@@ -3828,20 +3785,20 @@ def test_a_silent_reader_reads_red_within_six_hours_even_between_two_collections
     from personal_data_warehouse.pipeline_health import ANDROID_SYSTEM_LOG_SILENT_AFTER
 
     assert ANDROID_SYSTEM_LOG_SILENT_AFTER + timedelta(minutes=30) <= timedelta(hours=6)
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_android_phone(warehouse, reader_ago=timedelta(hours=5, minutes=30))
     assert _android_notifications_health(warehouse)["status"] == "failing"
 
 
 def test_a_four_hour_quiet_night_is_ok(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_android_phone(warehouse, reader_ago=timedelta(hours=4), listener_ago=timedelta(hours=4))
     row = _android_notifications_health(warehouse)
     assert (row["status"], row["last_error"]) == ("ok", None)
 
 
 def test_a_phone_that_is_off_reads_as_its_uploader_late_and_then_is_given_one_collection_to_catch_up(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     off = timedelta(hours=7)
     _seed_android_phone(warehouse, reader_ago=off, listener_ago=off, uploader_ago=off)
     row = _android_notifications_health(warehouse)
@@ -3856,7 +3813,7 @@ def test_a_phone_that_is_off_reads_as_its_uploader_late_and_then_is_given_one_co
 
 
 def test_a_late_or_failing_uploader_is_not_blamed_on_the_reader(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_android_phone(
         warehouse, reader_ago=timedelta(hours=6), listener_ago=timedelta(hours=6), uploader_ago=timedelta(minutes=70)
     )
@@ -3872,7 +3829,7 @@ def test_a_late_or_failing_uploader_is_not_blamed_on_the_reader(warehouse):
 
 
 def test_a_silent_reader_is_named_beside_an_unknown_line_shape(warehouse):
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     _seed_android_phone(warehouse, reader_ago=timedelta(hours=6), ingest_error="unknown shape")
     row = _android_notifications_health(warehouse)
     assert "system-log reader" in row["last_error"] and "unknown shape" in row["last_error"]

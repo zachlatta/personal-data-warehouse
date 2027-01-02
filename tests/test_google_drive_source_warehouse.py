@@ -7,7 +7,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import TimelineSyncEngine
@@ -33,42 +33,6 @@ def warehouse():
         yield wh
     finally:
         cleanup_test_warehouse(wh)
-
-
-@provisions_template
-def _ensure_all_table_groups(wh: PostgresWarehouse) -> None:
-    # search_text() is only (re)created once every source table it reads exists,
-    # so building the full set is required to test the function.
-    wh.ensure_tables()
-    wh.ensure_calendar_tables()
-    wh.ensure_contacts_tables()
-    wh.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    wh.ensure_apple_notes_tables()
-    wh.ensure_apple_messages_tables()
-    wh.ensure_whatsapp_tables()
-    wh.ensure_photos_tables()
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_slack_tables()
-    wh.ensure_upstream_mutation_tables()
-    wh.ensure_google_drive_source_tables()
-    wh.ensure_whoop_tables()
-    wh.ensure_whoop_private_tables()
-    wh.ensure_hacker_news_tables()
-    wh.ensure_github_tables()
-    wh.ensure_browser_history_tables()
-    wh.ensure_x_tables()
-    wh.ensure_android_notifications_tables()
-    wh.ensure_android_messages_tables()
-    wh.ensure_android_location_tables()
-    wh.ensure_android_screen_time_tables()
-    wh.ensure_openwhoop_tables()
-    wh.ensure_screen_timelapse_tables()
-    wh.ensure_plaid_tables()
-    wh.ensure_simplefin_tables()
-    wh.ensure_finance_tables()
-    wh.ensure_manual_finance_tables()
-    wh.ensure_alice_voice_recordings_tables()
-    wh.ensure_timeline_tables()
 
 
 def _sync_timeline(warehouse: PostgresWarehouse) -> None:
@@ -157,7 +121,7 @@ def test_ensure_creates_tables(warehouse):
 
 def test_files_and_text_surface_in_search_text(warehouse):
     _require_pg_textsearch(warehouse)
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_google_drive_files([_file_row()])
     warehouse.insert_google_drive_file_texts([_text_row()])
     _sync_timeline(warehouse)
@@ -177,7 +141,7 @@ def test_files_and_text_surface_in_search_text(warehouse):
 
 def test_excluded_and_trashed_files_hidden_from_search(warehouse):
     _require_pg_textsearch(warehouse)
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_google_drive_files(
         [
             _file_row(file_id="ex1", name="excluded doc", is_excluded=1, exclude_reason="pdw_transport_folder"),

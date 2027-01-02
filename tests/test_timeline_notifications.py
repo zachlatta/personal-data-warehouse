@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from personal_data_warehouse.postgres import POSTGRES_INDEXES
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse, provision_timeline
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.warehouse_setup import provision_every_table
 
 
 pytestmark = pytest.mark.local_integration
@@ -26,7 +27,7 @@ def test_the_slack_notification_image_lookup_is_served_by_an_index() -> None:
 def warehouse():
     wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
     try:
-        provision_timeline(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)
@@ -103,7 +104,7 @@ PUSH_DEVICES_BEFORE_CAPABILITIES = """CREATE TABLE {table} (
 def test_ensure_adds_capabilities_to_a_push_device_table_created_before_it(warehouse):
     wh = warehouse
     table = wh.sql_relation("push_devices")
-    wh._command(f"CREATE SCHEMA IF NOT EXISTS {table.rsplit('.', 1)[0]}")
+    wh._command("DROP TABLE @push_devices")
     wh._command(PUSH_DEVICES_BEFORE_CAPABILITIES.format(table=table))
     wh._command("INSERT INTO @push_devices (expo_push_token, platform) VALUES ('ExponentPushToken[old]', 'android')")
     wh.ensure_upstream_mutation_tables()
@@ -114,7 +115,7 @@ def test_ensure_adds_capabilities_to_a_push_device_table_created_before_it(wareh
 def test_go_push_registry_upgrades_and_replaces_capabilities(warehouse):
     wh = warehouse
     table = wh.sql_relation("push_devices")
-    wh._command(f"CREATE SCHEMA IF NOT EXISTS {table.rsplit('.', 1)[0]}")
+    wh._command("DROP TABLE @push_devices")
     wh._command(PUSH_DEVICES_BEFORE_CAPABILITIES.format(table=table))
     env = dict(os.environ, PDW_PUSH_TEST_URL=os.environ["POSTGRES_DATABASE_URL"], PDW_PUSH_TEST_TABLE=table)
     from tests.go_test_runner import run_go_test

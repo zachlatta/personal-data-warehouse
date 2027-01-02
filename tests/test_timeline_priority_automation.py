@@ -11,11 +11,12 @@ from personal_data_warehouse.timeline import (
     adapter_by_name,
     adapter_definition_signature,
 )
-from tests.test_timeline import _NOW, _engine as _timeline_engine, _ensure_all_source_tables, _postgres_url, warehouse
+from tests.test_timeline import _NOW, _engine as _timeline_engine, _postgres_url, warehouse
+from tests.warehouse_setup import provision_every_table
 
 
 def _engine(warehouse, **kwargs):
-    # All priority cases call _ensure_all_source_tables first. Repeating
+    # All priority cases call provision_every_table first. Repeating
     # timeline DDL here would also invalidate the worker's reusable clone.
     engine = _timeline_engine(warehouse, **kwargs)
     if engine._dest_conn is None:
@@ -24,7 +25,7 @@ def _engine(warehouse, **kwargs):
 
 
 def test_priority_engine_reuses_provisioned_destination(warehouse, monkeypatch):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
 
     def redundant_setup(self):
         pytest.fail("priority tests already provisioned the timeline")
@@ -78,7 +79,7 @@ def test_priority_engine_reuses_provisioned_destination(warehouse, monkeypatch):
 def test_dispatch_and_schedule_envelopes_keep_the_whole_session_background(
     warehouse, prompt
 ):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for seq, text in enumerate(
         (prompt, "Please also check the latest fictional item.")
     ):
@@ -107,7 +108,7 @@ def test_dispatch_and_schedule_envelopes_keep_the_whole_session_background(
 
 @pytest.mark.parametrize("cwd", ["/tmp", "/private/tmp"])
 def test_temporary_root_helper_needs_no_entrypoint_or_branch(warehouse, cwd):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @argon_events (source,session_id,event_uuid,seq,occurred_at,role,text,cwd,ingested_at) "
         "VALUES ('argon','helper','turn',0,%s,'user','Inspect the fictional shell helper output.',%s,%s)",
@@ -165,7 +166,7 @@ def test_codex_instructions_preamble_is_never_the_sessions_prompt(warehouse, pre
     became the session's first prompt: 5 sessions and their preamble turns
     read `self` in one morning while their real opener was an orchestrator's.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for session, opener in (
         ("human", "pull latest from main and keep going"),
         ("dispatched", '<paseo-system kind="agent-message">Do the step.</paseo-system>'),
@@ -189,7 +190,7 @@ def test_codex_instructions_preamble_is_never_the_sessions_prompt(warehouse, pre
 
 def test_a_session_started_from_a_scratch_directory_is_machinery(warehouse):
     """A probe an agent launches from its worktree's scratch folder is not Zach's."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,role,text,cwd,entrypoint,ingested_at) "
         "VALUES ('claude_code','probe','t0',0,%s,'user',"
@@ -229,7 +230,7 @@ def test_recurring_prompt_evidence_that_arrives_later_demotes_the_first_runs(war
     stayed `self` while the rest were `background`. The refresh window
     re-walks recent `self` sessions and turns, so they converge.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     prompt = "Read the fictional state file first, then do one pass of the hourly mute job."
 
@@ -275,7 +276,7 @@ def test_a_rewalk_classifies_turns_after_their_sessions(warehouse, changed):
     turn before the session walk has re-classified its session; the turn then
     keeps the stale tier forever once it is outside the refresh window.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     old = now - timedelta(days=40)
     prompt = "Read the fictional state file first, then do one pass of the hourly mute job."
@@ -345,7 +346,7 @@ def test_agent_refresh_rewalks_only_recent_self_rows():
 
 
 def test_review_harness_turns_do_not_demote_the_human_session(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     messages = [
         "Help me understand this fictional algorithm.",
         "A reviewer (a different agent) requested changes to your plan (round 2 of 3). Read the notes.",
@@ -388,7 +389,7 @@ def test_review_harness_turns_do_not_demote_the_human_session(warehouse):
 
 
 def test_daily_schedule_normalizes_worktree_slugs_and_daylight_saving(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for i, occurred in enumerate(
         (
             datetime(2026, 10, 31, 8, tzinfo=UTC),
@@ -610,7 +611,7 @@ def test_daily_schedule_normalizes_worktree_slugs_and_daylight_saving(warehouse)
 def test_delegated_roles_and_probes_preserve_human_requests(
     warehouse, source, cwd, prompt, expected
 ):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         f"INSERT INTO @{source}_events (source,session_id,event_uuid,seq,occurred_at,role,text,cwd,ingested_at) "
         "VALUES (%s,'role-test','opener',0,%s,'user',%s,%s,%s)",
@@ -640,7 +641,7 @@ def test_delegated_roles_and_probes_preserve_human_requests(
 
 
 def test_agent_sender_envelope_only_demotes_the_injected_turn(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for seq, text in enumerate(
         (
             "Help me understand this algorithm.",
@@ -674,7 +675,7 @@ def test_agent_sender_envelope_only_demotes_the_injected_turn(warehouse):
 
 
 def test_numbered_email_cohort_is_bulk_but_individual_replies_are_self(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for prefix, subject in (
         ("sequence", "Example course - week 2 of 6"),
         ("quotes", "Request for a quote"),
@@ -733,7 +734,7 @@ def test_a_session_another_session_launched_is_background_whatever_it_says(wareh
     2026-11-29). A resumed or compacted session carries the same meta row with
     another `via`, and is still his.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     sessions = [
         ("spawned-hi", "subprocess", "hi"),
         ("spawned-task", "subprocess", "Build a small Python CLI, wordfreq.py, that prints the top words."),
@@ -785,7 +786,7 @@ def test_a_session_another_session_launched_is_background_whatever_it_says(wareh
 @pytest.mark.parametrize("prompt", ["reply with just: ok", "Reply with just the word OK."])
 def test_a_fixed_reply_probe_is_background(warehouse, prompt):
     """`Reply with just: ok` is a liveness probe, like `Reply with exactly`."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
         "role,text,cwd,entrypoint,ingested_at) "
@@ -810,7 +811,7 @@ def test_support_desk_mail_is_direct_only_in_a_thread_zach_is_in(warehouse):
     `system@` is machine mail and sits with the automated senders; no-reply
     never reaches `direct` at all.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     me = "me@example.test"
     rows = [
         # (message_id, thread, minutes after _NOW, from, subject)
@@ -890,7 +891,7 @@ def test_a_short_code_or_toll_free_text_alert_is_noise(warehouse, title, expecte
 def _alert_priority(warehouse, *, title, package_name="com.google.android.apps.messaging",
                     app_label="Messages", channel_id="messages", category="msg",
                     text="Your code is 123456"):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     when = _NOW - timedelta(minutes=5)
     warehouse.insert_android_notification_events([{
         "account": "me@example.test", "device": "testphone", "event_id": "n1",
@@ -939,7 +940,7 @@ def test_agent_app_and_service_text_alerts_are_not_direct(warehouse, alert, expe
 def test_a_service_that_texts_from_a_long_number_is_noise_in_both_message_adapters(warehouse):
     """Zach answers the HCB bot with receipt photos, so the one-way-broadcast
     rule (no replies) cannot see it; the saved contact name is the evidence."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     service, person = "+15550000077", "+15550000088"
     warehouse._command(
         """
@@ -1035,7 +1036,7 @@ def test_machine_mail_that_would_read_direct_is_demoted(warehouse):
     The rule only takes rows off `direct`; mail that was cc or noise stays put,
     and a person writing to him, including on a list he answered, stays direct.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     me = "me@example.test"
     rows = [
         # (message_id, thread, minutes after _NOW, from, subject, payload headers)
@@ -1126,7 +1127,7 @@ def test_a_banner_text_from_an_unsaved_number_he_never_answered_is_noise(warehou
     from an ordinary long number (sampled 2026-12-02). An unsaved sender, a
     "Name : " banner and no reply from Zach in that chat is a service; a reply
     makes it a conversation, and a person's ordinary first text stays direct."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
 
     def text(key, sender, body, *, from_me=0, name=""):
         return {
@@ -1186,7 +1187,7 @@ def test_a_banner_text_from_an_unsaved_number_he_never_answered_is_noise(warehou
     ],
 )
 def test_agent_spawned_and_scheduled_sessions_are_not_self(warehouse, entrypoint, prompt, expected):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
         "role,text,cwd,entrypoint,ingested_at) "
@@ -1215,7 +1216,7 @@ def test_an_ongoing_status_alert_is_a_system_notice(warehouse):
     """Navigation and playback alerts are status indicators, not the
     warehouse's machinery: `background` is where agents look for prior agent
     work, so they were moved to `noise` (labeled 2026-12-02)."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _alert_priority(warehouse, title="0.3 mi · Turn left", package_name="com.google.android.apps.maps",
                     app_label="Maps", channel_id="navigation", category="navigation")
     warehouse._command("UPDATE @android_notification_events SET is_ongoing = 1")
@@ -1230,7 +1231,7 @@ def test_an_ongoing_status_alert_is_a_system_notice(warehouse):
 
 
 def test_a_code_or_opt_out_text_from_an_unsaved_number_is_noise(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
 
     def text(key, sender, body, name=""):
         return {
@@ -1265,7 +1266,7 @@ def test_a_chat_with_his_own_address_is_machinery(warehouse):
     """Agents test message delivery by texting Zach's own address; both sides
     of that chat read as Zach (labeled 2026-12-02), and neither is his act or
     a person reaching him."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for handle, address, chat in (("h-own", "z@x.test", "c-own"), ("h-friend", "+15550000301", "c-friend")):
         warehouse._command(
             "INSERT INTO @apple_message_handles (account, handle_id, address) VALUES ('z@x.test', %s, %s)",
@@ -1300,7 +1301,7 @@ def test_a_chat_with_his_own_address_is_machinery(warehouse):
 
 
 def test_an_invitation_address_is_an_automated_invite(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @calendar_events (account, calendar_id, event_id, summary, organizer_email, "
         "start_at, status, attendees_json, synced_at, sync_version) "
@@ -1346,7 +1347,7 @@ def test_the_turn_that_delivers_zachs_own_email_to_an_agent_is_self(warehouse, s
     """An email Zach writes to his agents is his act (the rule keeps only what
     agents start off `self`). The dispatcher's envelope keeps the session
     `background`; the one turn carrying his email is `self` and flagged."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
         "role,text,cwd,entrypoint,ingested_at) "
@@ -1470,7 +1471,7 @@ def test_the_turn_that_delivers_zachs_own_email_to_an_agent_is_self(warehouse, s
 def test_workflow_and_agent_relay_sessions_classify_as_background(warehouse, session_id, opening, expected):
     """Paseo/Factory workflow sessions and T3 Code agent relays must land on
     background deterministically, while ordinary human prompts stay self."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,"
         "role,text,cwd,entrypoint,ingested_at) "
@@ -1486,7 +1487,7 @@ def test_workflow_and_agent_relay_sessions_classify_as_background(warehouse, ses
 def test_android_notification_filters_telegram_system_rbm_bots_and_slack_bots(warehouse):
     """Telegram generic placeholders and RCS business-messaging bots (@rbm.goog)
     are noise, Slack (bot) alerts are cc relays, and real person DMs stay direct."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     rows = [
         ("tg-sys", "org.telegram.messenger", "Telegram", "msg", "Telegram", "New message"),
         ("tg-human", "org.telegram.messenger", "Telegram", "msg", "Alex Example", "Message"),
@@ -1516,7 +1517,7 @@ def test_android_notification_filters_telegram_system_rbm_bots_and_slack_bots(wa
 def test_gmail_keeps_hotel_bills_and_notification_subdomains_out_of_direct(warehouse):
     """Notification/messaging subdomains, hotel guest bills, and *reservations@
     inboxes must not leak into direct, while ordinary personal mail stays direct."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     rows = [
         ("m-notif", "t-notif", "billing@notification.example.com", "Payment request", "Your invoice is ready"),
         ("m-msg", "t-msg", "messenger@messaging.example.com", "Receipt from Cafe", "Receipt for $3.12"),
@@ -1552,7 +1553,7 @@ def test_an_email_run_wrapper_is_background_unless_it_delivers_a_new_email_from_
     """An email-run wrapper in an Antigravity (argon) session is machinery, but
     the email it delivers first is still Zach's act: the turn is self and the
     session stays background. A wrapper with no new email stays background."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     quoted_mail = (
         "An email was received at zrl-bot@example.test.\n"
         "This is run 00000000-1111-2222-3333-444444444444 of the workflow \u201cZach Email Task\u201d.\n\n"
@@ -1681,7 +1682,7 @@ def test_each_email_from_zach_is_self_once_however_often_it_is_delivered(warehou
     """One Gmail message is one act. The first turn that delivers it is self;
     a redelivery, a continuation that carries it again and a copy of the
     session under another provider are not further acts of his."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         ("first", 10, _delivery("aa01", opener=_FOLLOW_UP_WRAPPER), {}),
         ("again", 20, _delivery("aa01"), {}),
@@ -1711,7 +1712,7 @@ def test_each_email_from_zach_is_self_once_however_often_it_is_delivered(warehou
 def test_a_copy_that_lands_first_gives_way_to_the_earlier_delivery(warehouse):
     """Uploads arrive out of order. When the earlier delivery lands after a
     later one, the refresh of recent self turns moves the act to it."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         ("second", 20, _delivery("bb01"), {"occurred_at": now, "ingested_at": now}),
@@ -1731,7 +1732,7 @@ def test_a_copy_that_lands_first_gives_way_to_the_earlier_delivery(warehouse):
 def test_text_that_only_quotes_zachs_email_is_not_a_delivery(warehouse):
     """The sender line proves nothing by itself: the dispatcher's own label
     must introduce the mail headers, in a turn the dispatcher sent."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     quoted = _delivery("cc01").split("What started it:")[1]
     agent_tag = '\n<paseo-message kind="agent-message" message-id="00000000-0000-0000-0000-000000000001"/>'
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
@@ -1787,7 +1788,7 @@ def test_an_email_is_his_only_from_an_address_that_started_his_own_workflow(ware
     """Zach's address is the one whose email starts the workflow that serves him
     alone. His follow-ups count by it, with or without a display name; nobody
     else's email does, whatever it says about itself."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         # An address proven later was his all along.
         ("before-his-workflow", 5, _follow_up("dd00"), {}),
@@ -1809,7 +1810,7 @@ def test_an_email_is_his_only_from_an_address_that_started_his_own_workflow(ware
 def test_an_email_that_quotes_an_older_footer_is_a_new_email(warehouse):
     """The footer follows the body. A Gmail id in the body is one the email talks
     about, in a sentence or as a whole pasted footer, not the one delivered."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         ("older", 10, _delivery("ab01"), {}),
         ("mentions", 20, _delivery("ab02", body="See Gmail message ab01 in thread 1d2e3f please."), {}),
@@ -1833,7 +1834,7 @@ def two_emails(first, second):
 def test_a_turn_that_delivers_two_emails_is_first_with_both(warehouse):
     """One turn is one row, but each email in it is an act: a later delivery of
     either is a repeat, and one already delivered does not bury a new one."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         ("both", 10, two_emails("ba01", "ba02"), {}),
         ("second-again", 20, _follow_up("ba02"), {}),
@@ -1854,7 +1855,7 @@ def test_the_email_delivery_upgrade_re_sorts_only_turns_that_mention_a_gmail_mes
     """The rule can only move turns naming a Gmail message, so upgrading walks
     those and leaves the other millions of turns alone. It resumes where an
     interrupted pass stopped."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         ("one", 10, _delivery("ee01", opener=_FOLLOW_UP_WRAPPER), {}),
         ("two", 20, _delivery("ee02", opener=_CONTINUE_WRAPPER), {}),
@@ -1930,7 +1931,7 @@ def test_every_agent_turn_query_parses_stored_email_turns_once(warehouse, monkey
     one parsed copy instead, and return what the signed query returns."""
     from personal_data_warehouse import timeline
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     turns = [
         ("first", _delivery("ca01", opener=_FOLLOW_UP_WRAPPER)),
@@ -1988,7 +1989,7 @@ def _walk_with_a_slow_page(warehouse, monkeypatch, *, page_seconds, run_seconds=
 
     from personal_data_warehouse import timeline
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         (name, n, _delivery(f"da0{n}"), {}) for n, name in enumerate(("oldest", "middle", "newest"), start=1)
     ])
@@ -2070,7 +2071,7 @@ def test_a_targeted_walk_pages_by_its_own_size(warehouse):
             limits.append(params["limit"])
             return []
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     engine = Recorder(source_url=_postgres_url(), source_schema=warehouse._schema, dest_schema=warehouse._schema,
                       adapters=[adapter])
     try:
@@ -2102,7 +2103,7 @@ def test_an_intelligence_run_export_is_guest_evidence_never_zachs_own_words(ware
     words in a native session he ran stay self."""
     from personal_data_warehouse.agent_sessions_drive_ingest import argon_record_row
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     run = "0a0a0a0a-1111-4222-8333-444444444444"
     native = "5e55e55e-aaaa-4bbb-8ccc-dddddddddddd"
     export = f"intelligence-run-{run}-{native}"

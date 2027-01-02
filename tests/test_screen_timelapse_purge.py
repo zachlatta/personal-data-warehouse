@@ -39,10 +39,11 @@ from personal_data_warehouse.screen_timelapse_purge import (
     plan_moment_purge,
 )
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TimelineSyncEngine
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
 from tests.lock_waits import waits_for_a_lock
 from tests.test_marts_layering import _postgres_url
 from tests.test_upstream_mutations_postgres import _seed_mutation_request
+from tests.warehouse_setup import provision_every_table
 
 
 MOMENT = datetime(2026, 10, 25, 14, 3, tzinfo=UTC)
@@ -82,18 +83,11 @@ def _lock(acquired: bool = True) -> Iterator[bool]:
     yield acquired
 
 
-def _ensure(wh: PostgresWarehouse) -> None:
-    wh.ensure_screen_timelapse_tables()
-    wh.ensure_upstream_mutation_tables()
-    wh.ensure_timeline_tables()
-    wh.ensure_agent_tables()
-
-
 @pytest.fixture()
 def warehouse():
-    wh = PostgresWarehouse(_postgres_url(), schema=make_test_schema("screen_purge"))
+    wh = open_test_warehouse(_postgres_url())
     try:
-        _ensure(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)
@@ -530,7 +524,6 @@ def test_a_stale_executing_purge_is_reclaimable() -> None:
 
 
 def test_purging_display_two_only_removes_display_two_text_chunks_and_vectors_atomically(warehouse) -> None:
-    warehouse.ensure_search_index_tables()
     _screenshot(warehouse, MOMENT, 1, sha="sha-main", file_id="drive-shot-1")
     _screenshot(warehouse, MOMENT, 2, sha="sha-side", file_id="drive-shot-2")
     _tree(warehouse, MOMENT, file_id="drive-tree")
@@ -706,7 +699,7 @@ def _isolated_database() -> Iterator[tuple[PostgresWarehouse, str]]:
     try:
         url = make_dsn(os.environ["POSTGRES_DATABASE_URL"], dbname=database)
         warehouse = PostgresWarehouse(url)
-        _ensure(warehouse)
+        provision_every_table(warehouse)
         yield warehouse, url
     finally:
         if warehouse is not None:
@@ -781,7 +774,6 @@ def test_a_purge_deletes_the_moments_ai_processing_claims(warehouse) -> None:
 
 
 def test_plan_moment_purge_matches_executor_and_leaks_no_content(warehouse) -> None:
-    warehouse.ensure_search_index_tables()
     _seed_moments(warehouse)
     run_one = _seed_run(warehouse, MOMENT, 1)
     _seed_run(warehouse, MOMENT, 2)

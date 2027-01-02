@@ -10,7 +10,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.config import GoogleDriveSourceConfig, Settings
 from personal_data_warehouse.google_drive_source_sync import (
@@ -20,7 +20,6 @@ from personal_data_warehouse.google_drive_source_sync import (
     FOLDER_MIME,
     decide_extraction,
 )
-from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS, TimelineSyncEngine
 
 
@@ -247,23 +246,6 @@ def _settings(**overrides) -> Settings:
         slack_force_full_sync=False,
         google_drive_source=config,
     )
-
-
-@provisions_template
-def _ensure_all_table_groups(wh: PostgresWarehouse) -> None:
-    # search_text() is only created once every source table it reads exists.
-    wh.ensure_tables()
-    wh.ensure_calendar_tables()
-    wh.ensure_contacts_tables()
-    wh.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    wh.ensure_apple_notes_tables()
-    wh.ensure_apple_messages_tables()
-    wh.ensure_whatsapp_tables()
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_slack_tables()
-    wh.ensure_upstream_mutation_tables()
-    wh.ensure_google_drive_source_tables()
-    wh.ensure_timeline_tables()
 
 
 def _now():
@@ -594,7 +576,7 @@ def _seed_full(warehouse):
 
 
 def test_incremental_upserts_and_soft_deletes(warehouse):
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     _seed_full(warehouse)
 
     folders = [{"id": "root", "name": "My Drive", "parents": []}]

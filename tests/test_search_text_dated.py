@@ -23,7 +23,8 @@ from personal_data_warehouse.postgres import PostgresWarehouse
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.local_test_runtime import provisions_template
-from tests.test_postgres_warehouse import _ensure_all_table_groups, _pg_textsearch_usable, _postgres_url
+from tests.test_postgres_warehouse import _pg_textsearch_usable, _postgres_url
+from tests.warehouse_setup import provision_every_table
 
 NOW = datetime(2026, 5, 20, 12, tzinfo=UTC)
 SHORT = NOW - timedelta(days=2)
@@ -123,7 +124,7 @@ def warehouse():
     try:
         if not _pg_textsearch_usable(wh):
             pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
-        _ensure_all_table_groups(wh)
+        provision_every_table(wh)
         wh._set_search_path()
         yield wh
     finally:
@@ -151,7 +152,7 @@ def _provision_history(warehouse: PostgresWarehouse) -> None:
     The rows come from this module's constants alone, so a clone of them is as
     good as a fresh build (docs/agents/test-runner.md).
     """
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     old = [
         Doc(

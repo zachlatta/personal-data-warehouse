@@ -16,7 +16,8 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
-from tests.local_test_runtime import provisions_template, reserved_parallel_workers
+from tests.local_test_runtime import reserved_parallel_workers
+from tests.warehouse_setup import provision_every_table
 
 import personal_data_warehouse.postgres as postgres_module
 from personal_data_warehouse import search_functions
@@ -94,11 +95,6 @@ def warehouse(monkeypatch: pytest.MonkeyPatch):
         yield wh
     finally:
         cleanup_test_warehouse(wh)
-
-
-@provisions_template
-def _provision_slack(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_slack_tables()
 
 
 def _physical_relation(warehouse: PostgresWarehouse, logical_name: str):
@@ -829,7 +825,7 @@ def test_attention_heap_warm_reads_the_tier_heap_through_a_prefetched_bitmap_sca
     index, which PostgreSQL 18 prefetches through its read stream, instead of
     an index walk that reads one page at a time.
     """
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         """
         INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
@@ -869,7 +865,7 @@ def test_a_heap_warm_cut_off_by_its_budget_is_a_partial_warm(
     and it leaves the session as it found it."""
     import personal_data_warehouse.postgres as postgres_module
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     monkeypatch.setattr(
         postgres_module,
         "ATTENTION_HEAP_WARM_SETTINGS",
@@ -971,7 +967,7 @@ def test_search_prewarm_fingerprint_tracks_relfilenodes_not_normal_growth() -> N
 
 
 def test_search_schema_rebuild_is_skipped_when_unchanged(warehouse: PostgresWarehouse) -> None:
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     assert warehouse._search_text_function_exists()
 
     issued: list[str] = []
@@ -1207,7 +1203,7 @@ def test_dedupe_conflict_rows_leaves_unique_batch_untouched() -> None:
 
 
 def test_postgres_insert_slack_messages_dedupes_duplicate_keys_in_one_batch(warehouse: PostgresWarehouse) -> None:
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
 
     # Two rows with the SAME (account, team_id, conversation_id, message_ts) in a
@@ -1830,7 +1826,7 @@ def test_slack_conversation_upsert_separates_observation_time_from_content_versi
 def test_postgres_slack_message_refetch_is_a_noop_until_content_changes(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     occurred_at = datetime(2026, 5, 19, 12, tzinfo=UTC)
     first_sync = occurred_at + timedelta(minutes=1)
     second_sync = occurred_at + timedelta(hours=1)
@@ -1874,7 +1870,7 @@ def test_postgres_slack_message_refetch_is_a_noop_until_content_changes(
 def test_postgres_slack_conversation_refetch_advances_observation_not_content_version(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     first_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
     second_sync = first_sync + timedelta(hours=1)
     changed_sync = first_sync + timedelta(hours=2)
@@ -2614,7 +2610,7 @@ def test_postgres_timeline_tables_create_only_timeline_bm25_index(warehouse: Pos
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
 
     timeline_indexes = _index_names(warehouse, "timeline_events")
     assert "timeline_events_search_text_bm25_idx" in timeline_indexes
@@ -2642,50 +2638,6 @@ def test_postgres_ensure_indexes_tolerates_missing_pg_textsearch(warehouse: Post
     index_names = _index_names(warehouse, "timeline_events")
     assert "timeline_events_search_text_bm25_idx" not in index_names
     assert "timeline_events_time_idx" in index_names
-
-
-@provisions_template
-def _ensure_all_table_groups(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
-    warehouse.ensure_calendar_tables()
-    warehouse.ensure_contacts_tables()
-    warehouse.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    warehouse.ensure_apple_notes_tables()
-    warehouse.ensure_apple_messages_tables()
-    warehouse.ensure_whatsapp_tables()
-    warehouse.ensure_photos_tables()
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_slack_tables()
-    warehouse.ensure_upstream_mutation_tables()
-    warehouse.ensure_google_drive_source_tables()
-    warehouse.ensure_whoop_tables()
-    warehouse.ensure_whoop_private_tables()
-    warehouse.ensure_hacker_news_tables()
-    warehouse.ensure_github_tables()
-    warehouse.ensure_browser_history_tables()
-    warehouse.ensure_x_tables()
-    warehouse.ensure_android_notifications_tables()
-    warehouse.ensure_android_messages_tables()
-    warehouse.ensure_android_location_tables()
-    warehouse.ensure_android_screen_time_tables()
-    warehouse.ensure_openwhoop_tables()
-    warehouse.ensure_screen_timelapse_tables()
-    warehouse.ensure_plaid_tables()
-    warehouse.ensure_simplefin_tables()
-    warehouse.ensure_manual_finance_tables()
-    warehouse.ensure_finance_tables()
-    warehouse.ensure_alice_voice_recordings_tables()
-    warehouse.ensure_chatgpt_tables()
-    warehouse.ensure_claude_desktop_tables()
-    warehouse.ensure_agent_tables()
-    warehouse.ensure_file_attachment_enrichment_tables()
-    warehouse.ensure_search_index_tables()
-    # Every source above has a timeline adapter, and timeline sync reads all of
-    # them. Sources added since this helper was last updated were missing, so
-    # each timeline-backed search_text test died on an UndefinedTable for
-    # whichever unprovisioned source the engine reached first. Keep this list
-    # exhaustive: it is the whole point of the helper.
-    warehouse.ensure_timeline_tables()
 
 
 def _sync_timeline(warehouse: PostgresWarehouse) -> None:
@@ -3173,7 +3125,7 @@ def test_a_retired_search_index_outlives_every_function_that_names_it(
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
     import personal_data_warehouse.postgres as postgres_module
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     schema = _physical_relation(warehouse, "timeline_events").schema
     table = _physical_relation(warehouse, "timeline_events")
     old = "timeline_events_search_text_bm25_attention_idx"
@@ -3423,7 +3375,7 @@ def test_search_text_ranks_across_sources_via_bm25(warehouse: PostgresWarehouse)
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     # search_text() uses the explicit to_bm25query('q', 'index_name') form plus the
     # public-schema bm25 helpers; the schema-isolated test connection keeps public on
     # the canonical multi-schema search_path for them to resolve.
@@ -3638,7 +3590,7 @@ def test_search_text_sources_lists_accepted_filter_tokens(warehouse: PostgresWar
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     expected = sorted(set(_search_text_branch_source_labels()))
@@ -3676,7 +3628,7 @@ def test_search_text_rejects_unknown_source_tokens(warehouse: PostgresWarehouse)
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     with pytest.raises(psycopg2.Error, match="unknown source"):
@@ -3709,7 +3661,7 @@ def test_search_text_accepts_source_aliases(warehouse: PostgresWarehouse) -> Non
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     for alias in ("apple_messages", "voice_memos", "contacts", "drive", "whoop_sleep"):
@@ -3745,7 +3697,7 @@ def test_search_text_exact_finds_literal_phrases(warehouse: PostgresWarehouse) -
     # same search document ranked search uses, served by the trigram index.
     # This is the supported replacement for raw-table ILIKE scans and for the
     # "overfetch search_text() then outer-ILIKE the preview" pattern.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -3815,7 +3767,7 @@ def test_search_text_exact_matches_number_format_variants(warehouse: PostgresWar
     # fragments — both observed in production sessions). Exact search matches
     # deterministic formatting variants of the needle in one call: thousands
     # separators both ways, and phone punctuation stripped.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4050,7 +4002,7 @@ def test_search_text_broad_scores_are_the_real_operator_score_on_a_small_corpus(
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4159,7 +4111,7 @@ def test_search_text_broad_and_scoped_agree_on_a_source_ordering(
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4225,7 +4177,7 @@ def test_search_text_hits_carry_drilldown_columns(warehouse: PostgresWarehouse) 
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4279,7 +4231,7 @@ def test_search_text_windows_ranked_preview_around_match(warehouse: PostgresWare
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4321,7 +4273,7 @@ def test_search_text_raises_when_every_branch_fails(warehouse: PostgresWarehouse
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     warehouse._command("DROP INDEX IF EXISTS timeline_events_search_text_bm25_idx")
@@ -4353,7 +4305,7 @@ def test_timeline_backfill_resets_when_adapter_definition_changes(
     # definition in timeline_sync_state and restarts the backfill when it
     # changes, so history converges; the content-guarded upsert keeps
     # unchanged rows free.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4407,7 +4359,7 @@ def test_timeline_context_returns_neighboring_events(warehouse: PostgresWarehous
     # timeline.context(ref, before, after) turns a search hit into a readable
     # conversation: the surrounding events of the same (source, context)
     # stream, ordered by time, anchored on the ref the search functions return.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     base = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4477,7 +4429,7 @@ def test_timeline_context_of_a_gmail_hit_is_its_thread(warehouse: PostgresWareho
     # emails over 472 threads in one account-week, so a 15-a-side window was
     # thirty strangers and never the reply. The thread is resolved from
     # base_gmail.messages (account, thread_id, internal_date DESC) instead.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     base = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4530,7 +4482,7 @@ def test_timeline_context_of_a_gmail_hit_is_its_thread(warehouse: PostgresWareho
 def test_timeline_context_of_a_slack_reply_is_its_thread(warehouse: PostgresWarehouse) -> None:
     # In a channel a threaded reply reads as noise beside whatever else was
     # said at that minute; what makes it readable is the thread it answers.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     base = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4600,7 +4552,7 @@ def test_timeline_context_keeps_two_group_dms_apart(warehouse: PostgresWarehouse
     # context, so the generic walk spliced unrelated group DMs into one
     # transcript -- 65 conversations and 635 events over thirty days on
     # production, 2026-08-27. Conversation identity comes from the source row.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     base = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4650,7 +4602,7 @@ def test_timeline_context_falls_back_when_the_source_row_is_gone(
     # An empty result is never a broken lookup in disguise here: the generic
     # (source, context) walk still runs, so the caller gets the best available
     # answer rather than silence.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     base = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4691,7 +4643,7 @@ def test_search_text_excludes_internal_agent_run_events(warehouse: PostgresWareh
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     created_at = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -4772,7 +4724,7 @@ def test_search_text_returns_hits_under_default_search_path(warehouse: PostgresW
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         """
         INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
@@ -4803,7 +4755,7 @@ def test_every_search_function_runs_with_jit_off(warehouse: PostgresWarehouse) -
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     rows = warehouse._query(
         """
         SELECT p.proname, coalesce(p.proconfig, '{}')
@@ -4841,7 +4793,7 @@ def test_search_text_runs_its_pool_partitions_on_parallel_workers(
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         """
         INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
@@ -4896,7 +4848,7 @@ def test_search_text_serves_agent_work_scopes_from_the_agent_work_indexes(
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         """
         INSERT INTO @timeline_events (adapter, event_id, source, kind, occurred_at, source_table,
@@ -5005,7 +4957,7 @@ def test_search_text_serves_attention_scopes_from_every_shard_and_falls_back_whi
     """
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     shards = search_functions.SEARCH_TEXT_POOL_SHARDS
     # Pick event ids that land in each shard, so the test does not depend on
     # which shard a given string hashes to.
@@ -5087,7 +5039,7 @@ def test_a_sharded_scope_ranks_and_floors_like_one_unsharded_corpus(
     """
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     shards = search_functions.SEARCH_TEXT_POOL_SHARDS
     assert shards == 3, "the layout below is written for three shards"
     ids_by_shard: dict[int, list[str]] = {}
@@ -5150,7 +5102,7 @@ def test_search_text_preview_strips_tracking_urls_and_table_scaffolding(warehous
     # over the preview and never over a multi-megabyte document.
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     doc = (
@@ -5179,7 +5131,7 @@ def test_search_text_caps_hit_text_to_preview(warehouse: PostgresWarehouse) -> N
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     created_at = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -5235,7 +5187,7 @@ def test_search_text_broad_path_keeps_a_huge_document_whose_match_is_past_the_sc
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     created_at = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -5273,7 +5225,7 @@ def test_search_text_low_volume_source_survives_high_volume_source(warehouse: Po
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     created_at = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -5829,7 +5781,7 @@ def test_postgres_slack_tables_create_conversation_stats_table(warehouse: Postgr
 def test_postgres_replace_slack_conversation_members_tombstones_missing_members(warehouse: PostgresWarehouse) -> None:
     old_sync = datetime(2026, 5, 18, 12, tzinfo=UTC)
     new_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversation_members(
         [
             _slack_member_row(conversation_id="G1", user_id="U1", synced_at=old_sync, sync_version=1),
@@ -5872,7 +5824,7 @@ def test_postgres_slack_sync_state_preserves_cursor_ts_when_error_write_has_empt
     first_sync = datetime(2026, 5, 18, 12, tzinfo=UTC)
     error_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
     key = ("zrl", "T1", "conversation", "C-cursor")
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
 
     warehouse.insert_slack_sync_state(
         account=key[0],
@@ -5908,7 +5860,7 @@ def test_postgres_slack_sync_state_preserves_cursor_ts_when_error_write_has_empt
 def test_postgres_member_sync_candidates_prioritize_never_synced_private_channels(warehouse: PostgresWarehouse) -> None:
     old_sync = datetime(2026, 5, 18, 12, tzinfo=UTC)
     newer_sync = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -5977,7 +5929,7 @@ def test_postgres_rebuild_slack_conversation_stats_backfills_live_messages(
 ) -> None:
     older = datetime(2026, 5, 19, 11, tzinfo=UTC)
     newer = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_messages(
         [
             _slack_message_row(conversation_id="C1", message_ts="1770000000.000001", message_datetime=older),
@@ -6033,7 +5985,7 @@ def test_postgres_insert_slack_messages_refreshes_conversation_stats(
 ) -> None:
     older = datetime(2026, 5, 19, 11, tzinfo=UTC)
     newer = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
 
     warehouse.insert_slack_messages(
         [
@@ -6054,7 +6006,7 @@ def test_postgres_insert_slack_messages_updates_stats_without_full_conversation_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
 
     def fail_full_recompute(keys):
         raise AssertionError(f"unexpected full conversation recompute: {keys}")
@@ -6083,7 +6035,7 @@ def test_postgres_slack_conversation_stats_follow_tombstones_and_ignore_stale_ro
 ) -> None:
     older = datetime(2026, 5, 19, 11, tzinfo=UTC)
     newer = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     live = _slack_message_row(
         conversation_id="C1",
         message_ts="1770000000.000001",
@@ -6116,7 +6068,7 @@ def test_postgres_slack_conversation_loader_uses_stats_for_zero_message_filter(
     warehouse: PostgresWarehouse,
 ) -> None:
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id="C-empty", raw_json='{"id":"C-empty"}'),
@@ -6151,7 +6103,7 @@ def test_postgres_public_sweep_offers_hot_channels_then_the_least_recently_polle
     # last spoke — otherwise a busy channel starves the other thirteen thousand.
     # Recency is judged against the database clock, so these anchor on real now.
     now = datetime.now(tz=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -6246,7 +6198,7 @@ def test_postgres_a_gone_verdict_holds_only_while_the_conversation_is_archived(
     conversations.history normally that day. The verdict was a transient
     channel_not_found that nothing ever retried.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -6307,7 +6259,7 @@ def test_postgres_touch_slack_conversation_sync_state_keeps_the_cursor_and_moves
     # A poll that found nothing must still record that it happened, without
     # claiming history it did not fetch: the cursor, sync type and status are the
     # sweep's input on the next pass and overwriting them would lose progress.
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_sync_state(
         account="zrl",
         team_id="T1",
@@ -6405,7 +6357,7 @@ def test_postgres_a_poll_that_answered_clears_a_transient_conversation_error(
     once polled, holding the slack pipeline at attention with
     state_error_rows=19. The cursor and sync type are still preserved.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_sync_state(
         account="zrl",
         team_id="T1",
@@ -6453,7 +6405,7 @@ def test_postgres_public_sweep_retries_a_failed_channel_before_its_rotation_come
     hour, not one every pass.
     """
     now = datetime.now(tz=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     channel_ids = ("C-never", "C-polled-long-ago", "C-failed-earlier", "C-failed-just-now", "C-hot-failed")
     warehouse.insert_slack_conversations(
         [
@@ -6517,7 +6469,7 @@ def test_postgres_public_sweep_retries_a_failed_channel_before_its_rotation_come
 def test_postgres_mark_slack_conversation_inactive_excludes_it_from_active_loads(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id="C-gone", raw_json='{"id":"C-gone"}'),
@@ -6578,7 +6530,7 @@ def test_freshness_sync_end_to_end_archives_gone_channel_in_real_warehouse(
     monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
     monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -6688,7 +6640,7 @@ def test_postgres_slack_thread_parent_refs_bound_since_on_indexed_datetime(
 
 
 def test_postgres_slack_thread_parent_refs_since_filters_rows(warehouse: PostgresWarehouse) -> None:
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [_slack_conversation_row(conversation_id="C1", raw_json='{"id":"C1"}')]
     )
@@ -6722,7 +6674,7 @@ def test_postgres_slack_thread_parent_refs_exclude_gone_conversations(
     # Once a conversation is marked inactive (channel_not_found etc.), none of its
     # thread parents should ever be offered up for backfill again — trying them
     # wastes an API call that is guaranteed to fail the exact same way every time.
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -6787,7 +6739,7 @@ def test_slack_sync_state_loads_every_non_thread_row_and_only_the_threads_asked_
     which is what S1's freshness and coverage passes decide from -- and the
     thread-replies stage fetches only its current batch's threads.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     for object_type, object_id in (
         ("conversation", "C1"),
         ("conversation", "D1"),
@@ -6855,7 +6807,7 @@ def test_postgres_slack_thread_parent_refs_skip_gone_but_retry_errors(
     # parent / dead channel — retrying is a guaranteed identical failure) but
     # keeps offering threads whose last attempt was a transient 'error', so
     # they self-heal instead of freezing in the failing count forever.
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 5, 19, 12, tzinfo=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -6905,7 +6857,7 @@ def test_postgres_slack_conversation_payloads_skip_gone_but_retry_errors(
     # conversation is never retried, a transient error always is. (A live
     # conversation's gone verdict is retried; see
     # test_postgres_a_gone_verdict_holds_only_while_the_conversation_is_archived.)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id=cid, is_archived=1, raw_json=f'{{"id":"{cid}"}}')
@@ -6943,7 +6895,7 @@ def test_postgres_known_slack_conversation_ids_separate_unseen_from_unchanged(
     names but no row exists for is silently dropped -- which is what made a newly
     created group DM wait 13.6 hours for the paged discovery walk on 2026-08-27.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [_slack_conversation_row(conversation_id="D-known", raw_json='{"id":"D-known"}')]
     )
@@ -6966,7 +6918,7 @@ def test_postgres_known_slack_conversation_ids_separate_unseen_from_unchanged(
 def test_postgres_slack_member_candidates_skip_gone_but_retry_errors(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(
@@ -7049,7 +7001,7 @@ def test_postgres_slack_read_state_candidates_use_stats_latest_message_at(
 ) -> None:
     recent = datetime.now(tz=UTC)
     old = datetime(2026, 1, 1, 12, tzinfo=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id="C-recent", raw_json='{"id":"C-recent","last_read":"0"}'),
@@ -7089,7 +7041,7 @@ def test_postgres_slack_read_state_candidates_rotate_by_last_refresh(
     # first, then those the warehouse thinks are unread (only Zach reading them
     # can change that), oldest refresh first; one already read waits.
     now = datetime.now(tz=UTC)
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_conversations(
         [
             # Read up to its newest message: nothing to learn until a new one lands.
@@ -7129,7 +7081,7 @@ def test_postgres_slack_read_state_stamp_is_its_own_sync_state(
 ) -> None:
     # The stamp says when last_read was refreshed. It must not touch the
     # conversation's history cursor, which the freshness schedule reads.
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     _insert_sync_state(warehouse, object_type="conversation", object_id="D1", status="ok")
     stamped_at = datetime(2026, 10, 3, 20, tzinfo=UTC)
 
@@ -7551,7 +7503,7 @@ def test_postgres_apple_notes_revision_history_keeps_latest_state(warehouse: Pos
 def test_postgres_slack_account_state_uses_empty_actor_for_missing_user(warehouse: PostgresWarehouse) -> None:
     now = datetime.now(tz=UTC)
     message_ts = f"{int(now.timestamp())}.000001"
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_account_identities(
         [
             _default_row(
@@ -7607,7 +7559,7 @@ def test_postgres_slack_account_state_uses_empty_actor_for_missing_user(warehous
 
 
 def _seed_slack_inbox_scope(warehouse: PostgresWarehouse, *, now: datetime) -> None:
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_slack_account_identities(
         [
             _default_row(
@@ -9593,7 +9545,7 @@ def test_scoped_search_text_filters_priorities_falls_back_on_invalid_shard_and_k
     """
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     long_body = ("fillerword " * 22000) + " quokka tailmatch"
     assert len(long_body.encode("utf-8")) > search_functions.SEARCH_TEXT_SCORE_SCAN_CHARS
     rows = [
@@ -9720,7 +9672,7 @@ def test_search_hybrid_exact_planner_gate_skips_common_needles_and_keeps_rare_on
 ) -> None:
     """Integration test: planner gate skips needles estimated above the threshold
     while allowing rare needles and narrowly scoped queries through."""
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     base_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     for idx in range(50):
         adapter = "scan_document" if idx < 2 else "gmail_email"
@@ -9847,7 +9799,7 @@ def test_search_text_exact_stays_on_a_literal_plan_past_the_fifth_call(
     through auto_explain, with force_generic_plan set so a parameterized
     statement would show its $N.
     """
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
     long_phrase = (
@@ -9915,7 +9867,7 @@ def test_search_text_exact_stays_on_a_literal_plan_past_the_fifth_call(
 
 
 def _seed_exact_probe_messages(warehouse: PostgresWarehouse) -> None:
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     warehouse.insert_slack_conversations(
         [_slack_conversation_row(conversation_id="C1", conversation_type="private_channel", sync_version=1)]
@@ -10511,7 +10463,7 @@ def test_search_text_attention_scoped_results_match_the_general_path(
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -10623,7 +10575,7 @@ def test_search_text_filters_hits_to_the_requested_priority(warehouse: PostgresW
     if not _pg_textsearch_usable(warehouse):
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
 
     message_datetime = datetime(2026, 5, 19, 12, tzinfo=UTC)
@@ -10765,7 +10717,7 @@ def test_slack_conversation_health_catches_a_discovery_walk_that_never_advances(
     mpim legitimately has zero-message days, but a conversation whose metadata
     has not been re-stamped in three months is always a broken walk.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     ancient = now - timedelta(days=98)
@@ -10820,7 +10772,7 @@ def test_slack_conversation_health_catches_public_channels_discovered_but_never_
     99.2% refreshed and ``ok`` — because it judged discovery only. Listing a
     channel you never read again is not coverage.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
 
@@ -10936,7 +10888,7 @@ def test_slack_conversation_health_judges_dm_landing_latency(
     assert SLACK_DM_LANDING_P95_SECONDS < SLACK_DM_LANDING_LATE_P95_SECONDS
     # Timeline sync reads every source. Provision them together before the
     # first insert, including when a configured database has no templates.
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     warehouse.insert_slack_conversations(
@@ -11021,7 +10973,7 @@ def test_slack_conversation_health_reads_late_dms_as_late_and_quiet_dms_as_unkno
     """
     from personal_data_warehouse.postgres import SLACK_DM_LANDING_P95_SECONDS
 
-    _ensure_all_table_groups(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     fresh = now - timedelta(minutes=30)
     warehouse.insert_slack_conversations(
@@ -11069,7 +11021,7 @@ def test_slack_conversation_message_low_water_is_the_oldest_top_level_message(
     than its parent anyway, but a reply-only conversation (all parents
     deleted) must not produce a floor the history call cannot step below.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     base = datetime(2026, 5, 19, 12, tzinfo=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -11108,7 +11060,7 @@ def test_slack_conversation_health_reports_the_discovery_cursor(
     warehouse: PostgresWarehouse,
 ) -> None:
     """A resumable walk's cursor is the evidence that discovery is advancing."""
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.insert_slack_conversations(
         [_health_conversation_row("C1", "mpim", synced_at=now - timedelta(minutes=5))]
@@ -11157,7 +11109,7 @@ def test_slack_huddles_view_extracts_participants_and_duration(
     What genuinely is NOT in PDW is what was *said* in a huddle. Absence of a
     decision in the warehouse is therefore never evidence it was not made.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 8, 20, 15, 0, tzinfo=UTC)
     payload = {
         "metadata": {"event_type": "slack_system.huddle.started"},
@@ -11232,7 +11184,7 @@ def test_slack_huddles_view_reports_an_unfinished_huddle_as_null_not_the_epoch(
     warehouse: PostgresWarehouse,
 ) -> None:
     """A live huddle has no end. It must read NULL, not 1970 and not a duration."""
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 8, 20, 15, 0, tzinfo=UTC)
     payload = {
         "room": {
@@ -11302,7 +11254,7 @@ def test_slack_conversation_list_cursor_reset_survives_the_upsert(
     forever, never cycling back to re-stamp older conversations. Completion is
     therefore carried by `status`, which has no preserve rule.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 8, 24, 3, 0, tzinfo=UTC)
     common = dict(
         account="zrl",
@@ -11344,7 +11296,7 @@ def test_slack_conversation_health_ignores_archived_conversations(
     the im row at 48.9 days old seconds after its walk finished. A monitor that
     cannot ever go green is a monitor everyone learns to ignore.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.insert_slack_conversations(
         [
@@ -11384,7 +11336,7 @@ def test_slack_conversation_health_judges_how_recently_unread_state_was_refreshe
     A conversation already read past its newest message is not judged: only a
     new message can make it unread, and that puts it back in the rotation.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     newest = now - timedelta(hours=1)
     unread = f'{{"last_read":"{(newest - timedelta(days=1)).timestamp():.6f}"}}'
@@ -11456,7 +11408,7 @@ def test_slack_conversation_health_tolerates_a_handful_of_unreachable_stragglers
     The share is what discriminates: those are 99.1% and 99.2%, where the actual
     outage was 200 of 2,597 mpims -- 7.7%.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     rows = [
         _health_conversation_row(f"C_FRESH_{i}", "private_channel", synced_at=now - timedelta(minutes=5))
@@ -11484,7 +11436,7 @@ def test_slack_conversation_health_still_catches_the_page_one_outage_by_share(
     warehouse: PostgresWarehouse,
 ) -> None:
     """The real production shape: one page re-stamped, the rest frozen."""
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     rows = [
         _health_conversation_row(f"C_PAGE1_{i}", "mpim", synced_at=now - timedelta(minutes=5))
@@ -11546,7 +11498,7 @@ def test_slack_conversation_health_judges_every_type_on_how_recently_it_was_poll
     and 114 of 2,889 group DMs had been polled in 24 hours while these rows read
     `ok`. Every type is now judged on the share polled within its cycle.
     """
-    _provision_slack(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.insert_slack_conversations(
         [

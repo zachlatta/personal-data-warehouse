@@ -18,7 +18,6 @@ import psycopg2
 from personal_data_warehouse.pipeline_health import MART_VIEW_TRIGGER_INPUTS
 from personal_data_warehouse.postgres import (
     AI_CONVERSATION_SESSION_ROLLUP_VERSION,
-    PostgresWarehouse,
     _AI_CONVERSATION_EVENT_TABLES,
     _AI_EVENT_TABLE_BY_SOURCE,
 )
@@ -28,9 +27,9 @@ from personal_data_warehouse.timeline import (
     adapter_by_name,
     agent_environment_preamble_sql,
 )
-from tests.local_test_runtime import provisions_template
 from tests.lock_waits import waits_for_a_lock
 from tests.test_postgres_warehouse import _default_row, _postgres_url, warehouse  # noqa: F401 - fixture
+from tests.warehouse_setup import provision_every_table
 
 SOURCES = tuple(_AI_EVENT_TABLE_BY_SOURCE)
 T0 = datetime(2026, 12, 1, 9, tzinfo=UTC)
@@ -98,11 +97,6 @@ MART_COLUMNS = (
     "event_count", "user_event_count", "assistant_event_count", "input_tokens", "output_tokens",
     "cache_read_tokens", "cache_creation_tokens",
 )
-
-
-@provisions_template
-def _provision(wh: PostgresWarehouse) -> None:
-    wh.ensure_agent_sessions_tables()
 
 
 def _event(source: str, session: str, seq: int, **overrides) -> dict:
@@ -197,7 +191,7 @@ def _assert_matches_legacy(warehouse) -> None:
 
 
 def test_every_source_converges_on_the_live_aggregate_across_batches(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     batches = {source: _batches(source, f"s-{source}") for source in SOURCES}
     for index in range(3):
         warehouse.insert_agent_session_events(
@@ -231,7 +225,7 @@ def test_every_source_converges_on_the_live_aggregate_across_batches(warehouse):
 
 
 def test_a_session_with_no_header_fields_reads_null_in_the_mart(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_agent_session_events(
         [_event("muse", "bare", 0, role="system", occurred_at=EPOCH, account="")]
     )
@@ -243,7 +237,7 @@ def test_a_session_with_no_header_fields_reads_null_in_the_mart(warehouse):
 
 
 def test_updates_deletes_and_truncates_recompute_the_touched_sessions(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_agent_session_events(
         [row for batch in _batches("claude_code", "a") for row in batch]
         + [row for batch in _batches("claude_code", "b") for row in batch]
@@ -283,7 +277,7 @@ def test_updates_deletes_and_truncates_recompute_the_touched_sessions(warehouse)
 
 
 def test_ensure_builds_an_existing_database_once_and_rebuilds_a_stale_version(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     for source in SOURCES:
         for batch in _batches(source, f"s-{source}"):
             warehouse.insert_agent_session_events(batch)
@@ -333,7 +327,7 @@ def test_a_write_before_the_first_build_does_not_stand_in_for_it(warehouse):
     """Deploy order: the triggers exist before the first build runs, so an
     ingest in between leaves a current-version row. The build must still run
     and cover every older session, not see a non-empty table and stop."""
-    _provision(warehouse)
+    provision_every_table(warehouse)
     for table in _AI_CONVERSATION_EVENT_TABLES:
         warehouse._command(f"ALTER TABLE @{table} DISABLE TRIGGER USER")
     warehouse.insert_agent_session_events(
@@ -357,7 +351,7 @@ def test_a_write_before_the_first_build_does_not_stand_in_for_it(warehouse):
 def test_ensure_restores_one_tables_missing_triggers(warehouse):
     """All nine tables are physically `events`; one table's triggers must
     not count for another's (a first ensure that stopped partway)."""
-    _provision(warehouse)
+    provision_every_table(warehouse)
     for kind in ("insert", "update", "delete", "truncate"):
         warehouse._command(f"DROP TRIGGER ai_conversation_session_rollup_{kind} ON @codex_events")
 
@@ -376,7 +370,7 @@ def test_ensure_restores_one_tables_missing_triggers(warehouse):
 
 
 def test_triggers_exist_on_every_event_table_and_ensure_does_not_duplicate_them(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse.ensure_agent_sessions_tables()
     rows = warehouse._query(
         """
@@ -408,7 +402,7 @@ def test_triggers_exist_on_every_event_table_and_ensure_does_not_duplicate_them(
 def test_concurrent_writers_of_one_session_both_land(warehouse):
     """The second writer waits for the first and recomputes from a snapshot
     that includes the first's commit, so neither batch is lost."""
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_agent_session_events([_event("codex", "shared", 0, role="user", text="start")])
     table = warehouse.sql_relation("codex_events")
     columns = ("source", "session_id", "event_uuid", "seq", "occurred_at", "role", "ingested_at")
@@ -481,7 +475,7 @@ def _session_rows(warehouse) -> dict[str, dict]:
 
 
 def test_adapter_pages_the_roll_up_and_follows_later_batches(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     for source in SOURCES:
         warehouse.insert_agent_session_events(_batches(source, f"s-{source}")[0])
     _sync(warehouse)
@@ -506,7 +500,7 @@ def test_adapter_pages_the_roll_up_and_follows_later_batches(warehouse):
 
 
 def test_adapter_priority_reads_the_stored_opening_prompt(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_agent_session_events(
         [
             # Zach's own session.
@@ -537,7 +531,7 @@ def test_adapter_priority_reads_the_stored_opening_prompt(warehouse):
 
 
 def test_adapter_backfill_pages_every_session_newest_first_without_gaps(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     rows = []
     for index in range(7):
         source = SOURCES[index % len(SOURCES)]
@@ -567,7 +561,7 @@ def test_adapter_backfill_pages_every_session_newest_first_without_gaps(warehous
 
 
 def test_adapter_incremental_pages_oldest_ingest_first_past_the_watermark(warehouse):
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse.insert_agent_session_events(
         [
             _event("codex", f"i{index}", 0, role="user", text=f"prompt {index}",

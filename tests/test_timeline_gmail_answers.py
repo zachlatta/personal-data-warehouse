@@ -11,11 +11,12 @@ from tests.test_timeline import (  # noqa: F401
     _TYPED,
     _away_reply,
     _engine,
-    _ensure_all_source_tables,
+    provision_every_table,
     _gmail_tiers,
     _sent_by_zach,
     warehouse,
 )
+from tests.warehouse_setup import provision_every_table
 
 _HIS_ID = "<his-question@mail.example.test>"
 _EARLIER = _NOW - timedelta(days=4)
@@ -278,7 +279,7 @@ def test_a_shared_inbox_notice_is_noise_unless_it_is_for_him(warehouse):
 
 @pytest.mark.parametrize("payload", ["", "{}", "null", "not json", '{"payload": {"headers": [{"name": "In-Reply-To"'])
 def test_a_damaged_payload_leaves_the_mail_where_it_was(warehouse, payload):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,subject,payload_json,synced_at) "
         "VALUES ('z@x.test','m','m',%s,'support@example-kites.test','Re: Two kites',%s,%s)", (_NOW, payload, _NOW))
@@ -288,7 +289,7 @@ def test_a_damaged_payload_leaves_the_mail_where_it_was(warehouse, payload):
 
 def test_an_answer_to_one_of_his_addresses_is_his_in_another_mailbox(warehouse):
     """He wrote from one account and the answer came to the other, in its own thread."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     headers = json.dumps({"payload": {"headers": [
         {"name": "In-Reply-To", "value": _HIS_ID}, {"name": "X-Mailer", "value": "Foxmail 1.2"}]}})
     for account, message_id, sender, labels, payload, own_id, at in (

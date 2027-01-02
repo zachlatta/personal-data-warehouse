@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 from personal_data_warehouse.agent_sessions_drive_ingest import raw_json
-from personal_data_warehouse.postgres import PostgresWarehouse
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.warehouse_source import warehouse_method_source
+from tests.warehouse_setup import provision_every_table
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,11 +36,9 @@ def test_python_declares_exactly_the_go_ddl() -> None:
 
 @pytest.fixture()
 def warehouse():
-    wh = PostgresWarehouse(os.environ["POSTGRES_DATABASE_URL"], schema=make_test_schema("browser_changes"))
+    wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
     try:
-        wh.ensure_agent_sessions_tables()
-        wh.ensure_upstream_mutation_tables()
-        wh.ensure_pipeline_health_tables()
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

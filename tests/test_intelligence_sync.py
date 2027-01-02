@@ -22,8 +22,8 @@ from personal_data_warehouse.intelligence_sync import (
 )
 from personal_data_warehouse.schema import AGENT_SESSION_EVENT_COLUMNS
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
-from tests.local_test_runtime import provisions_template
 from tests.test_postgres_warehouse import _default_row, warehouse  # noqa: F401 - fixture
+from tests.warehouse_setup import provision_every_table
 
 _REDACTED_RE = re.compile(r"\[REDACTED:[a-z_]+:[0-9a-f]{6}\]")
 
@@ -128,14 +128,6 @@ class FakeIntelligenceSqlClient:
             rows.sort(key=lambda r: (int(r["seq_start"]), int(r["seq_end"])))
             return rows[:limit], len(rows) > limit
         raise AssertionError(f"Unexpected query: {normalized}")
-
-
-@provisions_template
-def _provision(wh):
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_intelligence_tables()
-    wh.ensure_timeline_tables()
-    wh.ensure_pipeline_health_tables()
 
 
 @pytest.mark.parametrize("rows,truncated", [([], False), ([{"name": "host-alpha"}], True), ([{}], False)])
@@ -260,7 +252,7 @@ def test_intelligence_session_id_for_turn_splits_container_and_paseo() -> None:
 
 
 def test_sync_joins_v1_paseo_warm_sessions_ingests_v2_container_and_flags_2h_gaps(warehouse) -> None:
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t1_start = now - timedelta(minutes=30)
     t1_end = now - timedelta(minutes=28)
@@ -637,7 +629,7 @@ def test_container_claude_and_codex_host_copy_sessions_match_and_tag_without_tra
     must match bot_turns, tag marts_ai_conversations.sessions, and satisfy coverage even when
     Intelligence transcript_entries has no rows for the container daemon.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     c1_start = now - timedelta(hours=3)
     c1_end = c1_start + timedelta(minutes=2)
@@ -870,7 +862,7 @@ def test_overlapping_v1_agents_match_one_to_one_without_duplicate_session_claims
     to their own PDW session so all of an agent's turns land on one session and no session
     is claimed by two agents.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=1)
 
@@ -1043,7 +1035,7 @@ def test_overlapping_work_desk_workflow_session_is_never_claimed_by_container_bo
     and provider as a container bot turn must NEVER be tagged as a bot session or claimed
     by the container bot turn when no /work/bot session exists.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     turn_start = now - timedelta(hours=3)
     turn_end = turn_start + timedelta(minutes=3)
@@ -1154,7 +1146,7 @@ def test_overlapping_bot_sessions_match_by_turn_header_even_when_times_favor_wro
     whose timestamps favor the swapped pairing must still match by the exact Turn header line,
     and an exact-matched session must not be claimed by a third agent that has no session.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=1)
     turn_a = "10101010-1111-4111-8111-111111111111"
@@ -1327,7 +1319,7 @@ def test_prompt_quoting_another_turn_id_does_not_misattribute_session(warehouse)
     """Quoting another turn's UUID in message authors/history or across bots must never
     create an exact identity match; only the anchored Turn header line for the same bot matches.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=1)
     turn_real = "50505050-1111-4111-8111-111111111111"
@@ -1468,7 +1460,7 @@ def test_reused_agent_with_several_turns_and_headerless_fallback_coexist(warehou
     """All turns of a reused Paseo agent map to its one header-matched session, while a
     co-running session with no header still falls back to the time window cleanly.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=1)
     lane_id = "91919191-1111-4111-8111-111111111111"
@@ -1647,7 +1639,7 @@ def test_overlapping_container_turns_match_by_turn_header_in_both_views(warehous
     whose times favor the wrong pairing must still match by Turn header in both
     marts_ai_conversations.bot_turns and marts_ai_conversations.sessions.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=1)
     cturn_a = "c1c1c1c1-1111-4111-8111-111111111111"
@@ -1812,7 +1804,7 @@ def test_bot_messages_resyncs_changed_rows_in_window_late_retry_and_one_time_rep
     backwards and propagating updates to timeline.events. Also verifies _sync_bot_turns
     picks up a failed turn moved back to queued with cleared timestamps.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
     old_ts = now - timedelta(days=10)
     recent_ts = now - timedelta(hours=2)
@@ -2017,7 +2009,7 @@ def test_resync_pages_past_one_page_of_active_turns_and_changed_turn_messages(wa
     """Every re-read follows the page limit to the end: more active turns, or more
     messages on one changed turn, than fit in a page are all picked up.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
     old_ts = now - timedelta(days=10)
     page_size = 10
@@ -2087,7 +2079,7 @@ def test_bot_session_coverage_ignores_never_started_turns_but_flags_real_gaps_an
     lower coverage_pct, while remaining visible in never_started_turns. Finished turns with
     an agent_id (or succeeded turns with no agent_id) older than 2h must still be failing.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     old = now - timedelta(hours=4)
 
@@ -2273,7 +2265,7 @@ def test_retried_turn_with_stray_first_start_picks_time_closest_session(
     stopped and a later retry that ran the turn), exact matching must choose the session
     closest in time to the turn/agent regardless of session_id sort order.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=3)
     retry_start = t0 + timedelta(hours=1)
@@ -2405,7 +2397,7 @@ def test_quoted_full_header_line_before_or_after_real_header_does_not_hijack_ses
     the real header) or in a new message (after the real header) must not hijack the session
     away from its real turn, for both Paseo and container turns.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=3)
     s2 = t0 + timedelta(hours=1)
@@ -2569,7 +2561,7 @@ def test_retry_whose_prompt_quotes_a_header_picks_time_closest_real_session(
     stray first start did not) must still match the time-closest real session regardless
     of session_id sort order or whether the quoted turn is in bot_turns.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=5)
     r0 = t0 + timedelta(hours=1)
@@ -2756,7 +2748,7 @@ def test_overlapping_turns_where_second_quotes_first_header_and_times_favor_swap
     """Two overlapping turns where turn 2's session quotes turn 1's header AND has times
     closer to turn 1 must still pair each turn to its own session (for both Paseo and container).
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=3)
     m = timedelta(minutes=1)
@@ -2913,7 +2905,7 @@ def test_retry_quotes_old_turn_whose_session_is_missing(warehouse, runtime: str)
     must still match the time-closest real session (not the stray first start), and the
     missing older turn must stay unmatched.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=5)
     r0 = t0 + timedelta(hours=1)
@@ -3057,7 +3049,7 @@ def test_sequential_chain_old_session_missing_does_not_steal_later_session(
     """An old turn whose session is missing must never steal a later turn's session just
     because that later turn quotes the old turn's header (and a third turn quotes the second).
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=5)
     old_at = t0 - timedelta(hours=2)
@@ -3216,7 +3208,7 @@ def test_three_overlapping_turns_chain_matches_real_buildprompt_headers(
     """Three overlapping turns where each prompt quotes the earlier turns' headers and
     timestamps look closer to the later session must still pair each turn to its own session.
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=3)
     m = timedelta(minutes=1)
@@ -3386,7 +3378,7 @@ def test_missed_note_three_overlapping_turns_chain(warehouse, runtime: str) -> N
     your thread:', three overlapping turns quoting earlier bare headers must still match their
     own sessions (for both Paseo and container).
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=3)
     m = timedelta(minutes=1)
@@ -3484,7 +3476,7 @@ def test_missed_note_when_history_quotes_earlier_full_prompt(warehouse, runtime:
     turn 2's own real header is followed by BuildPrompt's missedNote(), both turns must
     still match their own sessions (for both Paseo and container).
     """
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t0 = now - timedelta(hours=3)
     s2 = t0 + timedelta(hours=1)
@@ -3625,7 +3617,7 @@ def test_missed_note_when_history_quotes_earlier_full_prompt(warehouse, runtime:
 
 def test_dev_box_lifecycles_are_copied_and_follow_the_box_to_its_wipe(warehouse) -> None:
     """How PDW learns a burst dev box was wiped (marts_ops.source_upstream_health)."""
-    _provision(warehouse)
+    provision_every_table(warehouse)
     now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     box = {
         "id": "f3000001-1111-4111-8111-111111111111",
@@ -3658,7 +3650,7 @@ def test_dev_box_lifecycles_are_copied_and_follow_the_box_to_its_wipe(warehouse)
 
 
 def test_unreadable_dev_boxes_do_not_stop_the_bot_sync(warehouse, caplog) -> None:
-    _provision(warehouse)
+    provision_every_table(warehouse)
 
     class NoDevboxes(FakeIntelligenceSqlClient):
         def query(self, sql: str, *, limit: int = 1000):

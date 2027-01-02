@@ -25,7 +25,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import provisions_template
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse import google_reconciliation as module
 from personal_data_warehouse.calendar_sync import event_to_row
@@ -268,14 +268,6 @@ def _status(warehouse, source):
     return warehouse._query_dicts("SELECT * FROM @marts_google_reconciliation WHERE source = %s", (source,))
 
 
-@provisions_template
-def _provision(warehouse) -> None:
-    warehouse.ensure_tables()
-    warehouse.ensure_calendar_tables()
-    warehouse.ensure_google_drive_source_tables()
-    warehouse.ensure_pipeline_health_tables()
-
-
 @pytest.fixture()
 def warehouse():
     load_dotenv()
@@ -284,7 +276,7 @@ def warehouse():
         pytest.skip("POSTGRES_DATABASE_URL is not set")
     wh = open_test_warehouse(url)
     try:
-        _provision(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

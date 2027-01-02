@@ -15,7 +15,8 @@ from personal_data_warehouse.duet_client import Client, ProtocolError, RateLimit
 from personal_data_warehouse.duet_details import note_version, rebuild_notes, routine_record
 from personal_data_warehouse.duet_store import DUET_TABLES
 from tests.test_claude_duet import LATER, WHEN, WorkSample, message
-from tests.test_timeline import _ensure_all_source_tables, warehouse
+from tests.test_timeline import warehouse
+from tests.warehouse_setup import provision_every_table
 
 SLUG = "00000000-0000-4000-8000-000000000001"
 DOCUMENT = "00000000-0000-4000-8000-000000000002"
@@ -174,7 +175,7 @@ class DetailSample(WorkSample):
 
 @pytest.fixture
 def duet(warehouse):
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     client, files = DetailSample(), Files()
     return SimpleNamespace(
         wh=warehouse,
@@ -495,7 +496,7 @@ def test_backfill_gives_old_rows_the_current_labels_once(duet):
 
 
 def test_files_keep_their_bytes_or_the_reason_there_are_none(duet):
-    _ensure_all_source_tables(duet.wh)
+    provision_every_table(duet.wh)
     duet.client.gone = {"out_one.a"}
     duet.sync()
     rows = duet.query(

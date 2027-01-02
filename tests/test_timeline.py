@@ -11,7 +11,8 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
-from tests.local_test_runtime import active_database, provisions_template
+from tests.local_test_runtime import active_database
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.github_api import comment_row, commit_row, event_row, issue_row
 from personal_data_warehouse.postgres import POSTGRES_INDEXES, POSTGRES_TABLES, PostgresWarehouse
@@ -62,49 +63,6 @@ def warehouse():
         yield wh
     finally:
         cleanup_test_warehouse(wh)
-
-
-@provisions_template
-def _ensure_all_source_tables(wh: PostgresWarehouse) -> None:
-    """Run every ensure_* path so the schema contains every warehouse table."""
-    wh.ensure_tables()
-    wh.ensure_calendar_tables()
-    wh.ensure_contacts_tables()
-    wh.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    wh.ensure_alice_voice_recordings_tables()
-    wh.ensure_apple_notes_tables()
-    wh.ensure_apple_messages_tables()
-    wh.ensure_whatsapp_tables()
-    wh.ensure_photos_tables()
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_claude_desktop_tables()
-    wh.ensure_agent_tables()
-    wh.ensure_slack_tables()
-    wh.ensure_upstream_mutation_tables()
-    wh.ensure_google_drive_source_tables()
-    wh.ensure_whoop_tables()
-    wh.ensure_whoop_private_tables()
-    wh.ensure_hacker_news_tables()
-    wh.ensure_resideo_tables()
-    wh.ensure_comma_tables()
-    wh.ensure_github_tables()
-    wh.ensure_browser_history_tables()
-    wh.ensure_x_tables()
-    wh.ensure_android_notifications_tables()
-    wh.ensure_android_messages_tables()
-    wh.ensure_android_location_tables()
-    wh.ensure_android_screen_time_tables()
-    wh.ensure_openwhoop_tables()
-    wh.ensure_scans_tables()
-    wh.ensure_screen_timelapse_tables()
-    wh.ensure_plaid_tables()
-    wh.ensure_simplefin_tables()
-    wh.ensure_finance_tables()
-    wh.ensure_manual_finance_tables()
-    wh.ensure_receipt_tables()
-    wh.ensure_search_index_tables()
-    wh.ensure_timeline_tables()
-    wh.ensure_pipeline_health_tables()
 
 
 # --- coverage registry (pure) -------------------------------------------------
@@ -469,7 +427,7 @@ def test_drive_incremental_candidates_match_the_full_watermark_scan(warehouse):
     or empty extraction (a candidate the outer GREATEST must still reject),
     an untouched file, and the keyset tie-break at exactly the watermark.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     old = _NOW - timedelta(days=30)
     watermark = _NOW - timedelta(hours=1)
     owner = '[{"displayName": "Zach Latta", "emailAddress": "z@x.test"}]'
@@ -720,7 +678,7 @@ def test_timeline_indexes_are_registered_for_timeline_tables():
 
 
 def test_live_schema_has_no_unclassified_tables(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     rows = warehouse._query(
         """
         SELECT table_schema, table_name
@@ -827,7 +785,7 @@ def test_adapter_queries_run_against_the_real_schema(warehouse):
     This is the drift guard: renaming or dropping a source column breaks the
     corresponding adapter here, not in production.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     engine = _engine(warehouse)
     try:
         engine._connect()
@@ -871,7 +829,7 @@ def _engine(warehouse, dest_schema: str | None = None, **kwargs) -> TimelineSync
         active = active_database()
         if (
             active is not None
-            and active.provisioner is _ensure_all_source_tables
+            and active.provisioner is provision_every_table
             and active.provisioned
         ):
             engine._connect_provisioned_destination()
@@ -2158,7 +2116,7 @@ EXPECTED_SEEDED_EVENTS = {
 
 
 def test_backfill_normalizes_every_source(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -2455,7 +2413,7 @@ def test_backfill_normalizes_every_source(warehouse):
 
 def test_a_whoop_journal_day_that_lands_weeks_late_still_reaches_the_timeline(warehouse):
     """Incremental sync follows when the row was written, not the day it is about."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
 
     def answer(day, written):
         warehouse._command(
@@ -2487,7 +2445,7 @@ def test_a_whoop_journal_day_that_lands_weeks_late_still_reaches_the_timeline(wa
 
 
 def test_priority_classifies_self_direct_mention_bulk_and_cron(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     # My own slack message -> self.
     warehouse._command(
@@ -2662,7 +2620,7 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
     thread-root promotion in chats, mail-merge and correspondent rules in
     gmail, interactive-vs-programmatic agent sessions, calendar and drive
     pipeline demotions."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
 
     # --- slack: engagement windows, name mentions, group DMs ----------------
@@ -3408,7 +3366,7 @@ def test_priority_separates_conversations_automation_and_machinery(warehouse):
 
 
 def test_gmail_person_relays_and_specific_requests_are_attention_not_bulk(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for event_id, sender, subject, snippet in (
         ('person', 'fictional123@members.ebay.com', 'Re: Example listing', 'Thank you for your reply'),
         ('offer', 'ebay@ebay.com', 'You have a new offer: Example', 'A buyer sent a new offer'),
@@ -3434,7 +3392,7 @@ def _gmail_tiers(warehouse, messages: list[dict]) -> dict[str, str]:
     """Each message's tier, all of it addressed to Zach, by message id."""
     from psycopg2.extras import execute_values
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     rows = [
         (
             "z@x.test",
@@ -3799,7 +3757,7 @@ def test_an_away_message_is_not_taking_part_in_a_thread(warehouse):
 def test_the_people_zach_writes_to_are_counted_in_one_pass_over_his_accounts(warehouse):
     """Mail from any synced account counts, whichever mailbox holds the copy. The
     account list is read once: a lookup per message keeps the scan on one worker."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for account in ("z@x.test", "other@y.test", ""):
         warehouse._command("INSERT INTO @gmail_sync_state (account) VALUES (%s)", (account,))
     away = '{"headers": [{"name": "Auto-Submitted", "value": "auto-replied"}]}'
@@ -3923,7 +3881,7 @@ def test_a_stranger_writing_to_zach_personally_stays_direct(warehouse):
         _sent_by_zach("answered", to="sam@example-sales.com", at=_NOW + timedelta(hours=1)),
         {"id": "vendor", "from": "Vendor <vendor@example-vendor.com>", "subject": "Reorder?", "body": pitch},
     ]
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for hour in (2, 3):
         warehouse._command(
             "INSERT INTO @gmail_messages (account,message_id,thread_id,internal_date,from_address,to_addresses,synced_at)"
@@ -4447,7 +4405,7 @@ def test_a_targeted_rewalk_walks_only_candidates_resumes_and_survives_orphans(wa
     """Upgrading from a listed completed signature re-walks only candidate rows,
     resumes across ticks, does not terminate early on an orphaned timeline row,
     and falls back to full backfill from an unknown signature."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     adapter = adapter_by_name("gmail_email")
     old_sig = adapter.targeted_rewalk_from_signatures[0]
     new_sig = adapter_definition_signature(adapter)
@@ -4618,7 +4576,7 @@ def test_an_x_reread_that_only_moves_engagement_counts_does_not_bump_seq(warehou
     # fresh like/view counts. The counts stay in base_x.posts: were they in the
     # timeline row's content-guarded metadata, every run would bump seq and
     # re-chunk and re-embed the same posts.
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
 
     def post(synced_at, views: int) -> dict:
         return {
@@ -4643,7 +4601,7 @@ def test_an_x_reread_that_only_moves_engagement_counts_does_not_bump_seq(warehou
 
 
 def test_agent_harness_provenance_and_short_daily_schedules_are_background(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     rows = [
         ("interactive", 0, "help me understand this code", "{}", _NOW),
         (
@@ -4898,7 +4856,7 @@ def test_agent_harness_provenance_and_short_daily_schedules_are_background(wareh
 
 
 def test_human_duplicates_and_codex_subagent_copies_keep_the_human_self(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     typed = "Can you help me find why the fictional preview service is unavailable?"
     for session, entrypoint in (("typed-cli", "cli"), ("typed-sdk", "sdk-cli")):
         warehouse._command(
@@ -4958,7 +4916,7 @@ def test_human_duplicates_and_codex_subagent_copies_keep_the_human_self(warehous
 
 
 def test_main_repeated_opener_and_weekly_schedules_are_background(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     prefix = "Review the fictional file service and its automated weekly health audit. "
     rows = []
     for i, occurred in enumerate(
@@ -5015,7 +4973,7 @@ def test_main_repeated_opener_and_weekly_schedules_are_background(warehouse):
 
 @pytest.mark.parametrize("adapter_name", ["agent_session", "agent_session_turn"])
 def test_agent_priority_probes_are_outside_materialized_page(warehouse, adapter_name):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     adapter = adapter_by_name(adapter_name)
     sql = adapter.backfill_sql % dict(
@@ -5039,7 +4997,7 @@ def test_agent_priority_probes_are_outside_materialized_page(warehouse, adapter_
 
 
 def test_quality_regressions_for_recent_self_timeline_samples(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
 
     # Slack DMs should identify the other participant; attachment-only
@@ -5238,7 +5196,7 @@ def test_calendar_collapses_duplicate_source_rows_to_the_newest(warehouse):
     The constraint has to be dropped to reproduce this, which is only safe
     because the fixture runs in a throwaway schema.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     table_ref = warehouse.sql_relation("calendar_events")
     constraint = warehouse._query(
         "SELECT conname FROM pg_constraint WHERE conrelid = %s::regclass AND contype = 'p'",
@@ -5268,7 +5226,7 @@ def test_calendar_collapses_duplicate_source_rows_to_the_newest(warehouse):
 
 
 def test_voice_memo_timeline_refreshes_when_enrichment_arrives_later(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     adapter = adapter_by_name("voice_memo")
     warehouse._command(
         """
@@ -5318,7 +5276,7 @@ def test_voice_memo_timeline_refreshes_when_enrichment_arrives_later(warehouse):
 def test_refresh_window_converges_late_signals(warehouse):
     """A chat message classified before Zach replied is upgraded once the
     refresh window re-walks it (his reply promotes the surrounding window)."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         "INSERT INTO @slack_account_identities (account, team_id, user_id) VALUES ('z', 'T1', 'UME')"
@@ -5379,7 +5337,7 @@ def test_every_incremental_adapter_runs_before_any_refresh(warehouse):
     the first phase for the whole registry; refresh is a second phase.
     """
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     adapters = [adapter_by_name("gmail_email"), adapter_by_name("slack_message")]
     engine = _engine(warehouse, adapters=adapters)
@@ -5422,7 +5380,7 @@ def test_coverage_reconcile_picks_the_stalest_adapter_not_the_first(warehouse):
     last_reconcile_at so the one that has waited longest goes first.
     """
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -5465,7 +5423,7 @@ def test_coverage_reconcile_timestamp_persists_and_enforces_its_cadence(warehous
     of hourly and evicted the search working set on every pass.
     """
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     adapter = adapter_by_name("slack_message")
     engine = _engine(warehouse, adapters=[adapter])
@@ -5517,7 +5475,7 @@ def test_every_adapter_run_stamps_a_heartbeat(warehouse):
     indistinguishable.
     """
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -5576,7 +5534,7 @@ def test_coverage_reconcile_repairs_a_gap_whatever_caused_it(warehouse):
     absent row.
     """
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -5610,7 +5568,7 @@ def test_coverage_reconcile_repairs_a_gap_whatever_caused_it(warehouse):
 @pytest.mark.parametrize("event_skew_days", [-365, 1, 0], ids=["backdated", "future", "fresh"])
 def test_coverage_reconcile_pages_by_ingest_time(warehouse, monkeypatch, event_skew_days):
     """The ingest keyset must cross pages even when event order disagrees."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse, batch_size=2)
     try:
@@ -5700,7 +5658,7 @@ def test_incremental_recovers_a_row_written_within_the_replay_window(warehouse):
     persisted cadence and hid the old last_reconcile_at reset bug.
     """
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -5743,7 +5701,7 @@ def test_slack_incremental_drains_forward_before_replaying_a_dense_lag_window(wa
     watermark this way while the adapter reported zero incremental progress.
     """
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse, batch_size=2)
     try:
@@ -5791,7 +5749,7 @@ def test_slack_incremental_drains_forward_before_replaying_a_dense_lag_window(wa
 
 
 def test_incremental_picks_up_new_and_changed_rows(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -5843,7 +5801,7 @@ def test_apple_message_incremental_picks_up_late_attachment_enrichment(warehouse
     # The candidate-join incremental must re-emit a message when only its
     # attachment's enrichment changed (message row untouched) — the case that
     # forced the old unindexable GREATEST-over-LATERAL watermark predicate.
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:
@@ -5877,7 +5835,7 @@ def test_apple_message_incremental_picks_up_late_attachment_enrichment(warehouse
 
 
 def test_backfill_pages_newest_first(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for i in range(7):
         warehouse._command(
             """
@@ -5917,7 +5875,7 @@ def test_backfill_budget_throttles_the_rewalk_but_never_incremental_sync(warehou
     budget for the backfill loop; incremental sync -- the part that keeps the
     timeline current -- is never throttled by it.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     # Ingested well before the incremental lag window, so only the backfill
     # re-walk can deliver these seven.
     for i in range(7):
@@ -5958,7 +5916,7 @@ def test_backfill_budget_throttles_the_rewalk_but_never_incremental_sync(warehou
 
 def test_engine_pumps_into_a_separate_destination_schema(warehouse):
     """The dev mode: source stays untouched, timeline lands elsewhere."""
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     dest_schema = make_test_schema("dest")
     engine = _engine(warehouse, dest_schema=dest_schema)
@@ -5981,7 +5939,7 @@ def test_engine_pumps_into_a_separate_destination_schema(warehouse):
 
 
 def test_engine_reports_failures_loudly_but_keeps_going(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     broken = adapter_by_name("gmail_email").__class__(
         name="broken",
@@ -6006,7 +5964,7 @@ def test_engine_reports_failures_loudly_but_keeps_going(warehouse):
 
 
 def test_null_priority_fails_the_adapter_and_is_visible_in_health(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     select = """
         SELECT
@@ -6064,7 +6022,7 @@ def test_prune_removes_orphans_but_never_touches_an_append_only_adapter(warehous
     The same pass must be inert for append-only adapters, whose bounded
     incremental queries legitimately do not re-return rows they already synced.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     # The prune refuses to delete a large share of an adapter, so a two-row
     # fixture can only ever exercise the guard. Seed a realistic population so
@@ -6114,7 +6072,7 @@ def test_prune_refuses_rather_than_empty_an_adapter(warehouse):
     An authoritative query that returns nothing looks identical to one that is
     broken, mid-rebuild, or joined wrong. Refuse loudly instead of deleting.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     engine.run()
@@ -6142,7 +6100,7 @@ def test_prune_clamps_a_large_backlog_instead_of_declining_it(warehouse):
     cleanup forever. Deleting at most a tenth per run converges it in a few
     passes while keeping any single mistake bounded.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     warehouse._command(
         """
@@ -6223,7 +6181,7 @@ def test_a_retired_adapters_rows_are_removed_not_stranded(warehouse):
     53 rows in the read surface for every agent, duplicating the rows that
     superseded them, with nothing in the engine able to notice.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command(
         """
         INSERT INTO @timeline_events
@@ -6268,7 +6226,7 @@ def test_a_live_adapter_is_never_retired_by_the_cleanup(warehouse):
 
 @pytest.mark.parametrize('missing_file_timestamp', [False, True])
 def test_finance_evidence_missing_dates_never_uses_epoch(warehouse, missing_file_timestamp):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     warehouse._command("UPDATE @manual_finance_extractions SET period_end = '1970-01-01' WHERE content_sha256 = 'docsha'")
     if missing_file_timestamp:
@@ -6290,7 +6248,7 @@ def test_muse_chats_are_self_and_its_background_loops_and_files_are_not(warehous
     agent-session rules classify them with no Muse-specific SQL. A file Zach
     attached lands in workspace/user/ and is his; the agent's memory is not.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
 
     def muse_line(session: str, seq: int, role: str, text: str, *, sidechain: int = 0) -> None:
         warehouse._command(
@@ -6376,7 +6334,7 @@ def test_muse_code_typed_turns_are_self_and_its_subagents_are_background(warehou
     """
     from personal_data_warehouse.agent_sessions_drive_ingest import muse_code_event_row
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     recorded_at = int(_NOW.timestamp() * 1_000_000)
 
     def line(payload_type: str, payload: dict, record_id: str) -> dict:
@@ -6449,7 +6407,7 @@ def test_argon_typed_turns_are_self_and_its_subagents_are_background(warehouse):
     """
     from personal_data_warehouse.agent_sessions_drive_ingest import argon_event_row
 
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     created_at = _NOW.isoformat()
 
     def rows(session_id: str, steps: list[dict], session: dict) -> list[dict]:
@@ -6563,7 +6521,7 @@ def test_a_muse_loop_session_is_titled_by_its_loop_not_left_blank(warehouse):
     every row as ``entrypoint``, so the row names it. A chat keeps its first
     prompt, and a blank session from another provider is not relabelled.
     """
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
 
     def line(source: str, session: str, seq: int, role: str, text: str, entrypoint: str, sidechain: int = 0) -> None:
         table = "@muse_events" if source == "muse" else "@claude_code_events"
@@ -6848,7 +6806,7 @@ def test_incremental_drains_new_rows_before_bounded_replay(name):
 
 
 def test_adapter_health_uses_eligible_highwater_and_flags_missing_measurement(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("INSERT INTO @timeline_sync_state (adapter, backfill_done, watermark_ingest_ts) VALUES ('github_event', 1, %s)", (_NOW,))
     row = warehouse._query_dicts("SELECT * FROM @marts_timeline_adapter_health WHERE adapter = 'github_event'")[0]
     assert row['status'] == 'late'
@@ -6872,7 +6830,7 @@ def test_adapter_health_uses_eligible_highwater_and_flags_missing_measurement(wa
 
 
 def test_filtered_out_newer_github_event_does_not_create_adapter_backlog(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     adapter = adapter_by_name('github_event')
     engine = _engine(warehouse, adapters=[adapter])
@@ -6943,7 +6901,7 @@ def test_incremental_keyset_budget_and_interruption_preserve_watermark():
 
 @pytest.mark.parametrize("fast_lane", [True, False])
 def test_source_probe_is_skipped_on_fast_lane_and_fresh_scheduled_pass(warehouse, monkeypatch, fast_lane):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     adapter = adapter_by_name("github_event")
     engine = _engine(warehouse, adapters=[adapter])
@@ -6970,7 +6928,7 @@ def test_source_probe_is_skipped_on_fast_lane_and_fresh_scheduled_pass(warehouse
 
 
 def test_scheduled_pass_refreshes_overdue_source_measurement(warehouse, monkeypatch):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     adapter = adapter_by_name("github_event")
     engine = _engine(warehouse, adapters=[adapter])
@@ -6991,7 +6949,7 @@ def test_scheduled_pass_refreshes_overdue_source_measurement(warehouse, monkeypa
 
 
 def test_location_source_filter_reads_approximate_sample(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse, adapters=[adapter_by_name("android_location")])
     try:
@@ -7008,7 +6966,7 @@ def test_location_source_filter_reads_approximate_sample(warehouse):
 
 
 def test_screen_capture_active_descriptions_populate_search_text(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     captured_at = _NOW - timedelta(hours=1.5)
     # Initial run before descriptions land: raw frame has empty search_text.

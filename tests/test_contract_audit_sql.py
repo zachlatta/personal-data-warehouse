@@ -15,8 +15,8 @@ import pytest
 
 from personal_data_warehouse.relations import CANONICAL_RELATIONS
 from scripts import contract_audit
-from tests.test_schema_reorg_contract import _provision_everything
 from tests.test_schema_reorg_contract import warehouse as warehouse  # noqa: F401
+from tests.warehouse_setup import provision_every_table
 
 _PHYSICAL = {f"{relation.schema}.{relation.name}": logical for logical, relation in CANONICAL_RELATIONS.items()}
 _NAMED_RELATION = re.compile(r"\b((?:base|derived|marts|timeline|ops)\w*\.\w+)\b")
@@ -25,7 +25,7 @@ _NAMED_RELATION = re.compile(r"\b((?:base|derived|marts|timeline|ops)\w*\.\w+)\b
 @pytest.fixture()
 def audited(warehouse, monkeypatch):  # noqa: F811
     """A provisioned warehouse that answers the audit's `pdw sql` calls."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
 
     def run(intent: str, sql: str, **_: object) -> list[dict]:
         # The test's schemas are namespaced; the audit names production's.

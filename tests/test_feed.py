@@ -8,7 +8,8 @@ import pytest
 
 from personal_data_warehouse import feed
 from personal_data_warehouse.feed import EVENT_TYPES, FUNCTIONS, TABLES, TIMELINE_EVENT_TYPES, VIEWS
-from tests.conftest import cleanup_test_warehouse, open_test_warehouse, provision_timeline
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.warehouse_setup import provision_every_table
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -36,7 +37,7 @@ def test_the_removal_doc_names_every_registration_point():
 def warehouse():
     wh = open_test_warehouse(os.environ["POSTGRES_DATABASE_URL"])
     try:
-        provision_timeline(wh)
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)

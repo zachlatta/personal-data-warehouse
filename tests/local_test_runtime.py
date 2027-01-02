@@ -746,6 +746,15 @@ def use_worker_database(env: MutableMapping[str, str], worker: str | None) -> bo
                 name = psycopg2.sql.Identifier(database)
                 cursor.execute(psycopg2.sql.SQL("DROP DATABASE IF EXISTS {}").format(name))
                 cursor.execute(psycopg2.sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(name))
+                # The warehouse's big views carry cost estimates that trip JIT
+                # even over empty test tables: one marts probe spent 275 ms
+                # compiling for a query that returned no rows. Tests hold a
+                # few rows, so JIT can only cost time. Set on the role, not the
+                # database: a database cloned from a template does not inherit
+                # the template's settings. Every worker of every run alters this one
+                # role, and two at once fail with "tuple concurrently updated".
+                cursor.execute("SELECT pg_advisory_lock(hashtext('pdw_test_role_settings'))")
+                cursor.execute("ALTER ROLE CURRENT_USER SET jit = off")
         finally:
             admin.close()
         connection = psycopg2.connect(worker_url)
@@ -754,13 +763,6 @@ def use_worker_database(env: MutableMapping[str, str], worker: str | None) -> bo
             with connection.cursor() as cursor:
                 for extension in sorted(POSTGRES_EXTENSIONS):
                     cursor.execute(f"CREATE EXTENSION IF NOT EXISTS {extension}")
-                # The warehouse's big views carry cost estimates that trip JIT
-                # even over empty test tables: one marts probe spent 275 ms
-                # compiling for a query that returned no rows. Tests hold a
-                # few rows, so JIT can only cost time. Set on the role, not the
-                # database: a database cloned from a template does not inherit
-                # the template's settings.
-                cursor.execute("ALTER ROLE CURRENT_USER SET jit = off")
         finally:
             connection.close()
     except psycopg2.Error as error:

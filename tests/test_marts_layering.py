@@ -28,7 +28,8 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.local_test_runtime import active_database, provisions_template
+from tests.local_test_runtime import active_database
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.postgres import (
     ARRAY_COLUMNS,
@@ -245,15 +246,8 @@ def test_catalog_comments_reach_postgres(warehouse: PostgresWarehouse) -> None:
 # ---------------------------------------------------------------------------
 
 
-@provisions_template
-def _provision_voice_memos(wh: PostgresWarehouse) -> None:
-    wh.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    wh.ensure_alice_voice_recordings_tables()
-    wh.ensure_google_recorder_tables()
-
-
 def _seed_voice_memos(wh: PostgresWarehouse) -> None:
-    _provision_voice_memos(wh)
+    provision_every_table(wh)
 
     wh.insert_apple_voice_memos_files(
         [
@@ -1273,7 +1267,7 @@ def _landed_memo(
 
 
 def test_recording_ids_by_audio_sha_skip_empty_and_deleted_audio(warehouse: PostgresWarehouse) -> None:
-    _provision_voice_memos(warehouse)
+    provision_every_table(warehouse)
     rows = [
         ("a", "sha-1", 10, 0),
         ("b", "sha-1", 10, 0),
@@ -1398,7 +1392,7 @@ def test_voice_memo_landing_health_splits_icloud_delivery_from_pdws_own_landing(
     p90 10 min for short memos) is Apple's and is reported beside PDW's part,
     never folded into the status, so a slow iCloud day cannot hide a slow PDW.
     """
-    _provision_voice_memos(warehouse)
+    provision_every_table(warehouse)
     _landed_memo(warehouse, "fast-1", ended_ago=timedelta(hours=2), duration_seconds=12, delivery_seconds=20, landing_seconds=25)
     _landed_memo(warehouse, "fast-2", ended_ago=timedelta(hours=3), duration_seconds=30, delivery_seconds=600, landing_seconds=20)
     # Recorded on the Mac itself: the file is born when recording STARTS, so
@@ -1428,7 +1422,7 @@ def test_voice_memo_landing_health_splits_icloud_delivery_from_pdws_own_landing(
 def test_voice_memo_landing_health_counts_a_memo_still_waiting_for_its_transcript(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_voice_memos(warehouse)
+    provision_every_table(warehouse)
     _landed_memo(warehouse, "ok", ended_ago=timedelta(hours=1), duration_seconds=12, delivery_seconds=20, landing_seconds=25)
     _landed_memo(warehouse, "stuck", ended_ago=timedelta(minutes=30), duration_seconds=12, delivery_seconds=20, landing_seconds=None)
 
@@ -1438,7 +1432,7 @@ def test_voice_memo_landing_health_counts_a_memo_still_waiting_for_its_transcrip
 
 
 def test_voice_memo_landing_health_is_quiet_with_no_recent_short_memo(warehouse: PostgresWarehouse) -> None:
-    _provision_voice_memos(warehouse)
+    provision_every_table(warehouse)
     _landed_memo(warehouse, "long", ended_ago=timedelta(hours=5), duration_seconds=3600, delivery_seconds=120, landing_seconds=300)
     assert _landing(warehouse)["status"] == "quiet"
 
@@ -1454,7 +1448,7 @@ def test_voice_memo_landing_health_keeps_a_quiet_source_with_its_last_active_wee
     instead of ``quiet``. The row says quiet and carries the last week that
     had memos, so the speed claim stays checkable while nothing is recorded.
     """
-    _provision_voice_memos(warehouse)
+    provision_every_table(warehouse)
     _landed_memo(warehouse, "old-1", ended_ago=timedelta(days=20), duration_seconds=10, delivery_seconds=5, landing_seconds=20)
     _landed_memo(warehouse, "old-2", ended_ago=timedelta(days=21), duration_seconds=10, delivery_seconds=5, landing_seconds=30)
     _landed_memo(warehouse, "old-3", ended_ago=timedelta(days=22), duration_seconds=10, delivery_seconds=5, landing_seconds=40)
@@ -1478,14 +1472,8 @@ def test_voice_memo_landing_health_keeps_a_quiet_source_with_its_last_active_wee
     assert pixel["last_active_pdw_landing_p50_seconds"] is None
 
 
-@provisions_template
-def _provision_messages(wh: PostgresWarehouse) -> None:
-    wh.ensure_apple_messages_tables()
-    wh.ensure_whatsapp_tables()
-
-
 def _seed_messages(wh: PostgresWarehouse) -> None:
-    _provision_messages(wh)
+    provision_every_table(wh)
 
     wh.insert_apple_contact_cards(
         [
@@ -2189,11 +2177,10 @@ def _live_connection():
 
 def _provision_canonical_warehouse() -> None:
     """Provision the full warehouse into canonical schemas in a disposable DB."""
-    from tests.test_schema_reorg_contract import _provision_everything
 
     wh = PostgresWarehouse(_postgres_url())
     try:
-        _provision_everything.__wrapped__(wh)
+        provision_every_table.__wrapped__(wh)
     finally:
         wh.close()
 
@@ -2335,25 +2322,8 @@ def test_live_public_schema_holds_no_warehouse_objects() -> None:
 # ---------------------------------------------------------------------------
 
 
-@provisions_template
-def _provision_health(wh: PostgresWarehouse) -> None:
-    wh.ensure_whoop_tables()
-    wh.ensure_whoop_private_tables()
-    wh.ensure_hacker_news_tables()
-    wh.ensure_github_tables()
-    wh.ensure_browser_history_tables()
-    wh.ensure_x_tables()
-    wh.ensure_android_notifications_tables()
-    wh.ensure_android_messages_tables()
-    wh.ensure_android_location_tables()
-    wh.ensure_android_screen_time_tables()
-    wh.ensure_openwhoop_tables()
-    wh.ensure_screen_timelapse_tables()
-    wh.ensure_simplefin_tables()
-
-
 def _seed_health(wh: PostgresWarehouse) -> None:
-    _provision_health(wh)
+    provision_every_table(wh)
 
     wh.insert_whoop_cycles(
         [

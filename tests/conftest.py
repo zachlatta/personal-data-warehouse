@@ -29,7 +29,6 @@ from tests.local_test_runtime import (
     docker_tests_enabled,
     host_cpu_count,
     names_only_files,
-    provisions_template,
     schedule_key,
     set_active_database,
     subscription_tests_enabled,
@@ -442,12 +441,6 @@ def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Co
 # enough that its run is certainly dead.
 _TEST_SCHEMA_TIMESTAMP = re.compile(r"^pdw_test_(\d{14})_")
 _TEST_SCHEMA_MAX_AGE = timedelta(hours=12)
-
-
-@provisions_template
-def provision_timeline(warehouse: PostgresWarehouse) -> None:
-    """Shared starting schema for feed and notification fixtures."""
-    warehouse.ensure_timeline_tables()
 
 
 def make_test_schema(label: str = "") -> str:

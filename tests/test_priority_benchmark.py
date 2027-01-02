@@ -10,7 +10,7 @@ from scripts import priority_benchmark as script
 from scripts.priority_benchmark import proposed_sql, replace_required
 from tests.test_timeline import (
     warehouse,
-    _ensure_all_source_tables,
+    provision_every_table,
     _seed_sources,
     _engine,
     _gmail_tiers,
@@ -18,6 +18,7 @@ from tests.test_timeline import (
     _sent_by_zach,
     EXPECTED_SEEDED_PRIORITIES,
 )
+from tests.warehouse_setup import provision_every_table
 
 
 def payload(rows):
@@ -176,7 +177,7 @@ def test_proposed_sql_reads_no_sync_state_the_query_role_cannot(warehouse):
 
 
 def test_proposed_adapter_sql_reproduces_every_stored_classification(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     _seed_sources(warehouse)
     engine = _engine(warehouse)
     try:

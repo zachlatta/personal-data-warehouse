@@ -17,7 +17,7 @@ import pytest
 from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
-from tests.test_schema_reorg_contract import _provision_everything
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.pipeline_health import (
     DETECTOR_HEALTHY_STATUSES,
@@ -168,7 +168,7 @@ def _health(wh) -> dict[tuple[str, str], dict]:
 
 
 def test_upstream_health_compares_each_sources_newest_item_with_what_landed(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     gmail_tolerance = upstream_check("gmail").tolerance
 
@@ -248,7 +248,7 @@ def test_a_busy_source_whose_pdw_side_stalled_for_days_reads_failing(warehouse):
     pending item is carried from the first observation PDW did not catch up
     with until PDW passes it, by the collector, so its age is the stall.
     """
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse._command(
         "INSERT INTO @gmail_messages (account, message_id, internal_date, synced_at)"
@@ -292,7 +292,7 @@ def test_a_calendar_whose_stamp_trails_its_newest_event_by_a_second_has_landed(w
     slack that fully landed calendar carried a pending item forever and read
     late, then failing.
     """
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     event_updated = now - timedelta(hours=2)
     warehouse._command(
@@ -329,7 +329,7 @@ REFUSED = "chrome: Could not open /home/example/Chrome. Grant Full Disk Access t
 def test_a_source_that_could_not_be_read_is_never_ok(warehouse, device):
     """An uploader macOS refused posted no newest visit, and nothing upstream read as
     nothing to land: ``ok`` for weeks over a browser nobody could see."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{device}"
     seen_at = now - timedelta(hours=1)
@@ -392,7 +392,7 @@ def test_a_newest_item_without_a_time_is_not_recorded_as_an_empty_source():
 
 
 def test_a_writer_never_clobbers_the_pending_item(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _observe(warehouse, "gmail", "a@x.test", newest_at=now - timedelta(days=1), observed_at=now - timedelta(days=1))
     warehouse.advance_source_upstream_pending()
@@ -402,7 +402,7 @@ def test_a_writer_never_clobbers_the_pending_item(warehouse):
 
 def test_the_server_side_pollers_lookups_read_what_landed(warehouse):
     """Each new check's PDW-side lookup, against a real row: landed reads ok."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     at = now - timedelta(hours=1)
     warehouse._command(
@@ -440,7 +440,7 @@ def test_the_server_side_pollers_lookups_read_what_landed(warehouse):
 
 def test_the_device_uploaders_lookups_read_what_landed(warehouse):
     """Each device check's PDW-side lookup, against a real row: landed reads ok."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     at = now - timedelta(hours=1)
     warehouse._command(
@@ -493,7 +493,7 @@ def test_openwhoop_fails_when_the_phones_samples_have_not_landed_for_two_hours(w
     """A sample in the phone's database that PDW lacks is the strap recording and
     PDW not receiving it: late after 20 min, failing after 2 h. A strap that is
     off writes nothing, so a newest sample PDW holds reads ok however old."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     landed_at = now - timedelta(hours=9)
     warehouse.insert_openwhoop_hr_samples(
@@ -516,7 +516,7 @@ def test_openwhoop_fails_when_the_phones_samples_have_not_landed_for_two_hours(w
 
 
 def test_an_older_observation_never_overwrites_a_newer_one(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _observe(warehouse, "gmail", "a@x.test", newest_at=now, newest_id="new", observed_at=now)
     _observe(warehouse, "gmail", "a@x.test", newest_at=now - timedelta(days=1), newest_id="old",
@@ -561,7 +561,7 @@ def _whoop_private(wh) -> dict:
 
 def test_a_hole_behind_a_fresh_newest_row_is_reported_by_day(warehouse):
     """The newest cycle landed, so newest-against-newest reads ok over a hole of any length."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     present = [age for age in range(1, 41) if not 10 <= age <= 15]
     day = _seed_whoop_days(
         warehouse,
@@ -591,14 +591,14 @@ def test_a_hole_behind_a_fresh_newest_row_is_reported_by_day(warehouse):
 
 
 def test_a_full_window_of_whoop_days_is_ok(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     _seed_whoop_days(warehouse, now=datetime.now(tz=UTC))
     row = _whoop_private(warehouse)
     assert (row["status"], row["status_reason"]) == ("ok", None)
 
 
 def test_a_day_without_strap_data_in_either_feed_is_not_a_gap(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     worn = [age for age in range(1, 41) if not 10 <= age <= 15]
     _seed_whoop_days(warehouse, now=now, public=worn)
@@ -619,7 +619,7 @@ def test_a_day_without_strap_data_in_either_feed_is_not_a_gap(warehouse):
 
 
 def test_whoop_days_still_landing_or_older_than_the_window_are_not_gaps(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _seed_whoop_days(warehouse, now=now, public=range(1, 71), private=range(1, 60))
     # A cycle that opened hours ago on a day the private feed has not reached.
@@ -631,7 +631,7 @@ def test_whoop_days_still_landing_or_older_than_the_window_are_not_gaps(warehous
 
 def test_a_day_whoop_no_longer_serves_is_recorded_and_does_not_alarm(warehouse):
     """The catch-up asked WHOOP for the day again and got nothing: said, not alarmed."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     present = [age for age in range(1, 41) if age not in (10, 11)]
     day = _seed_whoop_days(warehouse, now=now, heart_rate=present)
@@ -659,7 +659,7 @@ def test_a_day_whoop_no_longer_serves_is_recorded_and_does_not_alarm(warehouse):
 
 
 def test_the_collector_writes_each_sources_detector_verdict_or_exemption(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _observe(warehouse, "google_calendar", "a@x.test/primary", newest_at=now - timedelta(hours=10),
              observed_at=now)
@@ -696,7 +696,7 @@ def test_a_laptop_scope_may_sleep_without_its_detector_going_blind(warehouse):
     slept 1.6 h against the one-hour window servers get. A laptop scope gets
     the six hours argon already had; a server's silence stays loud.
     """
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     asleep = now - timedelta(hours=2)
     for pipeline in ("claude_code", "codex"):
@@ -779,7 +779,7 @@ def _inventory(wh, now, **fields):
 
 
 def test_each_used_tool_expects_its_own_report_after_grace(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     first = now - timedelta(minutes=16)
     _inventory(warehouse, now, first_claude_at=first, first_codex_at=now - timedelta(minutes=14))
@@ -801,7 +801,7 @@ def test_each_used_tool_expects_its_own_report_after_grace(warehouse):
 
 
 def test_inventory_failure_and_expiry_are_visible_beside_healthy_uploads(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     _inventory(warehouse, now, first_codex_at=now - timedelta(hours=1))
     _observe(warehouse, "codex", "a@x.test/host-alpha", newest_at=None, observed_at=now)
@@ -816,7 +816,7 @@ def test_inventory_failure_and_expiry_are_visible_beside_healthy_uploads(warehou
 
 
 def test_retiring_a_host_requires_a_last_report_and_its_session(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     archived = now - timedelta(hours=8)
     first = archived - timedelta(hours=1)
@@ -846,7 +846,7 @@ def test_retiring_a_host_requires_a_last_report_and_its_session(warehouse):
 
 @pytest.mark.parametrize("closure", ["archived_at", "removed_at"])
 def test_final_look_must_cover_the_last_possible_write(warehouse, closure):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     closed = now - timedelta(hours=9)
     session = closed - timedelta(hours=1)
@@ -871,7 +871,7 @@ def test_final_look_must_cover_the_last_possible_write(warehouse, closure):
 
 
 def test_first_laptop_report_can_wait_for_a_wake_but_only_for_four_days(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     first = now - timedelta(hours=7)
     asleep = first + timedelta(minutes=4)
@@ -905,7 +905,7 @@ def _set_lost_copies(wh, *copies) -> None:
 
 
 def test_container_grace_begins_only_when_the_host_has_the_file(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     first = now - timedelta(hours=2)
     _inventory(warehouse, now, first_codex_at=first, codex_copy_state="pending")
@@ -932,7 +932,7 @@ def test_container_grace_begins_only_when_the_host_has_the_file(warehouse):
 @pytest.mark.parametrize("reported", [False, True])
 @pytest.mark.parametrize(("pipeline", "tool"), [("claude_code", "claude"), ("codex", "codex"), ("argon", "antigravity")])
 def test_the_wait_for_a_first_container_copy_has_a_limit(warehouse, pipeline, tool, reported):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     scope = "a@x.test/host-alpha"
     _inventory(warehouse, now, **{f"{tool}_copy_state": "pending"})
@@ -951,7 +951,7 @@ def test_the_wait_for_a_first_container_copy_has_a_limit(warehouse, pipeline, to
 
 
 def test_a_lost_container_copy_shows_on_a_host_that_reports(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     scope = "a@x.test/host-alpha"
     long_ago, finished = now - timedelta(days=3), now - timedelta(hours=1)
@@ -984,7 +984,7 @@ def test_a_lost_container_copy_shows_on_a_host_that_reports(warehouse):
 
 
 def test_a_lost_container_copy_is_not_excused_by_sleep_or_by_the_host_being_gone(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     scope = "a@x.test/host-alpha"
     asleep = now - timedelta(hours=8)
@@ -1019,7 +1019,7 @@ def test_the_agent_sources_state_the_container_copy_limits():
 
 
 def test_the_detector_view_builds_on_a_host_table_from_before_container_sessions(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("DROP VIEW @marts_ops_source_upstream_health")
     warehouse._command("ALTER TABLE @intelligence_hosts DROP COLUMN uncopied_sessions")
     warehouse.ensure_source_upstream_health_view_if_possible()
@@ -1027,7 +1027,7 @@ def test_the_detector_view_builds_on_a_host_table_from_before_container_sessions
 
 
 def test_intermittent_host_with_a_previous_report_can_sleep(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     asleep = now - timedelta(hours=8)
     _inventory(warehouse, now, first_codex_at=asleep, intermittent=1, last_seen_at=asleep)
@@ -1037,7 +1037,7 @@ def test_intermittent_host_with_a_previous_report_can_sleep(warehouse):
 
 
 def test_mac_screenshot_coverage_is_independent_of_screenshot_arrivals(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = warehouse._query("SELECT now()")[0][0]
     scope = "a@x.test/mac-laptop"
     _observe(warehouse, "browser_history", scope, newest_at=None, observed_at=now - timedelta(days=2))
@@ -1052,7 +1052,7 @@ def test_mac_screenshot_coverage_is_independent_of_screenshot_arrivals(warehouse
 
 
 def test_a_sleeping_laptop_is_away_and_the_pipeline_is_judged_on_its_other_hosts(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     asleep_at = now - timedelta(hours=30)
     for pipeline in ("claude_code", "codex", "pi", "argon"):
@@ -1081,7 +1081,7 @@ def test_a_sleeping_laptop_is_away_and_the_pipeline_is_judged_on_its_other_hosts
 
 
 def test_a_laptop_that_is_back_is_judged_like_any_host(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{LAPTOP}"
     asleep_at = now - timedelta(hours=10)
@@ -1110,7 +1110,7 @@ def test_a_laptop_that_is_back_is_judged_like_any_host(warehouse):
 
 
 def test_a_laptop_that_never_comes_back_is_flagged_past_the_longest_absence_allowed(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{LAPTOP}"
     _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
@@ -1134,7 +1134,7 @@ def test_a_laptop_that_never_comes_back_is_flagged_past_the_longest_absence_allo
 @pytest.mark.parametrize("evidence", ["another uploader", "one sparse uploader", "screenshots", "another observation", "one heartbeat"])
 def test_an_awake_laptop_with_a_silent_uploader_is_not_away(warehouse, evidence):
     """Any other sign of life says the lid is open, so the silence is a fault."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{LAPTOP}"
     _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=now)
@@ -1175,7 +1175,7 @@ def _signs_only(wh, pipeline: str, *moments: datetime) -> None:
 )
 def test_a_silent_uploader_is_flagged_by_the_clock_once_its_own_turn_has_passed(warehouse, pipeline, grace_minutes):
     """The grace runs from the first sign of life, however few follow it."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     scope = f"a@x.test/{LAPTOP}"
     _observe(warehouse, pipeline, scope, newest_at=None, observed_at=now - timedelta(hours=26))
@@ -1196,7 +1196,7 @@ def test_a_silent_uploader_is_flagged_by_the_clock_once_its_own_turn_has_passed(
 def test_sparse_signs_flag_a_silent_uploader_as_fast_as_dense_ones(warehouse, gap_minutes):
     """Signs further apart than twenty minutes once counted for two minutes
     each, which hid a silent uploader for hours."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     scope = f"a@x.test/{LAPTOP}"
     _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=26))
@@ -1211,7 +1211,7 @@ def test_sparse_signs_flag_a_silent_uploader_as_fast_as_dense_ones(warehouse, ga
 
 
 def test_only_a_wake_that_was_brief_and_is_over_leaves_the_laptop_away(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     scope = f"a@x.test/{LAPTOP}"
     _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=26))
@@ -1244,7 +1244,7 @@ def test_only_a_wake_that_was_brief_and_is_over_leaves_the_laptop_away(warehouse
 
 
 def test_signs_of_life_from_another_device_do_not_wake_the_laptop(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{LAPTOP}"
     _observe(warehouse, "claude_code", scope, newest_at=None, observed_at=now - timedelta(hours=24))
@@ -1256,7 +1256,7 @@ def test_signs_of_life_from_another_device_do_not_wake_the_laptop(warehouse):
 
 
 def test_a_server_is_never_away(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     silent_at = now - timedelta(hours=2)
     _observe(warehouse, "claude_code", f"a@x.test/{SERVER}", newest_at=None, observed_at=silent_at)
@@ -1274,7 +1274,7 @@ def test_a_server_is_never_away(warehouse):
 def test_an_item_the_laptop_was_already_failing_to_land_stays_late_while_it_sleeps(warehouse):
     """The laptop looked, for hours, at an item that never arrived. Closing the
     lid does not explain that."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{LAPTOP}"
     _observe(warehouse, "claude_code", scope, newest_at=now - timedelta(hours=15), newest_id="s1",
@@ -1289,7 +1289,7 @@ def test_an_item_the_laptop_was_already_failing_to_land_stays_late_while_it_slee
 
 
 def test_a_pipeline_only_the_laptop_feeds_says_nothing_is_being_observed(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     asleep_at = now - timedelta(hours=30)
     _observe(warehouse, "argon", f"a@x.test/{LAPTOP}", newest_at=None, observed_at=asleep_at)
@@ -1307,7 +1307,7 @@ def test_a_pipeline_only_the_laptop_feeds_says_nothing_is_being_observed(warehou
 def test_a_scope_without_a_device_belongs_to_the_laptop_only_if_no_other_host_feeds_it(warehouse):
     """X is observed per account; the heartbeats name the host that looks, which
     may be a laptop or not."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     asleep_at = now - timedelta(hours=12)
     for pipeline in ("x", "apple_notes"):
@@ -1377,7 +1377,7 @@ def _landed(wh, pipeline: str, session: str, at: datetime, *, device: str = BOX)
 
 
 def test_a_live_dev_box_is_judged_like_a_server(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{BOX}"
     _box(warehouse, state="ready", last_active_at=now)
@@ -1393,7 +1393,7 @@ def test_a_live_dev_box_is_judged_like_a_server(warehouse):
 @pytest.mark.parametrize("state", ["ready", "draining", "wiping", "deleting", "failed", None])
 def test_a_silent_dev_box_that_was_not_wiped_is_flagged(warehouse, state):
     """Alive, on its way out, or unknown to Intelligence: silence is a fault."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope, silent_at = f"a@x.test/{BOX}", now - timedelta(hours=9)
     if state:
@@ -1410,7 +1410,7 @@ def test_a_silent_dev_box_that_was_not_wiped_is_flagged(warehouse, state):
 
 
 def test_an_item_a_live_box_was_failing_to_land_stays_late_when_it_goes_silent(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     scope = f"a@x.test/{BOX}"
     _box(warehouse, state="ready", last_active_at=now)
@@ -1422,7 +1422,7 @@ def test_an_item_a_live_box_was_failing_to_land_stays_late_when_it_goes_silent(w
 
 
 def test_a_wiped_box_with_everything_landed_is_ended_and_its_pipeline_is_judged_without_it(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     ended_at = now - timedelta(days=40)
     newest = ended_at - timedelta(minutes=25)
@@ -1449,7 +1449,7 @@ def test_a_wiped_box_with_everything_landed_is_ended_and_its_pipeline_is_judged_
 
 @pytest.mark.parametrize(("missing_hours", "expected"), [(2, "late"), (30, "failing")])
 def test_a_wiped_box_whose_last_item_never_landed_stays_late_then_failing(warehouse, missing_hours, expected):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     ended_at = now - timedelta(hours=missing_hours) + timedelta(minutes=30)
     scope = f"a@x.test/{BOX}"
@@ -1467,7 +1467,7 @@ def test_a_wiped_box_whose_last_item_never_landed_stays_late_then_failing(wareho
 
 def test_a_box_last_seen_before_it_stopped_writing_is_flagged_until_its_rescued_copy_arrives(warehouse):
     """Its newest KNOWN item landed, but nobody looked at what it wrote after."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     ended_at = now - timedelta(hours=8)
     scope = f"a@x.test/{BOX}"
@@ -1494,7 +1494,7 @@ def test_a_box_last_seen_before_it_stopped_writing_is_flagged_until_its_rescued_
 def test_when_a_box_could_last_write_depends_on_why_it_was_wiped(warehouse):
     """An idle box had stopped working an hour before. Any other was working
     until its teardown, so an earlier look proves nothing about its end."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     ended_at = now - timedelta(hours=8)
     active_at = ended_at - timedelta(minutes=80)
@@ -1520,7 +1520,7 @@ def test_when_a_box_could_last_write_depends_on_why_it_was_wiped(warehouse):
 
 
 def test_a_box_record_that_does_not_prove_the_end_never_reads_ended(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     ended_at = now - timedelta(hours=20)
     scope, looked_at = f"a@x.test/{BOX}", now - timedelta(hours=9)
@@ -1547,7 +1547,7 @@ def test_a_box_record_that_does_not_prove_the_end_never_reads_ended(warehouse):
 
 
 def test_a_box_record_never_changes_how_a_server_or_the_laptop_is_judged(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     _box(warehouse, **_wiped(now - timedelta(hours=20)))
     _box(warehouse, LAPTOP, **_wiped(now - timedelta(hours=20)))
@@ -1562,7 +1562,7 @@ def test_a_box_record_never_changes_how_a_server_or_the_laptop_is_judged(warehou
 
 
 def test_a_pipeline_only_wiped_boxes_fed_says_nothing_is_being_observed(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     ended_at = now - timedelta(hours=8)
     _box(warehouse, **_wiped(ended_at))
@@ -1604,7 +1604,7 @@ def test_a_laptop_may_be_away_longer_than_it_may_go_unobserved():
 def test_muse_is_judged_at_its_vms_wake_rate_and_still_goes_blind_when_it_stops(warehouse):
     """Muse's uploader runs only while its VM is awake, so a day's sleep is not
     a detector that stopped looking; longer than a day and a margin is."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     for device, asleep in (("napping", 24), ("stopped", 27)):
         _observe(warehouse, "muse", f"a@x.test/{device}", newest_at=None, observed_at=now - timedelta(hours=asleep))
@@ -1623,7 +1623,7 @@ def test_only_the_claude_desktop_account_being_polled_is_checked(warehouse):
     """The poller watches whichever account's session was pushed last. The
     account it left kept an observation nobody would ever refresh, which read
     ``unknown`` for good and coloured the whole pipeline."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _observe(warehouse, "claude_desktop", "old@x.test", newest_at=None, observed_at=now - timedelta(days=30))
     _observe(warehouse, "claude_desktop", "new@x.test", newest_at=None, observed_at=now - timedelta(minutes=5))
@@ -1651,7 +1651,7 @@ def test_only_the_claude_desktop_account_being_polled_is_checked(warehouse):
 
 
 def test_the_polled_claude_desktop_account_is_late_when_its_newest_chat_has_not_landed(warehouse):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     _observe(warehouse, "claude_desktop", "old@x.test", newest_at=None, observed_at=now - timedelta(days=30))
     _observe(warehouse, "claude_desktop", "new@x.test", newest_at=now - timedelta(hours=3), newest_id="c1", observed_at=now)
@@ -1667,7 +1667,7 @@ def test_a_blind_detector_behind_a_failing_credential_reads_failing(warehouse):
     (the session expired). When the pipeline's own state names the failure,
     the reason the detector went blind is known, and the verdict is
     ``failing``."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     # Browser history: the uploader fails every run and never observes.
     warehouse._command(
@@ -1704,7 +1704,7 @@ def test_a_blind_detector_behind_a_failing_credential_reads_failing(warehouse):
 def test_a_failing_credential_does_not_override_a_detector_that_still_sees(warehouse):
     """An imminent ChatGPT expiry is action_required while the poller still
     polls: the detector's own verdict stands."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC)
     warehouse.ensure_chatgpt_session_table()
     warehouse._command(
@@ -1721,7 +1721,7 @@ def test_a_failing_credential_does_not_override_a_detector_that_still_sees(wareh
 
 
 def test_the_query_role_can_read_the_detector(warehouse, query_login):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     _observe(warehouse, "gmail", "a@x.test", newest_at=None, observed_at=datetime.now(tz=UTC))
     query_login(warehouse)
     connection = warehouse.read_only_connection()
@@ -1844,7 +1844,7 @@ def _run_interval(pipeline_id: str) -> timedelta:
 
 @pytest.mark.parametrize("pipeline_id", CONTACT_SOURCES)
 def test_a_quiet_contact_book_reads_quiet_and_keeps_its_last_edit_visible(warehouse, pipeline_id):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     # Far past the data interval: 150 days is stale for Apple, late for Google.
     edited_at = _seed_contact_book(
         warehouse, pipeline_id, edited_ago=timedelta(days=150), upstream_ahead_by=None,
@@ -1894,7 +1894,7 @@ def _broken_cases():
 def test_a_broken_contact_sync_stays_actionable(
     warehouse, pipeline_id, case, overrides, expected_status, data_escalates
 ):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     seed = {
         "upstream_ahead_by": None, "observed_ago": timedelta(minutes=5),
         "run_ago": timedelta(minutes=5), "run_ok": True, **overrides,
@@ -1915,7 +1915,7 @@ def test_a_broken_contact_sync_stays_actionable(
 
 @pytest.mark.parametrize("pipeline_id", CONTACT_SOURCES)
 def test_a_contact_sync_that_stopped_running_reads_stale_not_quiet(warehouse, pipeline_id):
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     # The detector last agreed, but the heartbeat is far past its stale point.
     _seed_contact_book(
         warehouse, pipeline_id, edited_ago=timedelta(days=150), upstream_ahead_by=None,

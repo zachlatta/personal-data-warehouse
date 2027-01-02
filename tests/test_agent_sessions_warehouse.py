@@ -6,7 +6,8 @@ import os
 import pytest
 from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.agent_sessions_drive_ingest import (
     AgentSessionsDriveIngestRunner,
@@ -28,8 +29,7 @@ def _postgres_url() -> str:
 
 @pytest.fixture()
 def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
+    wh = open_test_warehouse(_postgres_url())
     try:
         yield wh
     finally:
@@ -96,7 +96,7 @@ def test_ensure_creates_table_and_view(warehouse) -> None:
 
 
 def test_insert_upserts_by_primary_key(warehouse) -> None:
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     warehouse.insert_agent_session_events([_event_row(text="first", sync_version=1)])
     warehouse.insert_agent_session_events([_event_row(text="second", sync_version=2)])
     rows = warehouse._query("SELECT text FROM @ai_conversation_events WHERE event_uuid = 'evt-1'")
@@ -104,7 +104,7 @@ def test_insert_upserts_by_primary_key(warehouse) -> None:
 
 
 def test_clean_agent_sessions_view_rolls_up_session(warehouse) -> None:
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     warehouse.insert_agent_session_events(
         [
             _event_row(
@@ -175,35 +175,7 @@ def test_search_text_includes_agent_session_branches(warehouse) -> None:
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
     # Build the full schema so the timeline-backed search_text() function exists.
-    warehouse.ensure_tables()
-    warehouse.ensure_calendar_tables()
-    warehouse.ensure_contacts_tables()
-    warehouse.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    warehouse.ensure_apple_notes_tables()
-    warehouse.ensure_apple_messages_tables()
-    warehouse.ensure_whatsapp_tables()
-    warehouse.ensure_photos_tables()
-    warehouse.ensure_slack_tables()
-    warehouse.ensure_upstream_mutation_tables()
-    warehouse.ensure_agent_sessions_tables()
-    warehouse.ensure_google_drive_source_tables()
-    warehouse.ensure_whoop_tables()
-    warehouse.ensure_whoop_private_tables()
-    warehouse.ensure_hacker_news_tables()
-    warehouse.ensure_github_tables()
-    warehouse.ensure_browser_history_tables()
-    warehouse.ensure_x_tables()
-    warehouse.ensure_android_notifications_tables()
-    warehouse.ensure_android_messages_tables()
-    warehouse.ensure_android_location_tables()
-    warehouse.ensure_android_screen_time_tables()
-    warehouse.ensure_openwhoop_tables()
-    warehouse.ensure_screen_timelapse_tables()
-    warehouse.ensure_simplefin_tables()
-    warehouse.ensure_finance_tables()
-    warehouse.ensure_manual_finance_tables()
-    warehouse.ensure_alice_voice_recordings_tables()
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
 
     warehouse.insert_agent_session_events(
         [
@@ -298,7 +270,7 @@ def test_legacy_codex_custom_tool_rows_are_renormalized_in_place(warehouse) -> N
     # first, and a partial index keeps the probe free once the drain is done.
     import json
 
-    warehouse.ensure_agent_sessions_tables()
+    provision_every_table(warehouse)
     call_line = {
         "type": "response_item",
         "timestamp": "2026-09-30T09:18:10.233Z",

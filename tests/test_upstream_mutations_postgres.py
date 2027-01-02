@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 from dotenv import load_dotenv
 
-from tests.conftest import cleanup_test_warehouse, make_test_schema
+from tests.conftest import cleanup_test_warehouse, open_test_warehouse
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.schema import (
     CALENDAR_EVENT_COLUMNS,
@@ -56,9 +57,9 @@ def _postgres_url() -> str:
 
 @pytest.fixture()
 def warehouse():
-    schema = make_test_schema()
-    wh = PostgresWarehouse(_postgres_url(), schema=schema)
+    wh = open_test_warehouse(_postgres_url())
     try:
+        provision_every_table(wh)
         yield wh
     finally:
         cleanup_test_warehouse(wh)
@@ -81,7 +82,6 @@ def _seed_mutation_request(
     cover the Dagster worker's claim/execute/observe path, so they seed the rows the Go
     proposer would have written rather than going through a second Python proposer.
     """
-    warehouse.ensure_upstream_mutation_tables()
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -211,7 +211,6 @@ def _gmail_thread_label_mutation(*, thread_id: str, archive: bool) -> dict[str, 
 def test_gmail_message_ids_for_thread_label_mutation_selects_matching_threads(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(message_id="m1", thread_id="thread-1", subject="One", labels=["INBOX"], sync_version=1),
@@ -233,7 +232,6 @@ def test_gmail_message_ids_for_thread_label_mutation_selects_matching_threads(
 
 
 def test_upstream_mutation_claim_fail_and_observe_transitions(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(message_id="m1", thread_id="thread-1", subject="One", labels=["INBOX"], sync_version=1),
@@ -289,7 +287,6 @@ def test_upstream_mutation_claim_fail_and_observe_transitions(warehouse: Postgre
 
 
 def test_complete_upstream_mutations_bulk_updates_rows_and_events(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(message_id="m1", thread_id="thread-1", subject="One", labels=["INBOX"], sync_version=1),
@@ -389,7 +386,6 @@ def test_succeeded_upstream_mutation_observation_state_tracks_backlog_watermark(
 
 
 def test_reclaim_stale_executing_mutations_resets_orphaned_gmail_rows(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(message_id="m1", thread_id="thread-1", subject="One", labels=["INBOX"], sync_version=1),
@@ -494,7 +490,6 @@ def test_reclaim_stale_executing_mutations_resets_orphaned_gmail_rows(warehouse:
 
 
 def test_reclaim_stale_executing_mutations_leaves_non_idempotent_ops(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(message_id="m1", thread_id="thread-1", subject="One", labels=["INBOX"], sync_version=1),
@@ -553,7 +548,6 @@ def test_reclaim_stale_executing_mutations_leaves_non_idempotent_ops(warehouse: 
 
 
 def test_gmail_unarchive_mutation_claim_and_observe(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(message_id="m1", thread_id="archived-thread", subject="Archived", labels=[], sync_version=1),
@@ -601,7 +595,6 @@ def test_gmail_unarchive_mutation_claim_and_observe(warehouse: PostgresWarehouse
 
 
 def test_gmail_modify_thread_labels_mutation_claim_and_observe(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(
@@ -664,7 +657,6 @@ def test_gmail_modify_thread_labels_mutation_claim_and_observe(warehouse: Postgr
 
 
 def test_gmail_send_email_mutation_claim_and_observe(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_tables()
     warehouse.insert_messages(
         [
             _message_row(message_id="m1", thread_id="thread-1", subject="Existing thread", labels=["INBOX"], sync_version=1),
@@ -721,7 +713,6 @@ def test_gmail_send_email_mutation_claim_and_observe(warehouse: PostgresWarehous
 
 
 def test_contact_mutation_claim_and_observe(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_contacts_tables()
     warehouse.insert_contact_cards(
         [
             _contact_card_row(card_id="people/c1", etag="etag-1", display_name="Update Me"),
@@ -781,7 +772,6 @@ def test_contact_mutation_claim_and_observe(warehouse: PostgresWarehouse) -> Non
 def test_contact_nickname_update_observes_synced_value_when_response_etag_differs(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_contacts_tables()
     warehouse.insert_contact_cards(
         [
             _contact_card_row(card_id="people/c1", etag="etag-before", display_name="Update Me"),
@@ -900,7 +890,6 @@ def test_calendar_event_mutation_claim_and_observe(warehouse: PostgresWarehouse)
 def test_slack_mark_read_target_and_observation_are_pinned_to_exact_message(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_slack_tables()
     conversation_id = "D1"
     target_ts = "1593473566.000200"
     warehouse.insert_slack_conversations(
@@ -959,7 +948,6 @@ def test_slack_mark_read_target_survives_the_message_being_deleted_after_review(
     # auto-post deleted in between is still an exact point in that
     # conversation, so a read cursor can be moved through it. A thread reply
     # still needs a live parent.
-    warehouse.ensure_slack_tables()
     conversation_id = "C1"
     deleted_ts = "1593473566.000200"
     warehouse.insert_slack_conversations(
@@ -984,7 +972,6 @@ def test_slack_send_targets_and_observation_are_pinned_to_synced_rows(
 ) -> None:
     from personal_data_warehouse.schema import SLACK_USER_COLUMNS
 
-    warehouse.ensure_slack_tables()
     warehouse.insert_slack_conversations(
         [
             _slack_conversation_row(conversation_id="D1", last_read="1.0", user="U-MARCUS"),
@@ -1265,7 +1252,6 @@ def test_ensure_upstream_mutation_tables_declares_the_supersede_column(warehouse
 # must never claim its rows, and the request-status roll-up the worker runs
 # after a claim must read a wholly withdrawn request as withdrawn, not denied.
 def test_withdrawn_mutations_are_never_claimed_and_roll_up_as_withdrawn(warehouse: PostgresWarehouse) -> None:
-    warehouse.ensure_upstream_mutation_tables()
     now = datetime.now(tz=UTC)
     warehouse._command(
         """
@@ -1323,7 +1309,6 @@ def test_a_requests_mutations_are_claimed_in_the_order_they_were_proposed(wareho
 def test_gmail_label_and_filter_mutations_are_observed_once_the_snapshot_shows_them(
     warehouse: PostgresWarehouse,
 ) -> None:
-    warehouse.ensure_tables()
     specs = [
         ("gmail.create_label", {"name": "New"}, {"label_id": "Label_new"}),
         ("gmail.update_label", {"label_id": "Label_7", "new_name": "Reading"}, {"label_id": "Label_7"}),

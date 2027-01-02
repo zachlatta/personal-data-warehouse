@@ -27,9 +27,9 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 
-from tests.local_test_runtime import provisions_template
 from tests.warehouse_source import WAREHOUSE_SOURCE_FILES, warehouse_source
 from tests.conftest import cleanup_test_warehouse, make_test_schema, open_test_warehouse
+from tests.warehouse_setup import provision_every_table
 
 from personal_data_warehouse.postgres import POSTGRES_TABLES, PostgresWarehouse
 from personal_data_warehouse.relations import (
@@ -67,47 +67,6 @@ def warehouse():
         yield wh
     finally:
         cleanup_test_warehouse(wh)
-
-
-@provisions_template
-def _provision_everything(wh: PostgresWarehouse) -> None:
-    wh.ensure_tables()
-    wh.ensure_calendar_tables()
-    wh.ensure_contacts_tables()
-    wh.ensure_google_drive_source_tables()
-    wh.ensure_slack_tables()
-    wh.ensure_apple_notes_tables()
-    wh.ensure_apple_messages_tables()
-    wh.ensure_apple_voice_memos_tables(backfill_content_hashes=False)
-    wh.ensure_alice_voice_recordings_tables()
-    wh.ensure_whatsapp_tables()
-    wh.ensure_photos_tables()
-    wh.ensure_resideo_tables()
-    wh.ensure_comma_tables()
-    wh.ensure_whoop_tables()
-    wh.ensure_whoop_private_tables()
-    wh.ensure_hacker_news_tables()
-    wh.ensure_github_tables()
-    wh.ensure_browser_history_tables()
-    wh.ensure_x_tables()
-    wh.ensure_android_notifications_tables()
-    wh.ensure_android_messages_tables()
-    wh.ensure_android_location_tables()
-    wh.ensure_android_screen_time_tables()
-    wh.ensure_openwhoop_tables()
-    wh.ensure_screen_timelapse_tables()
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_plaid_tables()
-    wh.ensure_simplefin_tables()
-    wh.ensure_finance_tables()
-    wh.ensure_manual_finance_tables()
-    wh.ensure_receipt_tables()
-    wh.ensure_agent_tables()
-    wh.ensure_whatsapp_client_session_table()
-    wh.ensure_timeline_tables()
-    wh.ensure_search_index_tables()
-    wh.ensure_upstream_mutation_tables()
-    wh.ensure_pipeline_health_tables()
 
 
 # ---------------------------------------------------------------------------
@@ -1185,7 +1144,7 @@ def _inventory(wh: PostgresWarehouse, sql: str) -> set[tuple[str, str]]:
 
 
 def test_fresh_database_object_inventory_matches_the_catalog(warehouse: PostgresWarehouse) -> None:
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     namespace = warehouse.schema_namespace
 
     def expected(kinds: set[str]) -> set[tuple[str, str]]:
@@ -1237,7 +1196,7 @@ def test_fresh_database_object_inventory_matches_the_catalog(warehouse: Postgres
 def test_fresh_database_has_no_pre_reorg_schemas_or_shadowing_routines(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     namespace = warehouse.schema_namespace
     legacy_schemas = [
         physical_schema_name(schema, namespace=namespace)
@@ -1315,7 +1274,7 @@ def test_schema_comments_publish_the_start_here_guidance(warehouse: PostgresWare
 def test_query_role_reads_public_relations_and_is_denied_private(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     namespace = warehouse.schema_namespace
     role = warehouse.query_role
 
@@ -1343,7 +1302,7 @@ def test_query_role_reads_public_relations_and_is_denied_private(
 
 
 def test_query_role_can_execute_the_search_interface(warehouse: PostgresWarehouse) -> None:
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     role = warehouse.query_role
     # The trailing text[] is the priority-tier filter. It is part of the
     # signature the query role must be able to execute, not an optional extra:
@@ -1376,7 +1335,7 @@ def test_guide_only_names_columns_that_exist_on_their_relations(
     ``participants`` / ``action_items`` in place of ``participants_json`` /
     ``action_items_json`` on ``marts_voice_memos.recordings``).
     """
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     by_physical = {
         warehouse.physical_schema_name(schema): schema for schema in ALL_CANONICAL_SCHEMAS
     }
@@ -1408,7 +1367,7 @@ def test_every_ensure_path_adds_a_column_its_spec_gained_to_a_table_that_already
     # (5aae109), the health snapshots (f9de2aa), resideo_thermostats (f37f22b).
     # This provisions, drops a column from every table as an older deployment
     # would lack it, provisions again, and expects every column back.
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     dropped: dict[str, str] = {}
     for table, spec in POSTGRES_TABLES.items():
         sql_name = warehouse.sql_relation(table)
@@ -1435,7 +1394,7 @@ def test_every_ensure_path_adds_a_column_its_spec_gained_to_a_table_that_already
         dropped[table] = column
     assert "resideo_thermostats" in dropped and len(dropped) > 100
 
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
 
     missing = sorted(
         f"{table}.{column}" for table, column in dropped.items() if column not in warehouse._present_columns(table)

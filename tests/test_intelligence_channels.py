@@ -37,9 +37,9 @@ from personal_data_warehouse.intelligence_sync import (
 from personal_data_warehouse.pipeline_health import PipelineHealthCollector
 from personal_data_warehouse.postgres import _bot_turn_header_ids_sql
 from personal_data_warehouse.timeline import TimelineSyncEngine, adapter_by_name
-from tests.local_test_runtime import provisions_template
 from tests.test_postgres_warehouse import warehouse  # noqa: F401 - fixture
-from tests.test_source_sla import _box, _health, _landed, _observe, _provision_everything, _verdict, _wiped
+from tests.test_source_sla import _box, _health, _landed, _observe, _verdict, _wiped
+from tests.warehouse_setup import provision_every_table
 
 ACCOUNT = "owner@example.com"
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -346,14 +346,6 @@ class Upstream:
         )
 
 
-@provisions_template
-def _provision(wh) -> None:
-    wh.ensure_agent_sessions_tables()
-    wh.ensure_intelligence_tables()
-    wh.ensure_timeline_tables()
-    wh.ensure_pipeline_health_tables()
-
-
 @pytest.fixture(params=["old", "new"])
 def new_shape(request) -> bool:
     return request.param == "new"
@@ -361,7 +353,7 @@ def new_shape(request) -> bool:
 
 @pytest.fixture()
 def upstream(warehouse, new_shape):  # noqa: F811 - pytest fixture injection
-    _provision(warehouse)
+    provision_every_table(warehouse)
     stand_in = Upstream(warehouse._database_url, new=new_shape)
     stand_in.add_bot(ALPHA, "alpha")
     stand_in.add_bot(BETA, "beta")
@@ -470,7 +462,7 @@ def test_only_completed_removal_of_the_current_host_counts(warehouse, fleet):  #
 
 @pytest.mark.parametrize("online", [True, False, None])
 def test_removed_host_final_look_uses_the_last_live_snapshot(warehouse, online, new_shape):  # noqa: F811
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     fleet = Upstream(warehouse._database_url, new=new_shape)
     fleet.add_bot(ALPHA, "alpha")
     fleet.add_bot(BETA, "beta")
@@ -655,7 +647,7 @@ BOX = "example-box-20260102-0a1b2c"
 @pytest.fixture()
 def judged_fleet(warehouse, new_shape):  # noqa: F811
     """A fleet whose sync is judged by the detector view, under the account the reports use."""
-    _provision_everything(warehouse)
+    provision_every_table(warehouse)
     fleet = Upstream(warehouse._database_url, new=new_shape)
     fleet.add_bot(ALPHA, "alpha")
     fleet.add_bot(BETA, "beta")

@@ -1843,10 +1843,11 @@ def test_the_template_hash_covers_every_file_under_src(tmp_path, monkeypatch) ->
 def test_source_tests_expose_their_database_helpers_to_the_runner() -> None:
     from pathlib import Path
 
-    from tests import local_test_runtime, test_muse_conversation, test_pipeline_health, test_search_index
+    from tests import local_test_runtime, test_muse_conversation, test_pipeline_health, test_search_text_dated
     from tests import test_file_attachment_enrichment as attachments
     from tests import test_postgres_warehouse as postgres
-    from tests import test_priority_benchmark, test_timeline
+    from tests import test_priority_benchmark, warehouse_setup
+    from tests.warehouse_setup import provision_every_table
 
     # A local import hides the call from both template selection and cache invalidation.
     assert callable_requires_postgres(
@@ -1854,30 +1855,31 @@ def test_source_tests_expose_their_database_helpers_to_the_runner() -> None:
     )
     assert template_provisioner(
         test_muse_conversation.test_a_partial_source_is_never_ok_and_turns_red_when_it_stops
-    ) is test_pipeline_health._provision_every_table
+    ) is provision_every_table
     assert template_provisioner(
         test_priority_benchmark.test_gmail_direct_demotion_synthetic_benchmark_cases
-    ) is test_timeline._ensure_all_source_tables
+    ) is provision_every_table
     for test in (
         test_pipeline_health.test_slack_dm_landing_leaves_out_quiet_dms_waking_inside_their_poll_interval,
         postgres.test_slack_conversation_health_judges_dm_landing_latency,
         postgres.test_slack_conversation_health_reads_late_dms_as_late_and_quiet_dms_as_unknown,
     ):
-        assert template_provisioner(test) is postgres._ensure_all_table_groups
-    sources = local_test_runtime._provisioner_source_files(test_search_index._provision.__wrapped__)
-    assert Path(postgres.__file__).resolve() in sources
+        assert template_provisioner(test) is provision_every_table
+    # A helper that calls another is keyed by both files.
+    sources = local_test_runtime._provisioner_source_files(test_search_text_dated._provision_history.__wrapped__)
+    assert Path(warehouse_setup.__file__).resolve() in sources
 
 
 def test_a_provisioner_template_key_covers_the_test_helpers_it_calls() -> None:
     from pathlib import Path
 
     import tests.local_test_runtime as runtime
-    from tests.test_timeline import _ensure_all_source_tables
+    from tests.warehouse_setup import provision_every_table
 
-    files = runtime._provisioner_source_files(getattr(_ensure_all_source_tables, "__wrapped__"))
-    assert Path(runtime.__file__).resolve().parent / "test_timeline.py" in files
+    files = runtime._provisioner_source_files(getattr(provision_every_table, "__wrapped__"))
+    assert Path(runtime.__file__).resolve().parent / "warehouse_setup.py" in files
     # A helper's own module is part of its key: editing it builds a new template.
-    key, shared = runtime._provisioner_template_key(_ensure_all_source_tables)
+    key, shared = runtime._provisioner_template_key(provision_every_table)
     assert shared is True and len(key) == 12
 
 

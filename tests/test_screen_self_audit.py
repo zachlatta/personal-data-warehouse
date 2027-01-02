@@ -17,7 +17,7 @@ from personal_data_warehouse.screen_self_audit import (
     run_screen_self_audit,
 )
 from personal_data_warehouse.timeline import TIMELINE_ADAPTERS
-from tests.test_pipeline_health import _provision_every_table, warehouse  # noqa: F401
+from tests.test_pipeline_health import warehouse  # noqa: F401
 from tests.test_timeline_priority_automation import (
     _CONTINUE_WRAPPER,
     _FOLLOW_UP_WRAPPER,
@@ -29,6 +29,7 @@ from tests.test_timeline_priority_automation import (
     spoofed_deliveries,
     two_emails,
 )
+from tests.warehouse_setup import provision_every_table
 
 
 def _frame(wh, device, captured_at, app, summary, *, state="active", window_title=""):
@@ -60,8 +61,7 @@ def test_audited_adapters_are_registered():
 
 
 def test_audit_records_follow_through_and_screen_coverage_per_channel(warehouse):  # noqa: F811
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t = now - timedelta(hours=SETTLE_HOURS + 24)
 
@@ -138,8 +138,7 @@ def test_mail_to_his_agents_matches_the_turn_that_delivered_it(warehouse):  # no
     reaches PDW as the agent turn that delivered it, which is `self` and
     flagged `zach_email` (timeline). A send frame matches that turn; another
     self agent turn at the same moment is not an email send."""
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t = now - timedelta(hours=SETTLE_HOURS + 24)
 
@@ -175,8 +174,7 @@ def test_sent_recall_widens_its_window_until_it_holds_enough_sends(warehouse):  
     sent_recall rests on one frame. The recall window doubles up to four
     weeks until it holds RECALL_MIN_SENT_FRAMES sends, and the run records
     which window it used and its counts."""
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     end = now - timedelta(hours=SETTLE_HOURS)
     # One send in the last week; four more in the week before; one more in week four.
@@ -206,8 +204,7 @@ def test_a_run_from_before_the_recall_window_reads_its_own_window(warehouse):  #
     """A run written before the recall window existed has recall_window_days
     = 0 (the column default the ensure path adds); the mart reads its
     sent_recall over its own seven-day window and counts."""
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     end = datetime.now(tz=UTC).replace(microsecond=0) - timedelta(hours=SETTLE_HOURS)
     warehouse._command(
         "INSERT INTO @screen_self_audit (measured_at, channel, adapters, window_start_at, window_end_at, "
@@ -225,8 +222,7 @@ def test_a_frame_showing_an_earlier_reply_matches_its_thread(warehouse):  # noqa
     thread again; the window title is the subject. A self event of the same
     channel carrying that subject in the day before is the send it shows.
     A subject he did not send to, or a send a day too old, is not."""
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t = now - timedelta(hours=SETTLE_HOURS + 30)
 
@@ -254,8 +250,7 @@ def test_a_frame_showing_an_earlier_reply_matches_its_thread(warehouse):  # noqa
 
 
 def test_the_collector_records_a_run(warehouse):  # noqa: F811
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     PipelineHealthCollector(warehouse).run()
     rows = warehouse._query_dicts("SELECT channel FROM @screen_self_audit ORDER BY channel")
     assert [row["channel"] for row in rows] == ["agent_email", "email", "phone_messages", "slack", "whatsapp"]
@@ -302,8 +297,7 @@ def _set_tier(wh, event_id, tier, flag, ids=()):
 
 def test_the_audit_flags_an_omitted_email_and_recovers_when_it_is_restored(warehouse):  # noqa: F811
     """No screenshot is involved: the deliveries themselves say what is missing."""
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now, _ = _audited_deliveries(warehouse)
     healthy = {"status": "ok", "delivered_emails": 3, "delivered_emails_missing": 0,
                "delivered_emails_duplicated": 0, "self_emails_unverified": 0, "sent_frames": 0}
@@ -325,8 +319,7 @@ def test_the_audit_flags_an_omitted_email_and_recovers_when_it_is_restored(wareh
 
 
 def test_the_audit_flags_an_email_counted_twice_and_a_self_turn_nobody_delivered(warehouse):  # noqa: F811
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now, _ = _audited_deliveries(warehouse)
     _set_tier(warehouse, "claude_code|three-again|4", "self", True, ["a3"])
     doubled = _agent_email_audit(warehouse, now)
@@ -342,8 +335,7 @@ def test_the_audit_flags_an_email_counted_twice_and_a_self_turn_nobody_delivered
 def test_the_audit_sees_an_email_in_a_wrapper_the_timeline_rule_does_not_know(warehouse):  # noqa: F811
     """The audit must not share the rule's blind spot: his address is vouched for
     by earlier deliveries, so a new wording is a miss, not silence."""
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now, start = _audited_deliveries(warehouse)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         ("reworded", 9, _delivery("a9", label="Here is a message for you:"),
@@ -356,8 +348,7 @@ def test_the_audit_sees_an_email_in_a_wrapper_the_timeline_rule_does_not_know(wa
 
 def _audit_of(warehouse, texts):
     """The verdict on these turns after the real adapters ran, two days into the window."""
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     _insert_turns(warehouse, "claude_code_events", "claude_code", [
         (name, seq, text, {"occurred_at": now - timedelta(days=2) + timedelta(minutes=seq), "ingested_at": now})
@@ -412,9 +403,7 @@ def test_the_audit_checks_both_emails_of_one_turn(warehouse):  # noqa: F811
 
 
 def test_slack_cannot_read_ok_while_a_chats_start_is_overdue(warehouse):  # noqa: F811
-    _provision_every_table(warehouse)
-    warehouse.ensure_timeline_tables()
-    warehouse.ensure_pipeline_health_tables()
+    provision_every_table(warehouse)
     now = datetime.now(tz=UTC).replace(microsecond=0)
     t = now - timedelta(hours=SETTLE_HOURS + 24)
     _frame(warehouse, "laptop", t, "Slack", "Zach posted a message in a fictional channel.")
@@ -445,7 +434,7 @@ def test_slack_cannot_read_ok_while_a_chats_start_is_overdue(warehouse):  # noqa
 
 def test_the_audit_view_is_built_before_slack_state_has_the_new_columns(warehouse):  # noqa: F811
     """Right after a deploy the health collector may run before the first Slack run."""
-    _provision_every_table(warehouse)
+    provision_every_table(warehouse)
     warehouse._command("DROP VIEW @marts_screen_self_audit, @marts_ops_slack_conversation_health", ())
     warehouse._command("ALTER TABLE @slack_sync_state DROP COLUMN history_start_pending_at", ())
 

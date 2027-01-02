@@ -7,7 +7,8 @@ import shlex
 import pytest
 
 from personal_data_warehouse.timeline import adapter_by_name
-from tests.test_timeline import _NOW, _engine, _ensure_all_source_tables, warehouse
+from tests.test_timeline import _NOW, _engine, warehouse
+from tests.warehouse_setup import provision_every_table
 
 PROMPT = (
     "Coordination: please inspect the fictional service and report its current state. "
@@ -30,7 +31,7 @@ PROMPT = (
 def test_delivery_proof_requires_an_earlier_call_from_another_session(
     warehouse, kind, offset, same_session, expected
 ):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for seq, text in ((0, "Help me understand this fictional service."), (10, PROMPT)):
         warehouse._command(
             "INSERT INTO @claude_code_events (source,session_id,event_uuid,seq,occurred_at,role,text,ingested_at) "
@@ -83,7 +84,7 @@ def test_delivery_proof_requires_an_earlier_call_from_another_session(
 
 
 def test_similar_human_text_without_matching_delivery_stays_self(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     # Same introductory topic and ending, different independent middle segments.
     typed = (
         PROMPT[:32]
@@ -122,7 +123,7 @@ def test_similar_human_text_without_matching_delivery_stays_self(warehouse):
 
 
 def test_explicit_agent_relay_marker_is_background_without_a_tool_record(warehouse):
-    _ensure_all_source_tables(warehouse)
+    provision_every_table(warehouse)
     for seq, text in (
         (0, "Help me inspect the fictional service."),
         (10, "Please stop this task (relayed by another agent at the user's request)."),

@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 from tests.conftest import cleanup_test_warehouse, open_test_warehouse
 from tests.lock_waits import waits_for_a_lock
-from tests.local_test_runtime import provisions_template, reserved_parallel_workers
+from tests.local_test_runtime import reserved_parallel_workers
 
 from personal_data_warehouse.pipeline_health_views import TIMELINE_HEAP_RESIDENCY_FLOOR
 from personal_data_warehouse.postgres import PostgresWarehouse
@@ -58,14 +58,6 @@ def warehouse():
 
 def _pgvector_usable(wh: PostgresWarehouse) -> bool:
     return wh.pgvector_available()
-
-
-@provisions_template
-def _provision(wh: PostgresWarehouse) -> None:
-    # The timeline engine runs every adapter, so every source table must
-    # exist; borrow the exhaustive helper the search_text tests use.
-    _ensure_all_table_groups.__wrapped__(wh)
-    wh.ensure_search_index_tables()
 
 
 def _sync_timeline(wh: PostgresWarehouse, *, adapters=None) -> None:
@@ -215,11 +207,12 @@ def test_oldest_pending_timeline_write_is_the_epoch_when_nothing_is_pending(
 # --- chunk builder (live) -----------------------------------------------------
 
 from tests.test_postgres_warehouse import (  # noqa: E402 - shared fixtures
-    _ensure_all_table_groups,
+    provision_every_table,
     _message_row,
     _slack_conversation_row,
     _slack_message_row,
 )
+from tests.warehouse_setup import provision_every_table
 
 
 def _seed_slack(wh: PostgresWarehouse, texts: list[str], *, start_minute: int = 0) -> None:
@@ -241,7 +234,7 @@ def _seed_slack(wh: PostgresWarehouse, texts: list[str], *, start_minute: int = 
 
 
 def test_chunk_builder_windows_chat_and_chunks_documents(warehouse: PostgresWarehouse) -> None:
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(warehouse, ["morning standup notes", "the quokka budget is approved", "lunch plans"])
     warehouse.insert_messages(
@@ -290,8 +283,7 @@ def test_chunk_builder_windows_chat_and_chunks_documents(warehouse: PostgresWare
 
 
 def test_chunk_builder_skips_machinery_adapters(warehouse: PostgresWarehouse) -> None:
-    _provision(warehouse)
-    warehouse.ensure_agent_tables()
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     from personal_data_warehouse.schema import AGENT_RUN_COLUMNS
 
@@ -349,7 +341,7 @@ def test_embedding_backfill_keeps_interactive_embedding_latency_bounded(
     bounded batches serially instead of continuously occupying both TEI lanes.
     """
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
 
@@ -409,7 +401,7 @@ def test_an_embedding_request_is_bounded_by_its_size_not_only_its_count() -> Non
 
 
 def test_embedding_runner_reports_unconfigured(warehouse: PostgresWarehouse) -> None:
-    _provision(warehouse)
+    provision_every_table(warehouse)
     for var in ("SEARCH_EMBEDDINGS_API_KEY", "SEARCH_EMBEDDINGS_BASE_URL"):
         assert not os.environ.get(var), f"{var} set in test env; unset to run this test"
     stats = SearchEmbeddingRunner(warehouse).run()
@@ -417,7 +409,7 @@ def test_embedding_runner_reports_unconfigured(warehouse: PostgresWarehouse) -> 
 
 
 def test_embedding_runner_embeds_each_distinct_text_once(warehouse: PostgresWarehouse) -> None:
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -452,7 +444,7 @@ def test_search_hybrid_fuses_semantic_and_keyword_ranks(warehouse: PostgresWareh
     if not rows:
         pytest.skip("pg_textsearch is not installed/preloaded on this Postgres host")
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(
         warehouse,
@@ -570,7 +562,7 @@ def test_search_hybrid_fuse_settles_a_tie_at_the_cut_by_the_newest_event(warehou
     """
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
-    _provision(warehouse)
+    provision_every_table(warehouse)
     ranks = range(1, 13)
     events = [(f"a-old{n:02d}", n, "direct") for n in ranks]
     events += [(f"b-new{n:02d}", 100 + n, "direct") for n in ranks]
@@ -594,7 +586,7 @@ def test_search_hybrid_fuse_ranks_filters_and_cuts_like_the_documented_rule(
     """Random evidence, with refs that left the timeline and many equal scores."""
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
-    _provision(warehouse)
+    provision_every_table(warehouse)
     rng = random.Random(20200101)
     tiers = ["self", "direct", "cc", "noise", "background"]
     # Few distinct times, so events also share a time.
@@ -627,7 +619,7 @@ def test_search_hybrid_fuse_stops_reading_once_enough_candidates_survive(
     """Contract C6: each candidate costs a heap visit, a cold one a disk read."""
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
-    _provision(warehouse)
+    provision_every_table(warehouse)
     events = [(f"w{n:03d}", n, "noise" if n % 2 else "direct") for n in range(200)]
     _seed_fuse_events(warehouse, events)
     refs = [f"slack_message:{event_id}" for event_id, _, _ in events]
@@ -673,7 +665,7 @@ def test_voice_memo_slack_identity_hints_read_timeline_search_on_a_real_warehous
     """
     from personal_data_warehouse.apple_voice_memos_enrichment import load_slack_event_identity_snippets
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(
         warehouse,
@@ -709,7 +701,7 @@ def test_hybrid_literal_leg_returns_the_chat_member_that_holds_the_literal(
     and honour the priority scope while doing it."""
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(warehouse, ["morning standup", "the zq9token budget is approved", "lunch plans"])
     _sync_timeline(warehouse)
@@ -754,7 +746,7 @@ def test_hybrid_literal_leg_stays_on_a_literal_plan_past_the_fifth_call(
 
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(warehouse, ["morning standup", "the zq9token budget is approved", "lunch plans"])
     _sync_timeline(warehouse)
@@ -803,7 +795,7 @@ def test_embedding_runner_persists_its_cursors_and_reads_only_new_chunks(
     calls and stays caught up.
     """
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -847,7 +839,7 @@ def test_embedding_fresh_cursor_does_not_skip_chunks_with_the_same_built_at(
     rest of that transaction permanently invisible to the embedder.
     """
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -886,7 +878,7 @@ def test_embedding_runner_repairs_orphans_behind_both_cursors(
 ) -> None:
     """Cursor convergence is not proof that every chunk has a vector."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -944,7 +936,7 @@ def test_the_orphan_probe_cannot_be_planned_as_a_parallel_hash_join(
     say.
     """
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -1143,8 +1135,7 @@ def test_a_failed_residency_snapshot_marks_the_heap_gauge_and_raises_for_the_ind
 def test_timeline_heap_residency_is_measured_and_shown_beside_the_indexes(
     warehouse: PostgresWarehouse,
 ) -> None:
-    _provision(warehouse)
-    warehouse.ensure_pipeline_health_tables()
+    provision_every_table(warehouse)
     measured = warehouse.measure_search_residency()["timeline_heap"]
     assert measured["total_bytes"] >= 0
     assert 0.0 <= measured["resident_fraction"] <= 1.0
@@ -1258,7 +1249,7 @@ def test_rewarm_forces_a_prewarm_when_cold_and_records_why() -> None:
 
 
 def test_search_prewarmed_at_is_the_epoch_until_a_warm_is_recorded(warehouse: PostgresWarehouse) -> None:
-    _provision(warehouse)
+    provision_every_table(warehouse)
     first = warehouse.search_prewarmed_at()
     assert first.tzinfo is not None
     assert first.year == 1970
@@ -1271,7 +1262,7 @@ def test_embedding_runner_resumes_a_bounded_backfill_across_runs(
 ) -> None:
     """A run that stops at its limit leaves a cursor the next run continues from."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -1322,8 +1313,7 @@ def test_bm25_index_probe_covers_every_timeline_bm25_index(warehouse: PostgresWa
     assert set(warehouse.bm25_timeline_index_names()) == declared
     assert len(declared) >= 4
 
-    _provision(warehouse)
-    warehouse.ensure_pipeline_health_tables()
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(warehouse, ["alpha bravo charlie"])
     _sync_timeline(warehouse)
@@ -1342,7 +1332,7 @@ def test_bm25_index_probe_reads_every_bm25_index_in_the_warehouse(warehouse: Pos
     timeline's four, read `ok`. Any BM25 index that exists is maintained on
     every write and can break the table it sits on, so every one is read."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(warehouse, ["alpha bravo charlie"])
     _sync_timeline(warehouse, adapters=[adapter_by_name("slack_message")])
@@ -1392,8 +1382,7 @@ def test_parse_bm25_index_summary_reads_live_pages_and_segments() -> None:
 def test_bm25_index_bloat_is_a_search_health_row(warehouse: PostgresWarehouse) -> None:
     from personal_data_warehouse.search_index import record_bm25_index_bloat
 
-    _provision(warehouse)
-    warehouse.ensure_pipeline_health_tables()
+    provision_every_table(warehouse)
     warehouse._set_search_path()
     _seed_slack(warehouse, ["alpha bravo charlie"])
     _sync_timeline(warehouse, adapters=[adapter_by_name("slack_message")])
@@ -1492,7 +1481,7 @@ def test_chunk_vectors_follow_chunk_and_embedding_writes(warehouse: PostgresWare
     so those columns must be on the vector row and must follow the chunk.
     """
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     ts = datetime(2026, 6, 2, 12, tzinfo=UTC)
@@ -1546,7 +1535,7 @@ def test_rebuilding_an_unchanged_anchor_does_not_rewrite_its_vectors(
     come back identical must leave its vector rows physically untouched.
     """
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -1571,7 +1560,7 @@ def test_the_weekly_reconcile_repairs_missing_and_stale_vector_rows(
     a write can bypass triggers. The weekly completeness pass makes the table
     whole without rereading 9.4M chunks every day."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._set_search_path()
@@ -1634,7 +1623,7 @@ def test_semantic_leg_scopes_by_source_and_time_on_both_routes(
     from personal_data_warehouse import search_functions
 
     monkeypatch.setattr(search_functions, "SEARCH_VECTOR_EXACT_SLICE_ROWS", exact_slice_rows)
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     old = datetime(2026, 1, 5, tzinfo=UTC)
@@ -1703,7 +1692,7 @@ def test_the_semantic_leg_walks_its_partition_graphs_on_parallel_workers(
     (40), so a worker that did not inherit the leg's hnsw.* settings would cut
     its walk short; all of them must come back."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     ts = datetime(2026, 7, 5, tzinfo=UTC)
@@ -1771,7 +1760,7 @@ def test_a_chunk_and_its_first_vector_committing_together_still_meet(
     """Without serialization each trigger misses the other's uncommitted row
     and the chunk never gets a vector row until the weekly reconcile."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     other = PostgresWarehouse(_postgres_url(), schema=warehouse._schema)
@@ -1797,7 +1786,7 @@ def test_the_retired_global_graph_is_dropped_only_after_the_semantic_function_mo
     """Dropping the old HNSW first would leave the previous semantic function
     sorting every embedding without an index until the new one is created."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     warehouse._command(
@@ -1845,7 +1834,7 @@ def test_vector_partitions_carry_no_parallel_workers_reloption(
     64 MB /dev/shm ran out under the suite and production's 2 GB builds
     would exceed its 1 GB. Worker counts belong to the search statement."""
 
-    _provision(warehouse)
+    provision_every_table(warehouse)
     if not _pgvector_usable(warehouse):
         pytest.skip("pgvector is not installed on this Postgres host")
     rows = warehouse._query(

@@ -620,24 +620,7 @@
 "tests/test_timeline_priority_automation.py::test_argon_email_run_harness_openers_classify_background_while_delivery_and_interactive_stay_self": 0.3,
 "tests/test_timeline_priority_automation.py::test_recurring_prompt_evidence_that_arrives_later_demotes_the_first_runs": 0.4,
 "tests/test_timeline_priority_automation.py::test_review_harness_turns_do_not_demote_the_human_session": 0.3,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_ensure_all_source_tables]": 2.8,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_conversations]": 0.9,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_every_table]": 2.6,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_everything]": 5.2,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_finance]": 0.5,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_health]": 0.8,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_history]": 5.7,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_messages]": 0.6,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_slack]": 1.2,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_slack_fingerprints]": 1.2,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_voice_memos]": 0.6,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[provision_timeline]": 0.8,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[test_agent_usage._provision_agent_usage]": 1.1,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[test_collation_health._provision_pipeline_health]": 0.6,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[test_google_drive_source_sync._ensure_all_table_groups]": 3.1,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[test_google_drive_source_warehouse._ensure_all_table_groups]": 4.5,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[test_postgres_warehouse._ensure_all_table_groups]": 3.7,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[test_search_index._provision]": 4.3,
-"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[test_whoop_private_warehouse._provision_whoop_private]": 0.6
+"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[_provision_history-gw9019]": 5.7,
+"tests/test_warehouse_templates.py::test_a_cloned_template_is_exactly_what_its_helper_builds[provision_every_table-gw9001]": 5.2
 }
 }
