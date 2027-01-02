@@ -17,31 +17,12 @@ from personal_data_warehouse.schedule_guards import (
 
 
 SENSOR_FILES_THAT_OPEN_A_WAREHOUSE = [
-    "gmail_attachment_enrichment.py",
-    "apple_messages_attachment_enrichment.py",
-    "apple_messages_audio_transcription.py",
+    "attachment_enrichments.py",
     "apple_voice_memos_enrichment.py",
     "apple_voice_memos_transcription.py",
-    "whatsapp_audio_transcription.py",
-    "whatsapp_media_enrichment.py",
 ]
 
 BACKLOG_SENSOR_CASES = [
-    (
-        "personal_data_warehouse.defs.gmail_attachment_enrichment",
-        "gmail_attachment_enrichment_backlog_sensor",
-        "has_file_enrichment_candidate",
-    ),
-    (
-        "personal_data_warehouse.defs.apple_messages_attachment_enrichment",
-        "apple_messages_attachment_enrichment_backlog_sensor",
-        "has_file_enrichment_candidate",
-    ),
-    (
-        "personal_data_warehouse.defs.apple_messages_audio_transcription",
-        "apple_messages_audio_transcription_backlog_sensor",
-        "has_audio_enrichment_candidate",
-    ),
     (
         "personal_data_warehouse.defs.apple_voice_memos_enrichment",
         "apple_voice_memos_enrichment_backlog_sensor",
@@ -51,16 +32,6 @@ BACKLOG_SENSOR_CASES = [
         "personal_data_warehouse.defs.apple_voice_memos_transcription",
         "apple_voice_memos_transcription_backlog_sensor",
         None,
-    ),
-    (
-        "personal_data_warehouse.defs.whatsapp_audio_transcription",
-        "whatsapp_audio_transcription_backlog_sensor",
-        "has_audio_enrichment_candidate",
-    ),
-    (
-        "personal_data_warehouse.defs.whatsapp_media_enrichment",
-        "whatsapp_media_enrichment_backlog_sensor",
-        "has_file_enrichment_candidate",
     ),
 ]
 

@@ -47,15 +47,6 @@ APPLE_NOTES_ATTACHMENT_TEXT_BATCH_SIZE_ENV = "APPLE_NOTES_ATTACHMENT_TEXT_BATCH_
 DEFAULT_APPLE_NOTES_ATTACHMENT_ENRICHMENT_BATCH_SIZE = 25
 
 
-def apple_notes_attachment_object_store_factory(*, settings):
-    store = DRIVE_INBOXES["apple_notes"].object_store(settings)
-
-    def factory(_account: str):
-        return store
-
-    return factory
-
-
 def apple_notes_attachment_enrichment_batch_size() -> int:
     value = os.getenv(APPLE_NOTES_ATTACHMENT_ENRICHMENT_BATCH_SIZE_ENV, "").strip()
     size = int(value) if value else DEFAULT_APPLE_NOTES_ATTACHMENT_ENRICHMENT_BATCH_SIZE
@@ -100,7 +91,7 @@ def apple_notes_attachment_enrichment(context, agent: AgentResource) -> Material
                 source=APPLE_NOTES_SOURCE,
                 warehouse=warehouse,
                 agent=agent_resource,
-                object_store_factory=apple_notes_attachment_object_store_factory(settings=settings),
+                object_store_factory=DRIVE_INBOXES["apple_notes"].store_for_any_account(settings),
                 logger=context.log,
                 provider=settings.agent.provider,
                 model=settings.agent.model,
@@ -146,7 +137,7 @@ def apple_notes_attachment_text(context) -> MaterializeResult:
             summary = AttachmentTextExtractionRunner(
                 source=APPLE_NOTES_TEXT_SOURCE,
                 warehouse=warehouse,
-                object_store_factory=apple_notes_attachment_object_store_factory(settings=settings),
+                object_store_factory=DRIVE_INBOXES["apple_notes"].store_for_any_account(settings),
                 logger=context.log,
             ).sync(limit=apple_notes_attachment_text_batch_size() or None)
 

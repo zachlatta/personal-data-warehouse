@@ -1136,15 +1136,13 @@ ENRICHMENT_RUNNER_MODULES: tuple[str, ...] = (
     "securities_ledger.py",
     "slack_file_fingerprints.py",
     "voice_memo_continuity.py",
-    "defs/apple_messages_attachment_enrichment.py",
-    "defs/apple_messages_audio_transcription.py",
     "defs/apple_notes_attachment_enrichment.py",
     "defs/apple_voice_memos_enrichment.py",
     "defs/apple_voice_memos_transcription.py",
+    "defs/attachment_enrichments.py",
     "defs/capital_one_alert_review.py",
     "defs/claude_duet_file_enrichment.py",
     "defs/finance_ledger.py",
-    "defs/gmail_attachment_enrichment.py",
     "defs/manual_finance_extraction.py",
     "defs/photo_enrichment.py",
     "defs/photo_identity.py",
@@ -1153,8 +1151,6 @@ ENRICHMENT_RUNNER_MODULES: tuple[str, ...] = (
     "defs/screen_timelapse_enrichment.py",
     "defs/slack_file_fingerprints.py",
     "defs/voice_memo_continuity.py",
-    "defs/whatsapp_audio_transcription.py",
-    "defs/whatsapp_media_enrichment.py",
 )
 
 # Raw relations an enrichment runner may still name, each with the reason.

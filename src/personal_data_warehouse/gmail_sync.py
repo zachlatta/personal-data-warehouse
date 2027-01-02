@@ -1114,7 +1114,7 @@ class WarehouseAttachmentEnrichmentCache:
     Rows are keyed by (content_sha256, ai_provider, ai_model, ai_prompt_version);
     sync-time deterministic extraction always uses the empty AI identity. Agent
     vision enrichment writes its own identity rows separately (see
-    gmail_attachment_enrichment.py) and is intentionally not consulted here.
+    attachment_enrichments.py) and is intentionally not consulted here.
     """
 
     _MISSING = object()

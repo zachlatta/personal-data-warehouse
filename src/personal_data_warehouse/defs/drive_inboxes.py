@@ -108,6 +108,11 @@ class DriveInbox:
             settings=settings,
         )
 
+    def store_for_any_account(self, settings):
+        """For a runner that asks by account: a source with an inbox has one store."""
+        store = self.object_store(settings)
+        return lambda _account: store
+
     def has_pending(self, settings) -> bool:
         if getattr(settings, self.config or self.name) is None:
             return False

@@ -16,6 +16,7 @@ import pytest
 
 from personal_data_warehouse.definitions import defs
 from personal_data_warehouse.defs import drive_inboxes as module
+from personal_data_warehouse.defs.attachment_enrichments import ATTACHMENT_JOBS
 from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOX_DEFINITIONS, DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 
 URL = "postgresql://example/warehouse"
@@ -136,7 +137,7 @@ def test_no_two_jobs_share_an_advisory_lock() -> None:
     constants = re.compile(r"^(?:[A-Z_]+_)?LOCK_ID = ([\d_]+)", re.M)
     locks = [int(number) for path in source.rglob("*.py") for number in constants.findall(path.read_text())]
     assert len(locks) > 50
-    locks += [inbox.lock_id for inbox in DRIVE_INBOXES.values()]
+    locks += [row.lock_id for row in [*DRIVE_INBOXES.values(), *ATTACHMENT_JOBS.values()]]
     assert [lock for lock, uses in Counter(locks).items() if uses > 1] == []
 
 

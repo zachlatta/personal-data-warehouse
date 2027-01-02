@@ -33,10 +33,7 @@ from personal_data_warehouse.attachment_text_extraction import (
     AttachmentTextExtractionRunner,
 )
 from personal_data_warehouse.config import load_settings
-from personal_data_warehouse.defs.drive_inboxes import DRIVE_INGEST_ASSETS
-from personal_data_warehouse.defs.apple_messages_attachment_enrichment import (
-    apple_messages_attachment_object_store_factory,
-)
+from personal_data_warehouse.defs.drive_inboxes import DRIVE_INBOXES, DRIVE_INGEST_ASSETS
 from personal_data_warehouse.schedule_guards import skip_if_job_active
 from personal_data_warehouse.sync_locks import exclusive_sync_lock
 from personal_data_warehouse.warehouse import warehouse_from_settings
@@ -71,7 +68,7 @@ def apple_messages_attachment_text(context) -> MaterializeResult:
             summary = AttachmentTextExtractionRunner(
                 source=APPLE_MESSAGES_TEXT_SOURCE,
                 warehouse=warehouse,
-                object_store_factory=apple_messages_attachment_object_store_factory(settings=settings),
+                object_store_factory=DRIVE_INBOXES["apple_messages"].store_for_any_account(settings),
                 logger=context.log,
             ).sync(limit=batch_size if batch_size > 0 else None)
 

@@ -107,7 +107,7 @@ WhatsApp SQL starting points are `base_whatsapp.messages`, `base_whatsapp.chats`
 a once-per-run-window `get_joined_groups()` dump in the client (history sync never carries
 them); `whatsapp_chats.name` is preserved against later empty-name history rows.
 
-The `whatsapp_media_enrichment` asset (`defs/whatsapp_media_enrichment.py`) reads stored
+The `whatsapp_media_enrichment` asset (a row of `ATTACHMENT_JOBS` in `defs/attachment_enrichments.py`) reads stored
 WhatsApp images and PDFs from `marts_files.attachments`. Like Gmail, it runs the shared
 vision pipeline and upserts the structured text into the `file_attachment_enrichments`
 table — the renamed, source-agnostic successor to `gmail_attachment_enrichments` that both Gmail
@@ -223,9 +223,9 @@ attachment source: add its UNION branch to `marts_files.attachments`
 `marts_files_attachments` and whose `stored_predicate` is `a.source = '<source>' AND
 a.is_stored = 1` (the descriptor exists only to give that source its own task_type/prompt
 version). Register it in `FILE_ENRICHMENT_SOURCES` for crash recovery and include its task in
-the C32 check in `scripts/contract_audit.py`. Wire a Dagster asset/sensor that runs
-`FileAttachmentEnrichmentRunner` with it, as in `defs/gmail_attachment_enrichment.py`
-and `defs/whatsapp_media_enrichment.py`. The table
+the C32 check in `scripts/contract_audit.py`. Add its row to
+`ATTACHMENT_JOBS` in `defs/attachment_enrichments.py`, which makes the Dagster asset, job,
+schedule and sensor. The table
 rename migrates in place via `ensure_*` (`ALTER TABLE IF EXISTS … RENAME`), preserving
 existing rows.
 

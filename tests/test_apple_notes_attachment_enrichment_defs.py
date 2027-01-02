@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from personal_data_warehouse.definitions import defs
@@ -24,18 +22,6 @@ def test_apple_notes_attachment_passes_are_registered_and_read_the_mart() -> Non
     assert APPLE_NOTES_TEXT_SOURCE.table == "marts_files_attachments"
     assert "a.source = 'apple_notes'" in APPLE_NOTES_SOURCE.stored_predicate
     assert "a.source = 'apple_notes'" in APPLE_NOTES_TEXT_SOURCE.stored_predicate
-
-
-def test_apple_notes_attachment_store_factory_reuses_the_source_store(monkeypatch) -> None:
-    store = object()
-    monkeypatch.setattr(defs_module, "DRIVE_INBOXES", {"apple_notes": SimpleNamespace(object_store=lambda _settings: store)})
-
-    factory = defs_module.apple_notes_attachment_object_store_factory(
-        settings=SimpleNamespace()
-    )
-
-    assert factory("first") is store
-    assert factory("second") is store
 
 
 @pytest.mark.parametrize(
