@@ -27,27 +27,39 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
-	store.schema = schema
-	store.relation = warehouse.QuoteIdent(schema) + `."mcp_connections"`
+	defer store.DB.Close()
+	store.Schema = schema
+	store.Relation = warehouse.QuoteIdent(schema) + `."mcp_connections"`
 	ctx := context.Background()
 	if err := store.Update(ctx, "skills", func(c *record) error { c.Token.AccessToken = "stored-secret"; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	var payload string
-	if err := store.db.QueryRowContext(ctx, `SELECT payload FROM `+store.relation+` WHERE name='skills'`).Scan(&payload); err != nil {
+	if err := store.DB.QueryRowContext(ctx, `SELECT payload FROM `+store.Relation+` WHERE name='skills'`).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(payload, "stored-secret") {
 		t.Fatal("plaintext credential in database")
 	}
+
+	// The sealing key and the row format are a contract with the rows already
+	// stored: this one was written by the release before sealedstore.
+	if _, err := store.DB.ExecContext(ctx, `INSERT INTO `+store.Relation+` (name,payload) VALUES ('sealed-by-an-old-release',$1)`, "IFIzcFTup8PEmIZFA6iyao04KbZtJOTDA1UZPDsfM8p6ztI1+WXIEJS9SLchVAC0QN2GIFoF3/CBQdynZuf6nRBPnrADJbk2RoxMentuLiG8OLunWm/Ryn9LjAG1XCLsl+eQ18vsG150Edr7xOjp"); err != nil {
+		t.Fatal(err)
+	}
+	if old, err := store.List(ctx); err != nil || len(old) != 2 || old[0].Name != "sealed-by-an-old-release" && old[1].Name != "sealed-by-an-old-release" || old[0].Version+old[1].Version != 8 {
+		t.Fatalf("a row from an old release: %+v %v", old, err)
+	}
+	if _, err := store.DB.ExecContext(ctx, `DELETE FROM `+store.Relation+` WHERE name='sealed-by-an-old-release'`); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := NewPostgresStore(url, "test-encryption-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
-	reopened.schema = store.schema
-	reopened.relation = store.relation
+	defer reopened.DB.Close()
+	reopened.Schema = store.Schema
+	reopened.Relation = store.Relation
 	rows, err := reopened.List(ctx)
 	if err != nil || len(rows) != 1 || rows[0].Token.AccessToken != "stored-secret" {
 		t.Fatalf("restart: %+v %v", rows, err)
@@ -62,9 +74,11 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
+		// Two pools, as in two processes: one alone runs its updates in turn.
+		writer := []*PostgresStore{store, reopened}[i%2]
 		go func() {
 			defer wg.Done()
-			if err := reopened.Update(ctx, "skills", func(c *record) error { c.Clients = append(c.Clients, "client"); return nil }); err != nil {
+			if err := writer.Update(ctx, "skills", func(c *record) error { c.Clients = append(c.Clients, "client"); return nil }); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -87,7 +101,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	}
 	var plainStatus, plainError string
 	var changedAt time.Time
-	if err := store.db.QueryRowContext(ctx, `SELECT status, status_changed_at, last_error FROM `+store.relation+` WHERE name='skills'`).Scan(&plainStatus, &changedAt, &plainError); err != nil {
+	if err := store.DB.QueryRowContext(ctx, `SELECT status, status_changed_at, last_error FROM `+store.Relation+` WHERE name='skills'`).Scan(&plainStatus, &changedAt, &plainError); err != nil {
 		t.Fatal(err)
 	}
 	if plainStatus != "authorization_failed" || plainError != "token endpoint answered 400 invalid_grant" || time.Since(changedAt) > time.Minute {
@@ -97,7 +111,7 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if err := store.Update(ctx, "skills", func(c *record) error { c.Enabled = false; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT status FROM `+store.relation+` WHERE name='skills'`).Scan(&plainStatus); err != nil || plainStatus != "disabled" {
+	if err := store.DB.QueryRowContext(ctx, `SELECT status FROM `+store.Relation+` WHERE name='skills'`).Scan(&plainStatus); err != nil || plainStatus != "disabled" {
 		t.Fatalf("plain status of a disabled connection = %q (%v)", plainStatus, err)
 	}
 	// A row written before the plain status columns existed has none, so the
@@ -106,19 +120,19 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if err := store.Update(ctx, "retired", func(c *record) error { *c = record{Name: "retired", Deleted: true, Version: c.Version}; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `UPDATE `+store.relation+` SET status='' WHERE name='retired'`); err != nil {
+	if _, err := store.DB.ExecContext(ctx, `UPDATE `+store.Relation+` SET status='' WHERE name='retired'`); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := store.BackfillPlainStatus(ctx); err != nil || n != 1 {
 		t.Fatalf("backfill = %d, %v; want 1", n, err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT status FROM `+store.relation+` WHERE name='retired'`).Scan(&plainStatus); err != nil || plainStatus != "deleted" {
+	if err := store.DB.QueryRowContext(ctx, `SELECT status FROM `+store.Relation+` WHERE name='retired'`).Scan(&plainStatus); err != nil || plainStatus != "deleted" {
 		t.Fatalf("plain status of a removed connection = %q (%v)", plainStatus, err)
 	}
 	if n, err := store.BackfillPlainStatus(ctx); err != nil || n != 0 {
 		t.Fatalf("second backfill = %d, %v; want 0", n, err)
 	}
-	if _, err := store.db.ExecContext(ctx, `DELETE FROM `+store.relation+` WHERE name='retired'`); err != nil {
+	if _, err := store.DB.ExecContext(ctx, `DELETE FROM `+store.Relation+` WHERE name='retired'`); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err = store.List(ctx); err != nil {
@@ -131,8 +145,8 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rotated.Close()
-	rotated.schema, rotated.relation = store.schema, store.relation
+	defer rotated.DB.Close()
+	rotated.Schema, rotated.Relation = store.Schema, store.Relation
 	if rows, err := rotated.List(ctx); err != nil || len(rows) != 1 {
 		t.Fatalf("previous-secret rows unreadable during rotation: %+v %v", rows, err)
 	}
@@ -146,8 +160,8 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer after.Close()
-	after.schema, after.relation = store.schema, store.relation
+	defer after.DB.Close()
+	after.Schema, after.Relation = store.Schema, store.Relation
 	rows, err = after.List(ctx)
 	if err != nil || len(rows) != 1 || rows[0].Token.AccessToken != "stored-secret" || len(rows[0].Clients) != 10 {
 		t.Fatalf("after the previous secret is dropped: %+v %v", rows, err)

@@ -1,7 +1,6 @@
 package onepassword
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,47 +14,12 @@ import (
 	op "github.com/1password/onepassword-sdk-go"
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
 	"github.com/zachlatta/personal-data-warehouse/app/internal/mutations"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/sealedstore"
 )
 
-type memoryStore struct {
-	mu      sync.Mutex
-	records map[string]record
-}
+type memoryStore = sealedstore.Memory[record, *record]
 
-func newMemoryStore() *memoryStore {
-	return &memoryStore{records: map[string]record{}}
-}
-
-func (m *memoryStore) List(_ context.Context) ([]record, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]record, 0, len(m.records))
-	for _, r := range m.records {
-		if !r.Deleted {
-			out = append(out, r)
-		}
-	}
-	return out, nil
-}
-
-func (m *memoryStore) Update(_ context.Context, id string, fn func(*record) error) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	c, ok := m.records[id]
-	if !ok {
-		c = record{Name: id}
-	}
-	beforeConfig, _ := json.Marshal(c.configuration())
-	if err := fn(&c); err != nil {
-		return err
-	}
-	afterConfig, _ := json.Marshal(c.configuration())
-	if !ok || !bytes.Equal(beforeConfig, afterConfig) {
-		c.Version++
-	}
-	m.records[id] = c
-	return nil
-}
+func newMemoryStore() *memoryStore { return &memoryStore{} }
 
 type fakeVaultClient struct {
 	vaults      []Vault
@@ -553,28 +517,6 @@ func TestItemToCredentialNeverLeaksRawTOTPSeed(t *testing.T) {
 	raw, _ := json.Marshal(cred)
 	if strings.Contains(string(raw), "SUPERSECRETSEED") || strings.Contains(string(raw), "ANOTHERSECRETSEED") {
 		t.Fatalf("itemToCredential leaked raw TOTP seed: %s", raw)
-	}
-}
-
-func TestSealUnsealEncryptionAndAAD(t *testing.T) {
-	box1 := newCipher("secret-one")
-	box2 := newCipher("secret-two")
-	sealed, err := seal(box1, "personal", []byte(`{"token":"ops_abc"}`))
-	if err != nil {
-		t.Fatalf("seal: %v", err)
-	}
-	if strings.Contains(sealed, "ops_abc") {
-		t.Fatal("plaintext appeared in ciphertext")
-	}
-	plain, err := unseal(box1, "personal", sealed)
-	if err != nil || string(plain) != `{"token":"ops_abc"}` {
-		t.Fatalf("unseal: %q err=%v", plain, err)
-	}
-	if _, err := unseal(box2, "personal", sealed); err == nil {
-		t.Fatal("wrong key must not unseal")
-	}
-	if _, err := unseal(box1, "other", sealed); err == nil {
-		t.Fatal("wrong connection name AAD must not unseal")
 	}
 }
 

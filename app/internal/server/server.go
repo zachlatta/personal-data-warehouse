@@ -619,7 +619,7 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 			})
 			proxy.Register(mux, authSvc.RequireStaticBearer())
 
-			if opStore, opErr := onepassword.NewPostgresStoreWithDB(store.DB(), cfg.SecretToken, cfg.PreviousSecretToken); opErr != nil {
+			if opStore, opErr := onepassword.NewPostgresStore(store.DB, cfg.SecretToken, cfg.PreviousSecretToken); opErr != nil {
 				logger.Error("1Password connection store could not initialize")
 			} else {
 				if cfg.PreviousSecretToken != "" {
@@ -636,10 +636,10 @@ func NewMuxWithBackground(ctx context.Context, cfg config.Config, authSvc *pdwau
 				opSvc.Register(mux, authSvc.RequireStaticBearer())
 			}
 
-			cleanup = func() { _ = store.Close() }
+			cleanup = func() { _ = store.DB.Close() }
 			if ctx != nil {
 				refreshDone := make(chan struct{})
-				cleanup = func() { <-refreshDone; _ = store.Close() }
+				cleanup = func() { <-refreshDone; _ = store.DB.Close() }
 				go func() {
 					defer close(refreshDone)
 					var hb *uploaderHeartbeatStore
