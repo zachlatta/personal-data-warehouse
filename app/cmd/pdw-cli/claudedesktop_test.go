@@ -1,86 +1,56 @@
 package main
 
 import (
-	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/browsersessions/chromium"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/browsersessions/chromium/chromiumtest"
 )
 
-// encryptChromiumValue is the inverse of decryptChromiumValue, used to build
-// round-trip fixtures. Optional domainHash mirrors newer Chromium's 32-byte
-// prefix.
-func encryptChromiumValue(t *testing.T, plaintext string, key []byte, domainHash []byte) []byte {
-	t.Helper()
-	body := append(append([]byte{}, domainHash...), []byte(plaintext)...)
-	pad := aes.BlockSize - (len(body) % aes.BlockSize)
-	for i := 0; i < pad; i++ {
-		body = append(body, byte(pad))
+func TestExtractClaudeSession(t *testing.T) {
+	asked := ""
+	claudeKeychainPassword = func(service, account string) (string, error) {
+		asked = service + "/" + account
+		return "test-password", nil
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		t.Fatalf("new cipher: %v", err)
+	t.Cleanup(func() { claudeKeychainPassword = chromium.SecurityFindGenericPassword })
+	session := chromiumtest.Row{HostKey: ".claude.ai", Name: "sessionKey", Value: "sk-ant-sid02-secret"}
+	org := chromiumtest.Row{HostKey: ".claude.ai", Name: "lastActiveOrg", Value: "org-1234"}
+	for _, tc := range []struct {
+		name, override, wantOrg, wantErr string
+		rows                             []chromiumtest.Row
+	}{
+		{"both cookies", "", "org-1234", "", []chromiumtest.Row{session, org}},
+		{"the override wins", "org-override", "org-override", "", []chromiumtest.Row{session, org}},
+		{"no org", "", "", "CLAUDE_DESKTOP_ORG_ID", []chromiumtest.Row{session}},
+		{"no session", "", "", "sessionKey cookie is missing", []chromiumtest.Row{org}},
+		{"another site's session", "", "", "no claude.ai cookies", []chromiumtest.Row{{HostKey: "example.com", Name: "sessionKey", Value: "x"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "Cookies")
+			chromiumtest.WriteCookieDB(t, path, chromium.DeriveKey("test-password"), tc.rows)
+			key, orgID, err := extractClaudeSession(path, "Claude Safe Storage", "Claude Key", tc.override)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || key != "sk-ant-sid02-secret" || orgID != tc.wantOrg || asked != "Claude Safe Storage/Claude Key" {
+				t.Fatalf("got %q, %q, %v (asked for %q)", key, orgID, err, asked)
+			}
+		})
 	}
-	iv := bytes.Repeat([]byte{' '}, aes.BlockSize)
-	out := make([]byte, len(body))
-	encrypter := cipher.NewCBCEncrypter(block, iv)
-	encrypter.CryptBlocks(out, body)
-	return append([]byte("v10"), out...)
-}
-
-func TestDecryptChromiumValueRoundTrip(t *testing.T) {
-	t.Parallel()
-	key := pbkdf2SHA1([]byte("test-password"), chromiumKDFSalt, chromiumKDFIterations, chromiumKDFKeyLen)
-
-	// Legacy layout: no domain-hash prefix.
-	enc := encryptChromiumValue(t, "sk-ant-sid02-secret", key, nil)
-	got, err := decryptChromiumValue(enc, key)
-	if err != nil {
-		t.Fatalf("decrypt: %v", err)
-	}
-	if got != "sk-ant-sid02-secret" {
-		t.Fatalf("got %q", got)
-	}
-
-	// Newer layout: a high-entropy 32-byte prefix that fails utf8 -> stripped.
-	prefix := bytes.Repeat([]byte{0xff}, chromiumDomainHashLen)
-	enc2 := encryptChromiumValue(t, "org-1234", key, prefix)
-	got2, err := decryptChromiumValue(enc2, key)
-	if err != nil {
-		t.Fatalf("decrypt prefixed: %v", err)
-	}
-	if got2 != "org-1234" {
-		t.Fatalf("got %q", got2)
-	}
-}
-
-func TestDecryptChromiumValueNonV10IsPassthrough(t *testing.T) {
-	t.Parallel()
-	got, err := decryptChromiumValue([]byte("plainvalue"), make([]byte, 16))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "plainvalue" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-// PBKDF2-HMAC-SHA1 RFC 6070-style sanity vector: P="password", S="salt",
-// c=1, dkLen=20 -> 0c60c80f961f0e71f3a9b524af6012062fe037a6.
-func TestPBKDF2SHA1KnownVector(t *testing.T) {
-	t.Parallel()
-	dk := pbkdf2SHA1([]byte("password"), []byte("salt"), 1, 20)
-	if hex.EncodeToString(dk) != "0c60c80f961f0e71f3a9b524af6012062fe037a6" {
-		t.Fatalf("unexpected dk %x", dk)
+	if _, _, err := extractClaudeSession(filepath.Join(t.TempDir(), "missing"), "s", "a", ""); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("a missing cookie store: %v", err)
 	}
 }
 

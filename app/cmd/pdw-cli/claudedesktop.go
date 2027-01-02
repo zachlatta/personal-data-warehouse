@@ -2,12 +2,7 @@ package main
 
 import (
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hmac"
-	"crypto/sha1"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -15,13 +10,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	pdwauth "github.com/zachlatta/personal-data-warehouse/app/internal/auth"
+	"github.com/zachlatta/personal-data-warehouse/app/internal/browsersessions/chromium"
 )
 
 // The Claude Desktop app is a claude.ai wrapper that keeps no conversation
@@ -49,15 +43,6 @@ const (
 	defaultClaudeKeychainService = "Claude Safe Storage"
 	defaultClaudeKeychainAccount = "Claude Key"
 )
-
-// Chromium's fixed macOS "v10" cookie-encryption KDF parameters.
-const (
-	chromiumKDFIterations = 1003
-	chromiumKDFKeyLen     = 16
-	chromiumDomainHashLen = 32
-)
-
-var chromiumKDFSalt = []byte("saltysalt")
 
 type claudeCredential struct {
 	Account    string `json:"account"`
@@ -143,188 +128,36 @@ func resolveClaudeDesktopAccount(getenv func(string) string) string {
 	return ""
 }
 
+// claudeKeychainPassword is replaced in tests.
+var claudeKeychainPassword = chromium.SecurityFindGenericPassword
+
 // extractClaudeSession decrypts the Claude Desktop cookie jar and returns the
 // sessionKey plus the resolved org id (override wins over the lastActiveOrg
 // cookie).
 func extractClaudeSession(cookiesPath, keychainService, keychainAccount, orgOverride string) (sessionKey, orgID string, err error) {
-	password, err := keychainPassword(keychainService, keychainAccount)
+	password, err := claudeKeychainPassword(keychainService, keychainAccount)
+	if err != nil {
+		return "", "", fmt.Errorf("could not read Keychain item %q/%q; is the Claude Desktop app installed and logged in? (%w)", keychainService, keychainAccount, err)
+	}
+	if _, err := os.Stat(cookiesPath); err != nil {
+		return "", "", fmt.Errorf("Claude Desktop cookie store not found at %s", cookiesPath)
+	}
+	cookies, err := chromium.ReadCookiesForHost(cookiesPath, chromium.DeriveKey(password), "claude.ai")
 	if err != nil {
 		return "", "", err
 	}
-	key := pbkdf2SHA1(password, chromiumKDFSalt, chromiumKDFIterations, chromiumKDFKeyLen)
-	encrypted, err := readClaudeCookies(cookiesPath)
-	if err != nil {
-		return "", "", err
-	}
-	if len(encrypted) == 0 {
+	if len(cookies) == 0 {
 		return "", "", fmt.Errorf("no claude.ai cookies found in %s; log into the Claude Desktop app first", cookiesPath)
 	}
-	values := make(map[string]string, len(encrypted))
-	for name, blob := range encrypted {
-		plain, derr := decryptChromiumValue(blob, key)
-		if derr != nil {
-			continue
-		}
-		values[name] = plain
-	}
-	sessionKey = strings.TrimSpace(values["sessionKey"])
+	sessionKey = strings.TrimSpace(cookies["sessionKey"])
 	if sessionKey == "" {
 		return "", "", fmt.Errorf("claude.ai sessionKey cookie is missing or empty; log into the Claude Desktop app")
 	}
-	orgID = orgOverride
-	if orgID == "" {
-		orgID = strings.TrimSpace(values["lastActiveOrg"])
-	}
+	orgID = firstNonEmpty(orgOverride, strings.TrimSpace(cookies["lastActiveOrg"]))
 	if orgID == "" {
 		return "", "", fmt.Errorf("could not determine the claude.ai organization id (lastActiveOrg cookie missing); set CLAUDE_DESKTOP_ORG_ID")
 	}
 	return sessionKey, orgID, nil
-}
-
-// keychainPassword reads the app's cookie-encryption password from the macOS
-// Keychain. macOS-only, like the desktop app itself.
-func keychainPassword(service, account string) ([]byte, error) {
-	cmd := exec.Command("security", "find-generic-password", "-s", service, "-a", account, "-w")
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("could not read Keychain item %q/%q; is the Claude Desktop app installed and logged in? (%v)", service, account, err)
-	}
-	return bytes.TrimRight(out, "\r\n"), nil
-}
-
-// readClaudeCookies returns the encrypted values of every claude.ai cookie,
-// keyed by name. It shells out to the macOS-bundled sqlite3 (avoiding a cgo
-// sqlite dependency in this CGO_ENABLED=0 binary) against a throwaway copy of
-// the store (the app holds the original open).
-func readClaudeCookies(cookiesPath string) (map[string][]byte, error) {
-	if _, err := os.Stat(cookiesPath); err != nil {
-		return nil, fmt.Errorf("Claude Desktop cookie store not found at %s", cookiesPath)
-	}
-	tmp, err := os.MkdirTemp("", "pdw-claude-cookies")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(tmp)
-	copyPath := filepath.Join(tmp, "Cookies")
-	if err := copyFile(cookiesPath, copyPath); err != nil {
-		return nil, fmt.Errorf("could not copy cookie store: %w", err)
-	}
-	// name|HEX(encrypted_value), one row per line.
-	query := "SELECT name || '|' || hex(encrypted_value) FROM cookies WHERE host_key LIKE '%claude.ai%';"
-	out, err := exec.Command("sqlite3", "-batch", "-noheader", copyPath, query).Output()
-	if err != nil {
-		return nil, fmt.Errorf("could not read cookie store with sqlite3: %w", err)
-	}
-	values := map[string][]byte{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		name, hexValue, ok := strings.Cut(line, "|")
-		if !ok || hexValue == "" {
-			continue
-		}
-		decoded, derr := hex.DecodeString(hexValue)
-		if derr != nil {
-			continue
-		}
-		values[name] = decoded
-	}
-	return values, nil
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
-}
-
-// decryptChromiumValue decrypts one macOS Chromium "v10" cookie value. It
-// handles the legacy layout (plaintext is the value) and the newer one (a
-// 32-byte domain SHA256 prefixes the value).
-func decryptChromiumValue(encrypted, key []byte) (string, error) {
-	if len(encrypted) == 0 {
-		return "", nil
-	}
-	if !bytes.HasPrefix(encrypted, []byte("v10")) {
-		return string(encrypted), nil
-	}
-	body := encrypted[3:]
-	if len(body) == 0 || len(body)%aes.BlockSize != 0 {
-		return "", fmt.Errorf("encrypted cookie value has an invalid length")
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	iv := bytes.Repeat([]byte{' '}, aes.BlockSize)
-	mode := cipher.NewCBCDecrypter(block, iv)
-	plaintext := make([]byte, len(body))
-	mode.CryptBlocks(plaintext, body)
-	plaintext = pkcs7Unpad(plaintext)
-	if utf8.Valid(plaintext) {
-		return string(plaintext), nil
-	}
-	if len(plaintext) > chromiumDomainHashLen {
-		return string(plaintext[chromiumDomainHashLen:]), nil
-	}
-	return string(plaintext), nil
-}
-
-func pkcs7Unpad(data []byte) []byte {
-	if len(data) == 0 {
-		return data
-	}
-	pad := int(data[len(data)-1])
-	if pad < 1 || pad > aes.BlockSize || pad > len(data) {
-		return data
-	}
-	for _, b := range data[len(data)-pad:] {
-		if int(b) != pad {
-			return data
-		}
-	}
-	return data[:len(data)-pad]
-}
-
-// pbkdf2SHA1 is PBKDF2 with HMAC-SHA1 (RFC 2898), the Chromium cookie KDF.
-// Implemented here to keep the CLI free of a crypto dependency.
-func pbkdf2SHA1(password, salt []byte, iterations, keyLen int) []byte {
-	hLen := sha1.Size
-	numBlocks := (keyLen + hLen - 1) / hLen
-	dk := make([]byte, 0, numBlocks*hLen)
-	var blockIndex [4]byte
-	for block := 1; block <= numBlocks; block++ {
-		binary.BigEndian.PutUint32(blockIndex[:], uint32(block))
-		mac := hmac.New(sha1.New, password)
-		mac.Write(salt)
-		mac.Write(blockIndex[:])
-		u := mac.Sum(nil)
-		t := make([]byte, len(u))
-		copy(t, u)
-		for n := 2; n <= iterations; n++ {
-			mac.Reset()
-			mac.Write(u)
-			u = mac.Sum(nil)
-			for i := range t {
-				t[i] ^= u[i]
-			}
-		}
-		dk = append(dk, t...)
-	}
-	return dk[:keyLen]
 }
 
 // pushClaudeCredential signs and POSTs the credential to the app's credential

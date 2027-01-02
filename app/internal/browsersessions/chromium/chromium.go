@@ -18,11 +18,10 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/sha1"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -183,33 +182,11 @@ func (h Host) SafeStorageKey(profile Profile) ([]byte, error) {
 
 // DeriveKey is Chromium's cookie KDF: PBKDF2-HMAC-SHA1, 1003 rounds, 16 bytes.
 func DeriveKey(password string) []byte {
-	return pbkdf2SHA1([]byte(password), []byte(pbkdf2Salt), pbkdf2Rounds, pbkdf2KeyLen)
-}
-
-func pbkdf2SHA1(password, salt []byte, iterations, keyLen int) []byte {
-	hLen := sha1.Size
-	numBlocks := (keyLen + hLen - 1) / hLen
-	dk := make([]byte, 0, numBlocks*hLen)
-	var blockIndex [4]byte
-	for block := 1; block <= numBlocks; block++ {
-		binary.BigEndian.PutUint32(blockIndex[:], uint32(block))
-		mac := hmac.New(sha1.New, password)
-		mac.Write(salt)
-		mac.Write(blockIndex[:])
-		u := mac.Sum(nil)
-		t := make([]byte, len(u))
-		copy(t, u)
-		for n := 2; n <= iterations; n++ {
-			mac.Reset()
-			mac.Write(u)
-			u = mac.Sum(nil)
-			for i := range t {
-				t[i] ^= u[i]
-			}
-		}
-		dk = append(dk, t...)
+	key, err := pbkdf2.Key(sha1.New, password, []byte(pbkdf2Salt), pbkdf2Rounds, pbkdf2KeyLen)
+	if err != nil {
+		panic(err) // only for parameters the constants above never have
 	}
-	return dk[:keyLen]
+	return key
 }
 
 // CookieDBs lists every per-profile Cookies database under the app's support
