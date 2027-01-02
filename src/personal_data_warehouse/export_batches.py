@@ -269,7 +269,9 @@ class MergedExportRunner:
         promoted = 0
         if self._store_factory is not None:
             with ThreadPoolExecutor(self._promotion_workers, thread_name_prefix=f"{self.inbox.slug}-promote") as pool:
-                promoted = sum(pool.map(self._promote, files))
+                moves = [pool.submit(self._promote, file) for file in files]
+            # Read after the pool is done: one failed move must not cancel the rest.
+            promoted = sum(move.result() for move in moves)
         counts = ", ".join(f"{name}={count}" for name, count in written.items())
         self._logger.info("Ingested %s %s batches: %s", len(batches), self.inbox.source, counts)
         return self.summary(batches_seen=len(batches), files_promoted=promoted, **written)

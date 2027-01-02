@@ -182,6 +182,21 @@ def test_merged_batches_keep_the_newest_record_and_what_only_an_older_one_said()
     assert (summary.files_promoted, calls[1][0]["file"]) == (0, "toy-app/inbox/files/1")
 
 
+def test_one_file_that_cannot_move_fails_the_run_after_every_other_moved() -> None:
+    store = Store({name: ("2026-05-01T00:00:00Z", []) for name in "abcdef"})
+    move = store.move_object
+
+    def move_object(ref, *, new_object_key):
+        if ref["storage_file_id"] == "a":
+            raise RuntimeError("gone from Drive")
+        move(ref, new_object_key=new_object_key)
+
+    store.move_object = move_object
+    with pytest.raises(RuntimeError, match="gone from Drive"):
+        run(Merged, store, object_store=store)
+    assert [name for name, _ in store.moved] == list("bcdef")
+
+
 def test_each_promotion_thread_has_a_store_of_its_own() -> None:
     inbox = Store({str(n): ("2026-05-01T00:00:00Z", []) for n in range(8)})
     together, stores, used = threading.Barrier(4, timeout=10), [], set()
