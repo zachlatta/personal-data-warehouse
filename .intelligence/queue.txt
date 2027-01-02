@@ -32,7 +32,8 @@ solo mobile/src/lib/session.tsx # phone sign-in and sign-out state
 solo app/internal/config/config.go # reads app secrets and refuses to start when missing
 solo app/internal/config/mutation_staging.go # loads mutation S3 credentials and enforces HTTPS/tailnet endpoints
 solo src/personal_data_warehouse/config.py # reads job secrets and database URLs
-solo app/internal/mcpproxy/store.go # AES-GCM encrypted credential vault and master-secret rotation
+solo app/internal/sealedstore/store.go # AES-GCM encrypted credential vault and master-secret rotation
+solo app/internal/mcpproxy/store.go # MCP connection credentials and the label their sealing key is made from
 solo app/internal/mcpproxy/oauth.go # OAuth secret broker for remote MCP servers
 solo app/internal/onepassword/ # password manager credentials and vault store
 solo app/internal/server/credential_ingest.go # stores uploaded device session credentials

@@ -134,6 +134,7 @@ def test_auth_secret_breaking_migration_and_deploy_files_go_alone():
         "app/internal/config/config.go",
         "app/internal/config/mutation_staging.go",
         "src/personal_data_warehouse/config.py",
+        "app/internal/sealedstore/store.go",
         "app/internal/mcpproxy/store.go",
         "app/internal/mcpproxy/oauth.go",
         "app/internal/onepassword/service.go",
