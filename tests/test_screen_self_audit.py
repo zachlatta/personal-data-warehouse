@@ -251,7 +251,7 @@ def test_a_frame_showing_an_earlier_reply_matches_its_thread(warehouse):  # noqa
 
 def test_the_collector_records_a_run(warehouse):  # noqa: F811
     provision_every_table(warehouse)
-    PipelineHealthCollector(warehouse).run()
+    PipelineHealthCollector(warehouse).run_all()
     rows = warehouse._query_dicts("SELECT channel FROM @screen_self_audit ORDER BY channel")
     assert [row["channel"] for row in rows] == ["agent_email", "email", "phone_messages", "slack", "whatsapp"]
 

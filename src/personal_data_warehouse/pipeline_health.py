@@ -2981,6 +2981,7 @@ class PipelineHealthCollector:
         self._now = now or (lambda: datetime.now(tz=UTC))
         #: Each detector view is read once per collection, then filtered.
         self._detector_rows: dict[str, list[tuple[str, str, str]]] | None = None
+        self._without_a_page: set[tuple[str, str]] = set()
 
     # -- collection --------------------------------------------------------
 
@@ -3098,8 +3099,9 @@ class PipelineHealthCollector:
             logger.warning("screen self audit failed: %s", error)
 
     def run(self) -> tuple[list[PipelineSnapshot], list[TableSnapshot]]:
-        """Collect and persist, returning the pipeline and table snapshots."""
-        pipelines, tables, _ = self.run_all()
+        """Collect and persist the pipelines and their tables alone."""
+        pipelines, tables = self.collect()
+        self._warehouse.write_pipeline_health(pipelines, tables, collected_at=self._now())
         return pipelines, tables
 
     @contextmanager
@@ -3115,7 +3117,8 @@ class PipelineHealthCollector:
     def _relation_stats(self) -> dict[tuple[str, str], tuple[int, int]]:
         rows = self._warehouse._query(
             """
-            SELECT n.nspname, c.relname, c.reltuples, pg_total_relation_size(c.oid)
+            SELECT n.nspname, c.relname, c.reltuples, pg_total_relation_size(c.oid),
+                   c.relkind = 'r' AND pg_relation_size(c.oid) = 0
             FROM pg_class AS c
             INNER JOIN pg_namespace AS n ON n.oid = c.relnamespace
             WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p')
@@ -3125,9 +3128,10 @@ class PipelineHealthCollector:
         # 'p' is a partitioned parent (search_chunk_vectors): it exists but
         # stores nothing itself; its partitions are probed as their own rows.
         # reltuples is -1 on a table that has never been analyzed.
+        self._without_a_page = {(schema, name) for schema, name, _, _, no_page in rows if no_page}
         return {
             (schema, name): (max(0, int(tuples)), int(size or 0))
-            for schema, name, tuples, size in rows
+            for schema, name, tuples, size, _ in rows
         }
 
     def _indexed_leading_columns(self) -> set[tuple[str, str, str]]:
@@ -3290,6 +3294,10 @@ class PipelineHealthCollector:
         if coverage.written_at is None and coverage.event_at is None:
             snapshot.probe_status = PROBE_NO_TIMESTAMP
             snapshot.probe_detail = coverage.note or "table carries no timestamp column"
+            return snapshot
+
+        if key in self._without_a_page:  # it holds no row, so there is no newest one to ask for
+            snapshot.probe_status = PROBE_EMPTY
             return snapshot
 
         started = time.monotonic()

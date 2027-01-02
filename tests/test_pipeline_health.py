@@ -358,7 +358,7 @@ def test_whatsapp_session_status_colours_the_pipeline_row(warehouse):
     )
 
     def collect() -> dict:
-        PipelineHealthCollector(warehouse).run_all()
+        PipelineHealthCollector(warehouse).run()
         return warehouse._query_dicts(
             "SELECT status, last_error FROM @marts_pipeline_health WHERE pipeline = 'whatsapp'"
         )[0]
@@ -386,7 +386,7 @@ def test_a_rejected_whatsapp_client_version_reads_failing_and_never_asks_for_pai
         account="z@x.test", session_key="default", status="failed",
         error=client_outdated_message(line), updated_at=datetime.now(tz=UTC),
     )
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
     row = warehouse._query_dicts(
         "SELECT status, state_error_rows, state_attention_rows, last_error"
         " FROM @marts_pipeline_health WHERE pipeline = 'whatsapp'"
@@ -412,7 +412,7 @@ def test_a_calendar_the_sync_resynced_on_its_own_reads_attention_with_the_reason
             status=status, error=error, expanded_synced_at=now, expanded_window_start=epoch,
             expanded_window_end=epoch, resynced_at=now, updated_at=now,
         )
-        PipelineHealthCollector(warehouse).run_all()
+        PipelineHealthCollector(warehouse).run()
         return warehouse._query_dicts(
             "SELECT status, last_error FROM @marts_pipeline_health WHERE pipeline = 'google_calendar'"
         )[0]
@@ -583,6 +583,17 @@ def test_collector_writes_a_row_for_every_pipeline_and_table(warehouse):
     assert by_id["gmail_messages"]["table_schema"] == relation("gmail_messages").with_namespace(
         warehouse.schema_namespace
     ).schema
+    # A table with no rows is not asked for its newest one, so a misspelled
+    # column would first fail in production: check every name here.
+    registered = {
+        (row["table_schema"], row["table_name"], column)
+        for row in table_rows
+        for column in (TABLE_PIPELINES[row["table_id"]].written_at, TABLE_PIPELINES[row["table_id"]].event_at)
+        if column
+    }
+    assert registered <= set(
+        warehouse._query("SELECT table_schema, table_name, column_name FROM information_schema.columns")
+    )
     # The one table with no timestamp column says so instead of looking stale.
     assert by_id["search_schema_state"]["probe_status"] == PROBE_NO_TIMESTAMP
     assert PROBE_MISSING not in {row["probe_status"] for row in table_rows}
@@ -983,7 +994,7 @@ def test_priority_mix_counts_each_sources_tiers_and_flags_unclassified(warehouse
             .replace("timeline.timeline_priority", warehouse.physical_schema_name("timeline") + ".timeline_priority"),
             (event_id, source, hours_ago, priority),
         )
-    PipelineHealthCollector(warehouse).run()
+    PipelineHealthCollector(warehouse).run_all()
 
     rows = {
         (row["source"], row["priority"]): row
@@ -2129,7 +2140,7 @@ def test_event_lateness_escalates_but_a_measurement_gap_never_does(warehouse):
             """,
             (now, now - event_age),
         )
-        PipelineHealthCollector(warehouse).run_all()
+        PipelineHealthCollector(warehouse).run()
         return warehouse._query_dicts(
             "SELECT status, data_status, event_status, event_age_seconds,"
             " expected_event_interval_seconds, event_tables_probed"
@@ -3200,7 +3211,7 @@ def _pi_row(warehouse) -> dict:
 def test_a_usage_driven_source_quiet_for_100_days_with_a_fresh_heartbeat_reads_ok(warehouse):
     provision_every_table(warehouse)
     _seed_pi(warehouse, written_ago=timedelta(days=100), heartbeat_ago=timedelta(minutes=5))
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     assert _pi_row(warehouse) == {
         "status": "ok",
@@ -3213,7 +3224,7 @@ def test_a_usage_driven_source_quiet_for_100_days_with_a_fresh_heartbeat_reads_o
 def test_a_usage_driven_source_with_a_stale_heartbeat_reads_stale(warehouse):
     provision_every_table(warehouse)
     _seed_pi(warehouse, written_ago=timedelta(days=100), heartbeat_ago=timedelta(hours=5))
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     row = _pi_row(warehouse)
     assert row["run_status"] == "stale"
@@ -3265,7 +3276,7 @@ def test_a_quiet_mac_voice_memos_library_is_ok_while_its_uploader_runs_clean(
     _seed_apple_voice_memos(
         warehouse, written_ago=timedelta(days=21), heartbeat_ago=heartbeat_ago, status=heartbeat_status
     )
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     (row,) = warehouse._query_dicts(
         "SELECT status, data_status, run_status FROM @marts_pipeline_health WHERE pipeline = 'apple_voice_memos'"
@@ -3306,7 +3317,7 @@ def test_voice_memo_continuity_is_judged_by_its_run_not_by_how_often_zach_record
         error="" if heartbeat_ok else "1 eligible pair(s) unjudged for over 120 min",
         duration_seconds=4,
     )
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     (row,) = warehouse._query_dicts(
         "SELECT status, data_status, run_status, last_error FROM @marts_pipeline_health"
@@ -3366,7 +3377,7 @@ def test_search_requests_pipeline_is_judged_by_the_writer_heartbeat_not_by_traff
     _seed_search_timing_heartbeat(
         warehouse, status=status, ticked_ago=ticked_ago, error=error, dropped=dropped
     )
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     row = _search_requests_row(warehouse)
     assert row["status"] == expected_status
@@ -3388,7 +3399,7 @@ def test_a_replaced_containers_error_tick_does_not_pin_search_requests_red(wareh
         warehouse, status="error", ticked_ago=timedelta(minutes=12), error="connection reset"
     )
     _seed_search_timing_heartbeat(warehouse, status="ok", ticked_ago=timedelta(minutes=1))
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     assert warehouse._query("SELECT count(*) FROM @search_request_timing_state")[0][0] == 1
     assert _search_requests_row(warehouse)["status"] == "ok"
@@ -3654,7 +3665,7 @@ def test_screen_timelapse_reads_attention_when_an_active_phone_sends_no_frames_f
     _seed_screen_timelapse_frame(warehouse, "pichu", captured_ago=timedelta(hours=8))
     _seed_android_usage_event(warehouse, "pichu", event_ago=timedelta(minutes=20))
 
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     row = _screen_timelapse_health_row(warehouse)
     assert row["status"] == "attention"
@@ -3672,7 +3683,7 @@ def test_screen_timelapse_reads_attention_when_an_active_mac_sends_no_frames_pas
     _seed_android_usage_event(warehouse, "pichu", event_ago=timedelta(minutes=5))
     _seed_screen_timelapse_frame(warehouse, "crobat", captured_ago=timedelta(days=5))
 
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     row = _screen_timelapse_health_row(warehouse)
     assert row["status"] == "attention"
@@ -3691,7 +3702,7 @@ def test_screen_timelapse_stays_ok_for_three_day_old_retired_device_and_weekend_
     # joltik was retired 3 days ago (inside the 7d window, but in SCREEN_TIMELAPSE_RETIRED_DEVICES).
     _seed_screen_timelapse_frame(warehouse, "joltik", captured_ago=timedelta(days=3))
 
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     row = _screen_timelapse_health_row(warehouse)
     assert row["status"] == "ok"
@@ -3706,7 +3717,7 @@ def test_screen_timelapse_stays_ok_when_intermittent_kindle_is_unread_past_four_
     # kindle sent a frame 5 days ago (inside 7d lookback, past 4d silence), but is intermittent.
     _seed_screen_timelapse_frame(warehouse, "kindle", captured_ago=timedelta(days=5))
 
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
 
     row = _screen_timelapse_health_row(warehouse)
     assert row["status"] == "ok"
@@ -3723,7 +3734,7 @@ def test_location_recent_upload_does_not_hide_old_measurement(warehouse):
         measured_at=now-timedelta(days=1), received_at=now, exported_at=now,
         synced_at=now, sync_version=int(now.timestamp()*1_000_000), raw_json={},
     )])
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
     row = warehouse._query_dicts(
         "SELECT event_status, data_status FROM @marts_pipeline_health WHERE pipeline = 'android_location'"
     )[0]
@@ -3764,7 +3775,7 @@ def _seed_android_phone(
 
 
 def _android_notifications_health(warehouse) -> dict:
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
     return warehouse._query_dicts(
         "SELECT status, data_status, run_status, last_error"
         " FROM @marts_pipeline_health WHERE pipeline = 'android_notifications'"

@@ -296,7 +296,7 @@ def test_missing_login_surfaces_as_attention_like_desktop(warehouse):
     """)
     with pytest.raises(LoginRequired):
         poll(warehouse)
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
     desktop, duet = warehouse._query("""
         SELECT status,state_attention_rows,state_error_rows,expected_run_interval_seconds,last_error
         FROM @marts_pipeline_health

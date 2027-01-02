@@ -252,7 +252,7 @@ def _muse_health(warehouse, *, copied_ago: timedelta | None, error: str) -> dict
         " VALUES ('muse', 'muse', %s, 'error', %s, 1, 2, %s, 1)",
         (now, error, now),
     )
-    PipelineHealthCollector(warehouse).run_all()
+    PipelineHealthCollector(warehouse).run()
     return warehouse._query_dicts(
         "SELECT status, last_error FROM @marts_pipeline_health WHERE pipeline = 'muse'"
     )[0]
