@@ -221,6 +221,17 @@ class FakeGmailExecutor(FakeExecutor):
         return self.batch_results.pop(0)
 
 
+def _executors(**named):
+    """Every executor idle, but for the ones a test names."""
+    idle = {
+        name: FakeExecutor([])
+        for name in ("google_people", "calendar", "slack", "screen_timelapse", "resideo", "google_drive")
+    }
+    return upstream_mutation_defs.CloudMutationExecutors(
+        **{"gmail": FakeGmailExecutor([]), **idle, "on_gmail_settings_changed": lambda accounts: None, **named}
+    )
+
+
 @pytest.fixture(autouse=True)
 def _reset_sensor_table_bootstrap():
     # The sensor bootstraps the upstream-mutation tables once per process via a
@@ -408,16 +419,7 @@ def test_process_upstream_mutation_batch_completes_and_fails_claimed_rows() -> N
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=executor,
-            google_people=contact_executor,
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=executor, google_people=contact_executor),
         limit=5,
         claimed_by="worker-1",
     )
@@ -438,16 +440,7 @@ def test_process_upstream_mutation_batch_claims_before_any_observation_work() ->
 
     upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=FakeGmailExecutor([]),
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(),
         limit=5,
         claimed_by="worker-1",
     )
@@ -483,16 +476,7 @@ def test_process_upstream_mutation_batch_reclaims_stale_executing_rows_before_cl
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=FakeGmailExecutor([]),
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(),
         limit=10,
         claimed_by="worker-1",
         reclaim_after=timedelta(minutes=30),
@@ -542,16 +526,7 @@ def test_process_upstream_mutation_batch_batches_gmail_archive_rows() -> None:
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=gmail_executor,
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=gmail_executor),
         limit=100,
         claimed_by="worker-1",
     )
@@ -653,16 +628,7 @@ def test_process_upstream_mutation_batch_batches_matching_gmail_label_changes_se
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=gmail_executor,
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=gmail_executor),
         limit=100,
         claimed_by="worker-1",
     )
@@ -742,16 +708,7 @@ def test_process_upstream_mutation_batch_falls_back_when_batch_modify_has_no_mes
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=gmail_executor,
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=gmail_executor),
         limit=100,
         claimed_by="worker-1",
     )
@@ -797,16 +754,7 @@ def test_process_upstream_mutation_batch_records_retryable_batch_failure_progres
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=gmail_executor,
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=gmail_executor),
         limit=100,
         claimed_by="worker-1",
     )
@@ -842,16 +790,7 @@ def test_process_upstream_mutation_batch_routes_contact_mutations_to_contact_exe
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=gmail_executor,
-            google_people=contact_executor,
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=gmail_executor, google_people=contact_executor),
         limit=5,
         claimed_by="worker-1",
     )
@@ -875,16 +814,7 @@ def test_process_upstream_mutation_batch_routes_calendar_mutations_to_calendar_e
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=FakeExecutor([]),
-            google_people=FakeExecutor([]),
-            calendar=calendar_executor,
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=FakeExecutor([]), calendar=calendar_executor),
         limit=5,
         claimed_by="worker-1",
     )
@@ -912,16 +842,7 @@ def test_process_upstream_mutation_batch_routes_slack_mark_read_to_slack_executo
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=FakeExecutor([]),
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=slack_executor,
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=FakeExecutor([]), slack=slack_executor),
         limit=5,
         claimed_by="worker-1",
     )
@@ -975,16 +896,7 @@ def test_process_upstream_mutation_batch_routes_slack_send_to_slack_executor() -
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=FakeExecutor([]),
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=slack_executor,
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=lambda accounts: None,
-        ),
+        executors=_executors(gmail=FakeExecutor([]), slack=slack_executor),
         limit=5,
         claimed_by="worker-1",
     )
@@ -1071,16 +983,7 @@ def test_gmail_label_and_filter_changes_run_before_thread_batches_and_resync_the
 
     summary = upstream_mutation_defs.process_upstream_mutation_batch(
         warehouse=warehouse,
-        executors=upstream_mutation_defs.CloudMutationExecutors(
-            gmail=gmail_executor,
-            google_people=FakeExecutor([]),
-            calendar=FakeExecutor([]),
-            slack=FakeExecutor([]),
-            screen_timelapse=FakeExecutor([]),
-            resideo=FakeExecutor([]),
-            google_drive=FakeExecutor([]),
-            on_gmail_settings_changed=resynced.append,
-        ),
+        executors=_executors(gmail=gmail_executor, on_gmail_settings_changed=resynced.append),
         limit=100,
         claimed_by="worker-1",
     )

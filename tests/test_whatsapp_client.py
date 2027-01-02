@@ -184,6 +184,17 @@ class FakeEventRegistry:
         self.qr_callbacks.append(callback)
 
 
+def _runner(tmp_path, **options) -> WhatsAppClientRunner:
+    return WhatsAppClientRunner(**{
+        "account": "zach@example.com",
+        "session_path": tmp_path / "session.sqlite",
+        "object_store": FakeObjectStore(),
+        "upload_state": None,
+        "logger": FakeLogger(),
+        **options,
+    })
+
+
 def message_event(
     *,
     message: E.Message,
@@ -295,13 +306,7 @@ def test_client_never_subscribes_empty_marshal_neonize_events(tmp_path) -> None:
     )
 
     client = FakeClient()
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-    )
+    runner = _runner(tmp_path)
 
     runner._register_event_handlers(client)  # noqa: SLF001 - guards the subscription set.
 
@@ -341,14 +346,7 @@ def test_run_fails_loud_when_client_never_connects(tmp_path, monkeypatch) -> Non
     fake.connect = lambda *args, **kwargs: None  # returns without ConnectedEv
     monkeypatch.setattr(neonize_client, "NewClient", lambda *args, **kwargs: fake)
 
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-        flush_interval_seconds=1,
-    )
+    runner = _runner(tmp_path, flush_interval_seconds=1)
 
     with pytest.raises(RuntimeError, match="never connected"):
         runner.run()
@@ -367,12 +365,8 @@ def test_run_records_action_required_on_the_session_row_when_pairing_is_needed(t
     monkeypatch.setattr(neonize_client, "NewClient", lambda *args, **kwargs: fake)
     statuses: list[tuple[str, str]] = []
 
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
+    runner = _runner(
+        tmp_path,
         flush_interval_seconds=1,
         session_status_callback=lambda status, error: statuses.append((status, error)),
     )
@@ -426,12 +420,8 @@ def test_a_rejected_client_version_is_its_own_error_and_never_asks_for_pairing(
     fake = _rejected_version_client(monkeypatch, connect_first=connect_first)
     statuses: list[tuple[str, str]] = []
     snapshots: list[str] = []
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
+    runner = _runner(
+        tmp_path,
         flush_interval_seconds=1,
         pair_phone="15551234567",
         session_status_callback=lambda status, error: statuses.append((status, error)),
@@ -461,14 +451,7 @@ def test_no_pairing_code_is_requested_from_a_rejected_client(tmp_path) -> None:
     fake.is_logged_in = False
     fake.PairPhone = lambda *args, **kwargs: pytest.fail("asked a refused client for a pairing code")
     logger = FakeLogger()
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=logger,
-        pair_phone="15551234567",
-    )
+    runner = _runner(tmp_path, logger=logger, pair_phone="15551234567")
     runner._on_client_outdated("Client outdated (405) connect failure (client version: 2.3000.1)")
     runner._maybe_pair_phone(fake)
     assert not any("pairing failed" in message for message in logger.messages)
@@ -479,14 +462,7 @@ def test_the_version_watch_is_removed_when_the_run_ends(tmp_path, monkeypatch) -
 
     before = list(clientlogger.handlers)
     _rejected_version_client(monkeypatch)
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-        flush_interval_seconds=1,
-    )
+    runner = _runner(tmp_path, flush_interval_seconds=1)
     with pytest.raises(RuntimeError):
         runner.run()
     assert clientlogger.handlers == before
@@ -609,14 +585,7 @@ def test_the_real_dispatcher_delivers_every_subscribed_event_to_its_handler(tmp_
     )
 
     statuses: list[tuple[str, str]] = []
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-        session_status_callback=lambda status, error: statuses.append((status, error)),
-    )
+    runner = _runner(tmp_path, session_status_callback=lambda status, error: statuses.append((status, error)))
     client = NewClient(str(tmp_path / "session.sqlite"), uuid="dispatch-test")  # never connected
     runner._register_event_handlers(client)
     # The numbers goneonize sends; renumbering one would drop messages silently.
@@ -644,14 +613,7 @@ def test_the_real_dispatcher_delivers_every_subscribed_event_to_its_handler(tmp_
 
 def test_pairing_prompt_and_logout_record_action_required_and_connect_clears_it(tmp_path) -> None:
     statuses: list[tuple[str, str]] = []
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-        session_status_callback=lambda status, error: statuses.append((status, error)),
-    )
+    runner = _runner(tmp_path, session_status_callback=lambda status, error: statuses.append((status, error)))
 
     runner._on_qr(None, b"2@pairing-payload")
     assert statuses[-1][0] == "action_required"
@@ -672,14 +634,7 @@ def test_session_status_callback_failure_never_kills_the_client(tmp_path) -> Non
     def boom(status: str, error: str) -> None:
         raise RuntimeError("postgres away")
 
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-        session_status_callback=boom,
-    )
+    runner = _runner(tmp_path, session_status_callback=boom)
     runner._on_connected(None, None)  # must not raise
 
 
@@ -687,12 +642,8 @@ def test_the_connected_client_records_the_newest_message_whatsapp_delivered(tmp_
     """C11: the linked device's own newest message is what the detector compares with."""
     observed: list[object] = []
     clock = [datetime(2026, 11, 11, 12, 0, tzinfo=UTC)]
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
+    runner = _runner(
+        tmp_path,
         upstream_observation_callback=observed.append,
         observation_interval_seconds=300,
         now=lambda: clock[0],
@@ -717,14 +668,7 @@ def test_an_observation_failure_never_kills_the_client(tmp_path) -> None:
     def boom(_newest) -> None:
         raise RuntimeError("postgres away")
 
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-        upstream_observation_callback=boom,
-    )
+    runner = _runner(tmp_path, upstream_observation_callback=boom)
     runner._on_connected(None, None)
     runner._maybe_observe()  # must not raise
 
@@ -963,13 +907,7 @@ class FakeGroupsClient:
 
 
 def test_dump_groups_queues_named_chats_and_participants(tmp_path) -> None:
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-    )
+    runner = _runner(tmp_path)
     client = FakeGroupsClient([_group_info()])
 
     runner._dump_groups(client)  # noqa: SLF001 - exercises the joined-groups dump
@@ -986,13 +924,7 @@ def test_dump_groups_retries_after_failure(tmp_path) -> None:
         def get_joined_groups(self):
             raise RuntimeError("not connected yet")
 
-    runner = WhatsAppClientRunner(
-        account="zach@example.com",
-        session_path=tmp_path / "session.sqlite",
-        object_store=FakeObjectStore(),
-        upload_state=None,
-        logger=FakeLogger(),
-    )
+    runner = _runner(tmp_path)
 
     runner._dump_groups(BoomClient())  # noqa: SLF001
 

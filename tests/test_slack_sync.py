@@ -380,6 +380,20 @@ class FakeWarehouse:
         }
 
 
+def _sync_all(monkeypatch, warehouse, client, **options):
+    """One run of the whole sync for one account, with only what a test is about named."""
+    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
+    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
+    options.setdefault("sleep", lambda seconds: None)
+    return SlackSyncRunner(
+        settings=load_settings(require_postgres=False, require_gmail=False, require_slack=True),
+        warehouse=warehouse,
+        logger=NullLogger(),
+        client_factory=lambda account: client,
+        **options,
+    ).sync_all()
+
+
 def test_slack_web_api_client_uses_bounded_timeout(monkeypatch):
     captured = {}
 
@@ -598,9 +612,6 @@ def test_conversation_recency_uses_latest_or_cursor_state():
 
 
 def test_runner_full_sync_collects_workspace_conversations_messages_threads_and_files(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -638,15 +649,8 @@ def test_runner_full_sync_collects_workspace_conversations_messages_threads_and_
     )
     warehouse = FakeWarehouse()
 
-    summaries = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        # The day after: a file sent lately gets a row, old history does not.
-        now=lambda: datetime.fromtimestamp(1714060800, tz=UTC),
-        sleep=lambda seconds: None,
-    ).sync_all()
+    # The day after: a file sent lately gets a row, old history does not.
+    summaries = _sync_all(monkeypatch, warehouse, client, now=lambda: datetime.fromtimestamp(1714060800, tz=UTC))
 
     assert summaries[0].messages_written == 4
     assert warehouse.ensure_calls == 1
@@ -668,9 +672,6 @@ def test_runner_full_sync_collects_workspace_conversations_messages_threads_and_
 
 
 def test_runner_members_only_syncs_cached_private_member_candidates(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -681,19 +682,15 @@ def test_runner_members_only_syncs_cached_private_member_candidates(monkeypatch)
     warehouse = FakeWarehouse()
     warehouse.member_candidate_payloads = [{"id": "G1", "name": "private", "is_private": True, "is_member": True}]
 
-    summaries = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summaries = _sync_all(
+        monkeypatch, warehouse, client,
         sync_members_only=True,
         sync_users=True,
         sync_members=False,
         use_existing_conversations=True,
         conversation_types=("private_channel",),
         conversation_limit=50,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert summaries[0].sync_type == "members"
     assert summaries[0].conversations_seen == 1
@@ -715,9 +712,6 @@ def test_runner_members_only_syncs_cached_private_member_candidates(monkeypatch)
 
 
 def test_runner_members_only_records_errors_without_replacing_members(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -728,16 +722,12 @@ def test_runner_members_only_records_errors_without_replacing_members(monkeypatc
     warehouse = FakeWarehouse()
     warehouse.member_candidate_payloads = [{"id": "G1", "name": "private", "is_private": True, "is_member": True}]
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_members_only=True,
         use_existing_conversations=True,
         conversation_types=("private_channel",),
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert warehouse.member_replacements == []
     assert warehouse.members == []
@@ -753,9 +743,6 @@ def test_runner_members_only_marks_gone_channel_terminal(monkeypatch):
     # A coded gone failure from conversations.members is terminal: record the
     # 'gone' status so the members stage stops re-offering the channel and the
     # dashboard does not count it as failing forever.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -768,16 +755,12 @@ def test_runner_members_only_marks_gone_channel_terminal(monkeypatch):
     warehouse = FakeWarehouse()
     warehouse.member_candidate_payloads = [{"id": "G1", "name": "private", "is_private": True, "is_member": True}]
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_members_only=True,
         use_existing_conversations=True,
         conversation_types=("private_channel",),
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert warehouse.state_updates[-1]["object_type"] == "conversation_members"
     assert warehouse.state_updates[-1]["object_id"] == "G1"
@@ -786,9 +769,6 @@ def test_runner_members_only_marks_gone_channel_terminal(monkeypatch):
 
 
 def test_runner_can_refresh_conversations_without_fetching_messages(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -804,15 +784,7 @@ def test_runner_can_refresh_conversations_without_fetching_messages(monkeypatch)
     )
     warehouse = FakeWarehouse()
 
-    summaries = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        conversation_page_limit=1,
-        sync_conversations_only=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    summaries = _sync_all(monkeypatch, warehouse, client, conversation_page_limit=1, sync_conversations_only=True)
 
     assert summaries[0].sync_type == "conversation_refresh"
     assert summaries[0].conversations_seen == 1
@@ -822,9 +794,6 @@ def test_runner_can_refresh_conversations_without_fetching_messages(monkeypatch)
 
 
 def test_runner_can_refresh_conversation_info_only(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -846,15 +815,7 @@ def test_runner_can_refresh_conversation_info_only(monkeypatch):
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [{"id": "C1", "name": "hq", "is_channel": True, "is_member": True}]
 
-    summaries = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        conversation_limit=1,
-        sync_conversation_info_only=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    summaries = _sync_all(monkeypatch, warehouse, client, conversation_limit=1, sync_conversation_info_only=True)
 
     assert summaries[0].sync_type == "conversation_info"
     assert summaries[0].conversations_seen == 1
@@ -870,9 +831,6 @@ def test_runner_can_refresh_conversation_info_only(monkeypatch):
 def test_runner_conversation_info_stamps_a_conversation_slack_refused(monkeypatch):
     # A conversation whose info call fails is stamped too: unstamped it would
     # sort first on every run and spend a slot forever.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -889,15 +847,7 @@ def test_runner_conversation_info_stamps_a_conversation_slack_refused(monkeypatc
         {"id": "D2", "is_im": True, "user": "U2"},
     ]
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        conversation_limit=2,
-        sync_conversation_info_only=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(monkeypatch, warehouse, client, conversation_limit=2, sync_conversation_info_only=True)
 
     assert [row["conversation_id"] for row in warehouse.conversations] == ["D2"]
     assert [touch["conversation_ids"] for touch in warehouse.read_state_touches] == [["C1", "D2"]]
@@ -905,10 +855,7 @@ def test_runner_conversation_info_stamps_a_conversation_slack_refused(monkeypatc
 
 
 def test_runner_incremental_uses_lookback_and_skips_unchanged_threads(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
     monkeypatch.setenv("SLACK_LOOKBACK_DAYS", "2")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     state_key = ("zrl", "T1", "conversation", "C1")
     client = FakeSlackClient(
         {
@@ -934,14 +881,7 @@ def test_runner_incremental_uses_lookback_and_skips_unchanged_threads(monkeypatc
     )
     warehouse = FakeWarehouse(states={state_key: {"cursor_ts": "1713974400.000100", "updated_at": datetime(2026, 4, 23, tzinfo=UTC)}})
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        now=lambda: datetime(2026, 4, 24, 12, tzinfo=UTC),
-        sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(monkeypatch, warehouse, client, now=lambda: datetime(2026, 4, 24, 12, tzinfo=UTC))
 
     history_params = [params for method, params in client.calls if method == "conversations.history"][0]
     assert float(history_params["oldest"]) == pytest.approx(1713974400.000100 - 2 * 24 * 60 * 60)
@@ -949,9 +889,6 @@ def test_runner_incremental_uses_lookback_and_skips_unchanged_threads(monkeypatc
 
 
 def test_runner_retries_slack_rate_limits(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     sleeps = []
     client = FakeSlackClient(
         {
@@ -962,21 +899,12 @@ def test_runner_retries_slack_rate_limits(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=FakeWarehouse(),
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sleep=sleeps.append,
-    ).sync_all()
+    _sync_all(monkeypatch, FakeWarehouse(), client, sleep=sleeps.append)
 
     assert sleeps == [2]
 
 
 def test_runner_fails_when_slack_rate_limit_budget_is_exceeded(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     sleeps = []
     client = FakeSlackClient(
         {
@@ -989,22 +917,12 @@ def test_runner_fails_when_slack_rate_limit_budget_is_exceeded(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="rate limit budget exceeded"):
-        SlackSyncRunner(
-            settings=settings,
-            warehouse=FakeWarehouse(),
-            logger=NullLogger(),
-            client_factory=lambda account: client,
-            sleep=sleeps.append,
-            max_rate_limit_sleep_seconds=3,
-        ).sync_all()
+        _sync_all(monkeypatch, FakeWarehouse(), client, sleep=sleeps.append, max_rate_limit_sleep_seconds=3)
 
     assert sleeps == [2]
 
 
 def test_runner_returns_partial_when_known_error_sync_hits_rate_limit_budget(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     sleeps = []
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
@@ -1022,11 +940,8 @@ def test_runner_returns_partial_when_known_error_sync_hits_rate_limit_budget(mon
         }
     )
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summary = _sync_all(
+        monkeypatch, warehouse, client,
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
@@ -1035,7 +950,7 @@ def test_runner_returns_partial_when_known_error_sync_hits_rate_limit_budget(mon
         sync_thread_replies=False,
         sleep=sleeps.append,
         max_rate_limit_sleep_seconds=3,
-    ).sync_all()[0]
+    )[0]
 
     assert sleeps == [2]
     assert summary.conversations_seen == 2
@@ -1050,9 +965,6 @@ def test_runner_returns_partial_when_known_error_sync_hits_rate_limit_budget(mon
 
 
 def test_runner_retries_transient_slack_request_failures(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     sleeps = []
     client = FakeSlackClient(
         {
@@ -1063,13 +975,7 @@ def test_runner_retries_transient_slack_request_failures(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=FakeWarehouse(),
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sleep=sleeps.append,
-    ).sync_all()
+    _sync_all(monkeypatch, FakeWarehouse(), client, sleep=sleeps.append)
 
     assert sleeps == [5]
 
@@ -1134,9 +1040,6 @@ def test_call_recovers_from_transient_failure_before_cap(monkeypatch):
 
 
 def test_runner_can_backfill_archived_cached_conversations(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C1", "name": "active", "is_channel": True, "is_archived": False},
@@ -1152,18 +1055,14 @@ def test_runner_can_backfill_archived_cached_conversations(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
         archived_only=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert warehouse.conversation_payload_calls[0]["archived_only"] is True
     assert [params["channel"] for method, params in client.calls if method == "conversations.history"] == ["C2"]
@@ -1171,9 +1070,6 @@ def test_runner_can_backfill_archived_cached_conversations(monkeypatch):
 
 
 def test_runner_can_filter_cached_conversations_by_type(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C1", "name": "public", "is_channel": True},
@@ -1191,27 +1087,20 @@ def test_runner_can_filter_cached_conversations_by_type(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
         conversation_types=("im", "mpim"),
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert warehouse.conversation_payload_calls[0]["conversation_types"] == ("im", "mpim")
     assert [params["channel"] for method, params in client.calls if method == "conversations.history"] == ["D1", "G1"]
 
 
 def test_runner_can_load_only_conversations_with_an_unconfirmed_start(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse(
         states={("zrl", "T1", "conversation", "C_DONE"): {"history_start_confirmed_at": datetime(2026, 1, 1, tzinfo=UTC)}}
     )
@@ -1229,19 +1118,15 @@ def test_runner_can_load_only_conversations_with_an_unconfirmed_start(monkeypatc
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
         unconfirmed_start_only=True,
         conversation_limit=10,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert warehouse.conversation_payload_calls[0]["unconfirmed_start_only"] is True
     assert warehouse.conversation_payload_calls[0]["limit"] == 10
@@ -1253,9 +1138,6 @@ def test_runner_can_skip_known_conversation_errors(monkeypatch):
     # 'gone' (the archived-only coverage stages); transiently-errored ones stay
     # in the candidate set for retry. A live conversation's gone verdict is
     # overruled by discovery re-listing it, so it is retried too.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse(
         states={("zrl", "T1", "conversation", "C_ERROR"): {"status": "gone", "last_sync_type": "full"}}
     )
@@ -1273,11 +1155,8 @@ def test_runner_can_skip_known_conversation_errors(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
@@ -1285,8 +1164,7 @@ def test_runner_can_skip_known_conversation_errors(monkeypatch):
         unconfirmed_start_only=True,
         skip_known_errors=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert warehouse.conversation_payload_calls[0]["skip_known_errors"] is True
     assert [params["channel"] for method, params in client.calls if method == "conversations.history"] == ["C_OK"]
@@ -1303,9 +1181,6 @@ def test_runner_can_skip_known_conversation_errors(monkeypatch):
     ids=["no_code", "transient_code"],
 )
 def test_runner_records_conversation_errors_and_continues(monkeypatch, error):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C_DENIED", "name": "denied", "is_channel": True},
@@ -1322,17 +1197,13 @@ def test_runner_records_conversation_errors_and_continues(monkeypatch, error):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert any(
         update["object_type"] == "conversation"
@@ -1346,9 +1217,6 @@ def test_runner_records_conversation_errors_and_continues(monkeypatch, error):
 
 
 def test_runner_full_sync_marks_gone_channel_inactive(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C_GONE", "name": "gone", "is_channel": True},
@@ -1365,17 +1233,13 @@ def test_runner_full_sync_marks_gone_channel_inactive(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_users=False,
         sync_members=False,
         use_existing_conversations=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     # Gone-for-good channels record the terminal 'gone' status, not 'error':
     # nothing will ever retry them, so an error row would sit in the failing
@@ -1396,9 +1260,6 @@ def test_runner_freshness_priority_skips_and_deactivates_gone_channel(monkeypatc
     # propagate out of _sync_account_freshness_priority -> sync_all and fail the
     # entire 5-minute run, discarding the window. It must now be skipped, recorded,
     # and the dead channel marked inactive while the rest of the window syncs.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C_GONE", "name": "gone", "is_channel": True, "latest": {"ts": "1999.000000"}},
@@ -1415,11 +1276,8 @@ def test_runner_freshness_priority_skips_and_deactivates_gone_channel(monkeypatc
         }
     )
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summary = _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1427,8 +1285,7 @@ def test_runner_freshness_priority_skips_and_deactivates_gone_channel(monkeypatc
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()[0]
+    )[0]
 
     history_channels = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     assert history_channels == ["C_GONE", "C_OK"]
@@ -1446,9 +1303,6 @@ def test_runner_freshness_priority_skips_and_deactivates_gone_channel(monkeypatc
 
 
 def test_runner_freshness_priority_refreshes_conversations_and_syncs_ui_order(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
@@ -1477,19 +1331,15 @@ def test_runner_freshness_priority_refreshes_conversations_and_syncs_ui_order(mo
     )
     warehouse = FakeWarehouse()
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summary = _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
         sync_members=False,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()[0]
+    )[0]
 
     list_params = [params for method, params in client.calls if method == "conversations.list"][0]
     history_params = [params for method, params in client.calls if method == "conversations.history"]
@@ -1504,9 +1354,6 @@ def test_runner_freshness_priority_refreshes_conversations_and_syncs_ui_order(mo
 
 
 def test_runner_freshness_priority_can_use_cached_conversations_for_fast_polls(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C_PUBLIC", "name": "public", "is_channel": True, "latest": {"ts": "1995.000000"}},
@@ -1523,11 +1370,8 @@ def test_runner_freshness_priority_can_use_cached_conversations_for_fast_polls(m
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1535,8 +1379,7 @@ def test_runner_freshness_priority_can_use_cached_conversations_for_fast_polls(m
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert not any(method == "conversations.list" for method, _params in client.calls)
     assert [params["channel"] for method, params in client.calls if method == "conversations.history"] == ["D_NEW", "C_PUBLIC"]
@@ -1549,9 +1392,6 @@ def test_runner_freshness_priority_stops_gracefully_when_rate_limit_budget_is_ex
     # _sync_account_freshness_priority let SlackRateLimitBudgetExceeded propagate out
     # of sync_all (~33% of prod runs failed this way). With skip_known_errors=True it
     # now stops gracefully, persisting the history cursor so the next pass resumes.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     sleeps = []
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
@@ -1569,11 +1409,8 @@ def test_runner_freshness_priority_stops_gracefully_when_rate_limit_budget_is_ex
         }
     )
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summary = _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1584,7 +1421,7 @@ def test_runner_freshness_priority_stops_gracefully_when_rate_limit_budget_is_ex
         sync_thread_replies=False,
         sleep=sleeps.append,
         max_rate_limit_sleep_seconds=3,
-    ).sync_all()[0]
+    )[0]
 
     assert sleeps == [2]
     assert summary.sync_type == "freshness_priority"
@@ -1600,9 +1437,6 @@ def test_runner_freshness_priority_fetches_thread_replies_inline(monkeypatch):
     # so brand-new threads landed in the warehouse as a lone parent and their replies
     # fell to a heavily throttled backfill job. With inline replies enabled, a thread
     # parent that appears in the recent window is captured complete in the same pass.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C_PUBLIC", "name": "public", "is_channel": True, "latest": {"ts": "1999.000000"}},
@@ -1632,11 +1466,8 @@ def test_runner_freshness_priority_fetches_thread_replies_inline(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1644,8 +1475,7 @@ def test_runner_freshness_priority_fetches_thread_replies_inline(monkeypatch):
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     replies_calls = [params for method, params in client.calls if method == "conversations.replies"]
     assert [params["channel"] for params in replies_calls] == ["C_PUBLIC"]
@@ -1662,9 +1492,6 @@ def test_runner_freshness_priority_syncs_stuck_channel_without_latest_metadata(m
     # property edit time, not message activity), which silently skipped any
     # channel whose metadata had not changed recently. With cursor-aware filtering
     # the channel is included via its stored sync_state.cursor_ts.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         # No `latest.ts`. `updated` is before the freshness window (oldest_ts=1400).
@@ -1693,11 +1520,8 @@ def test_runner_freshness_priority_syncs_stuck_channel_without_latest_metadata(m
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1705,8 +1529,7 @@ def test_runner_freshness_priority_syncs_stuck_channel_without_latest_metadata(m
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     history_channels = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     assert history_channels == ["C_STUCK"]
@@ -1720,9 +1543,6 @@ def test_runner_freshness_priority_syncs_frozen_dm_with_stale_latest_metadata(mo
     # its cursor forever. A DM whose cached latest.ts predates the window must still be
     # synced when we hold our own cursor, and it must resume from that cursor so the gap
     # that accumulated while it was frozen is backfilled, not just the last window.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         # Stale `latest.ts` (900) is far before the freshness window (oldest_ts=1400).
@@ -1751,11 +1571,8 @@ def test_runner_freshness_priority_syncs_frozen_dm_with_stale_latest_metadata(mo
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1763,8 +1580,7 @@ def test_runner_freshness_priority_syncs_frozen_dm_with_stale_latest_metadata(mo
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     history_calls = [params for method, params in client.calls if method == "conversations.history"]
     assert [params["channel"] for params in history_calls] == ["D_FROZEN"]
@@ -1781,9 +1597,6 @@ def test_runner_freshness_priority_derives_cursor_for_cleared_dm_from_message_hi
     # conversation_limit and freezes it forever even though we have its history on disk.
     # The runner must derive a fallback cursor from the high-water mark of the messages we
     # already stored, so the DM is ranked by real progress and backfilled from that mark.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         # No `latest.ts`; a stale `updated` (900) that predates our real progress. Under
@@ -1815,11 +1628,8 @@ def test_runner_freshness_priority_derives_cursor_for_cleared_dm_from_message_hi
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1827,8 +1637,7 @@ def test_runner_freshness_priority_derives_cursor_for_cleared_dm_from_message_hi
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     history_calls = [params for method, params in client.calls if method == "conversations.history"]
     assert [params["channel"] for params in history_calls] == ["D_CLEARED"]
@@ -1838,9 +1647,6 @@ def test_runner_freshness_priority_derives_cursor_for_cleared_dm_from_message_hi
 
 
 def test_runner_freshness_priority_can_refresh_one_conversation_type(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club"}],
@@ -1858,11 +1664,8 @@ def test_runner_freshness_priority_can_refresh_one_conversation_type(monkeypatch
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=FakeWarehouse(),
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, FakeWarehouse(), client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -1870,8 +1673,7 @@ def test_runner_freshness_priority_can_refresh_one_conversation_type(monkeypatch
         freshness_priority=True,
         conversation_types=("im",),
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     list_params = [params for method, params in client.calls if method == "conversations.list"][0]
     assert list_params["types"] == "im"
@@ -1879,9 +1681,6 @@ def test_runner_freshness_priority_can_refresh_one_conversation_type(monkeypatch
 
 
 def test_runner_thread_replies_only_is_resumable(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C1", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
@@ -1911,17 +1710,13 @@ def test_runner_thread_replies_only_is_resumable(monkeypatch):
         }
     )
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summary = _sync_all(
+        monkeypatch, warehouse, client,
         sync_thread_replies_only=True,
         skip_completed_threads=True,
         thread_order="reply_count",
         thread_limit=10,
-        sleep=lambda seconds: None,
-    ).sync_all()[0]
+    )[0]
 
     assert warehouse.thread_ref_calls[0]["skip_completed"] is True
     assert warehouse.thread_ref_calls[0]["order"] == "reply_count"
@@ -1938,9 +1733,6 @@ def test_runner_loads_run_wide_state_without_threads_and_fetches_only_the_batch(
     included, so S1 is unchanged); the thread stage asks for exactly the
     threads in the bounded batch it is about to walk, and still honours them.
     """
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C1", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
@@ -1975,16 +1767,12 @@ def test_runner_loads_run_wide_state_without_threads_and_fetches_only_the_batch(
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         sync_thread_replies_only=True,
         skip_known_errors=True,
         thread_limit=2,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     assert warehouse.state_loads == ["non_thread"]
     # Only the bounded batch's threads, never C9's (outside the batch).
@@ -1994,9 +1782,6 @@ def test_runner_loads_run_wide_state_without_threads_and_fetches_only_the_batch(
 
 
 def test_runner_reprocesses_completed_thread_when_latest_reply_advances(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C1", "thread_ts": "1713974400.000100", "reply_count": 2, "latest_reply_ts": "1713974600.000100"},
@@ -2026,15 +1811,7 @@ def test_runner_reprocesses_completed_thread_when_latest_reply_advances(monkeypa
         }
     )
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_thread_replies_only=True,
-        skip_completed_threads=True,
-        sleep=lambda seconds: None,
-    ).sync_all()[0]
+    summary = _sync_all(monkeypatch, warehouse, client, sync_thread_replies_only=True, skip_completed_threads=True)[0]
 
     assert [params["channel"] for method, params in client.calls if method == "conversations.replies"] == ["C1"]
     assert summary.messages_written == 3
@@ -2044,9 +1821,6 @@ def test_runner_reprocesses_completed_thread_when_latest_reply_advances(monkeypa
 def test_runner_thread_replies_only_can_skip_known_errors(monkeypatch):
     # skip_known_errors skips threads recorded as terminally 'gone'; plain
     # 'error' rows are transient and stay retryable (see the retry test below).
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C_ERROR", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
@@ -2076,15 +1850,7 @@ def test_runner_thread_replies_only_can_skip_known_errors(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_thread_replies_only=True,
-        skip_known_errors=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(monkeypatch, warehouse, client, sync_thread_replies_only=True, skip_known_errors=True)
 
     assert warehouse.thread_ref_calls[0]["skip_known_errors"] is True
     assert [params["channel"] for method, params in client.calls if method == "conversations.replies"] == ["C_OK"]
@@ -2094,9 +1860,6 @@ def test_runner_thread_replies_only_retries_previously_errored_thread(monkeypatc
     # A thread whose last attempt recorded a transient 'error' must be offered
     # again under skip_known_errors, so it can self-heal to 'ok' instead of
     # sitting in the dashboard's failing count forever.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C_RETRY", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
@@ -2125,15 +1888,7 @@ def test_runner_thread_replies_only_retries_previously_errored_thread(monkeypatc
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_thread_replies_only=True,
-        skip_known_errors=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(monkeypatch, warehouse, client, sync_thread_replies_only=True, skip_known_errors=True)
 
     assert [params["channel"] for method, params in client.calls if method == "conversations.replies"] == ["C_RETRY"]
     assert any(
@@ -2148,9 +1903,6 @@ def test_runner_thread_replies_marks_gone_channel_inactive(monkeypatch):
     # thread in the same dead channel wasted its own API call on the same
     # guaranteed failure, one by one, forever. It must instead deactivate the
     # channel immediately, like the conversation-level sync passes already do.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C_GONE", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
@@ -2174,14 +1926,7 @@ def test_runner_thread_replies_marks_gone_channel_inactive(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_thread_replies_only=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(monkeypatch, warehouse, client, sync_thread_replies_only=True)
 
     assert warehouse.inactivated_conversations == [
         {"account": "zrl", "team_id": "T1", "conversation_id": "C_GONE"}
@@ -2199,9 +1944,6 @@ def test_runner_thread_replies_marks_gone_channel_inactive(monkeypatch):
 def test_runner_thread_replies_marks_deleted_thread_gone_without_deactivating_channel(monkeypatch):
     # thread_not_found means the parent message was deleted: terminal for that
     # one thread, but the channel itself is fine and must stay active.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C1", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
@@ -2225,14 +1967,7 @@ def test_runner_thread_replies_marks_deleted_thread_gone_without_deactivating_ch
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_thread_replies_only=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(monkeypatch, warehouse, client, sync_thread_replies_only=True)
 
     assert warehouse.inactivated_conversations == []
     assert any(
@@ -2247,9 +1982,6 @@ def test_runner_thread_replies_keeps_transient_error_retryable(monkeypatch):
     # A transient failure (5xx HTML page, internal_error, ...) records status
     # 'error' — NOT the terminal 'gone' — so later passes retry it and either
     # heal it to 'ok' or keep an honest, recent failing signal on the dashboard.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.thread_refs = [
         {"conversation_id": "C1", "thread_ts": "1713974400.000100", "reply_count": 1, "latest_reply_ts": "1713974500.000100"},
@@ -2264,14 +1996,7 @@ def test_runner_thread_replies_keeps_transient_error_retryable(monkeypatch):
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
-        sync_thread_replies_only=True,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(monkeypatch, warehouse, client, sync_thread_replies_only=True)
 
     assert warehouse.inactivated_conversations == []
     assert any(
@@ -2287,9 +2012,6 @@ def test_runner_partial_sync_tombstones_missing_top_level_but_not_replies(monkey
     # reply in the window got tombstoned. Filter is now applied at the warehouse
     # level (is_thread_reply = 0); assert the runner relies on that and only
     # tombstones top-level messages.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse(states={("zrl", "T1", "conversation", "C_STUCK"): {"cursor_ts": "1900.000000"}})
     warehouse.conversation_payloads = [
         {"id": "C_STUCK", "name": "large-channel", "is_channel": True, "latest": {"ts": "1999.000000"}},
@@ -2316,11 +2038,8 @@ def test_runner_partial_sync_tombstones_missing_top_level_but_not_replies(monkey
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(seconds=200),
         sync_users=False,
@@ -2328,8 +2047,7 @@ def test_runner_partial_sync_tombstones_missing_top_level_but_not_replies(monkey
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     tombstones = [row for row in warehouse.messages if row.get("is_deleted") == 1]
     assert [row["message_ts"] for row in tombstones] == ["1980.000000"]
@@ -2340,9 +2058,6 @@ def test_runner_partial_sync_with_empty_window_does_not_clear_cursor(monkeypatch
     # window. That must not overwrite an existing high-water cursor with "",
     # because cached public channels often lack Slack `latest.ts` metadata and
     # rely on warehouse state for prioritization/resume behavior.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse(
         states={
             ("zrl", "T1", "conversation", "C_STALE"): {
@@ -2363,11 +2078,8 @@ def test_runner_partial_sync_with_empty_window_does_not_clear_cursor(monkeypatch
         }
     )
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summary = _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(1_780_001_000, tz=UTC),
         history_window=timedelta(hours=2),
         sync_users=False,
@@ -2375,8 +2087,7 @@ def test_runner_partial_sync_with_empty_window_does_not_clear_cursor(monkeypatch
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()[0]
+    )[0]
 
     assert summary.conversations_seen == 1
     assert summary.messages_written == 0
@@ -2394,9 +2105,6 @@ def test_runner_partial_sync_persists_progress_across_pages(monkeypatch):
     # cursor advance, so the next pass re-fetched the same window and got stuck
     # in the same place. The new streaming partial sync writes rows and updates
     # the cursor per page so progress survives the abort.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [
         {"id": "C_BIG", "name": "large-channel", "is_channel": True, "latest": {"ts": "5000.000000"}},
@@ -2420,11 +2128,8 @@ def test_runner_partial_sync_persists_progress_across_pages(monkeypatch):
 
     sleeps: list[int] = []
     with pytest.raises(RuntimeError):
-        SlackSyncRunner(
-            settings=settings,
-            warehouse=warehouse,
-            logger=NullLogger(),
-            client_factory=lambda account: client,
+        _sync_all(
+            monkeypatch, warehouse, client,
             now=lambda: datetime.fromtimestamp(3500, tz=UTC),
             history_window=timedelta(seconds=2000),
             sync_users=False,
@@ -2434,7 +2139,7 @@ def test_runner_partial_sync_persists_progress_across_pages(monkeypatch):
             sync_thread_replies=False,
             sleep=sleeps.append,
             max_rate_limit_sleep_seconds=10,
-        ).sync_all()
+        )
 
     # Page 1 messages must have been persisted before the abort.
     assert any(row["message_ts"] == "3000.000000" for row in warehouse.messages)
@@ -3226,9 +2931,6 @@ def test_runner_freshness_applies_window_and_limit_per_conversation_type(monkeyp
     per-type behaviour: an im is fetched inside a 10-minute window, a public
     channel only inside a 1-minute one, and the im group is capped at one.
     """
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse(
         states={
             ("zrl", "T1", "conversation", conversation_id): {"cursor_ts": cursor, "status": "ok"}
@@ -3252,11 +2954,8 @@ def test_runner_freshness_applies_window_and_limit_per_conversation_type(monkeyp
         }
     )
 
-    summary = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    summary = _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         freshness_window_by_type={"im": timedelta(minutes=10), "public_channel": timedelta(minutes=1)},
@@ -3267,8 +2966,7 @@ def test_runner_freshness_applies_window_and_limit_per_conversation_type(monkeyp
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()[0]
+    )[0]
 
     history_calls = [params for method, params in client.calls if method == "conversations.history"]
     assert [params["channel"] for params in history_calls] == ["D_NEW", "C_LIVE"]
@@ -3292,9 +2990,6 @@ def test_blanket_freshness_rotates_types_by_last_poll_and_reaches_quiet_group_dm
     each tier by when we last polled them, across types, and stamps every poll
     so the rotation advances even when nothing new arrived.
     """
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
 
     def state(conversation_id, cursor, polled_minutes_ago):
@@ -3343,11 +3038,8 @@ def test_blanket_freshness_rotates_types_by_last_poll_and_reaches_quiet_group_dm
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: now,
         history_window=timedelta(hours=4),
         freshness_warm_window=timedelta(days=14),
@@ -3356,8 +3048,7 @@ def test_blanket_freshness_rotates_types_by_last_poll_and_reaches_quiet_group_dm
         use_existing_conversations=True,
         freshness_priority=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     history = [params for method, params in client.calls if method == "conversations.history"]
     # Conversations active inside the window go first (never polled, then the
@@ -3382,9 +3073,6 @@ def test_blanket_freshness_polls_each_conversation_when_it_is_due(monkeypatch):
     land. Each conversation is now due again after an interval set by how
     recently it was active, the most overdue go first, and one not yet due is
     skipped -- which is what leaves budget for the quiet ones."""
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     day = 86_400
 
@@ -3421,13 +3109,17 @@ def test_blanket_freshness_polls_each_conversation_when_it_is_due(monkeypatch):
             "conversations.history": [empty, empty, empty],
         }
     )
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=14),
-        sync_users=False, sync_members=False, use_existing_conversations=True,
-        freshness_priority=True, sync_thread_replies=False, sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
+        history_window=timedelta(hours=4),
+        freshness_warm_window=timedelta(days=14),
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        sync_thread_replies=False,
+    )
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     # Most overdue first: the cold DM (due 60 minutes ago), the cool group DM
@@ -3445,9 +3137,6 @@ def test_freshness_polls_every_due_dm_before_any_public_channel(monkeypatch):
     hot and due, go before any public channel; the public sweep covers what a
     pass does not reach.
     """
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     t = 1_790_000_000
 
@@ -3480,17 +3169,21 @@ def test_freshness_polls_every_due_dm_before_any_public_channel(monkeypatch):
             "conversations.history": [empty, empty, empty, empty],
         }
     )
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=14),
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
+        history_window=timedelta(hours=4),
+        freshness_warm_window=timedelta(days=14),
         freshness_window_by_type={
             "im": timedelta(hours=4), "mpim": timedelta(hours=4),
             "private_channel": timedelta(hours=3), "public_channel": timedelta(hours=2),
         },
-        sync_users=False, sync_members=False, use_existing_conversations=True,
-        freshness_priority=True, sync_thread_replies=False, sleep=lambda seconds: None,
-    ).sync_all()
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        sync_thread_replies=False,
+    )
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     assert polled == ["D_HOT", "C_PRIVATE_HOT", "D_WARM_DUE", "C_PUBLIC_HOT"]
@@ -3512,9 +3205,6 @@ def test_freshness_polls_due_dms_and_group_dms_before_any_channel(monkeypatch):
     A member public channel active in the last two hours is no longer polled
     every pass ahead of due DMs: it is due on every pass, in the channel lane.
     """
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     t = 1_790_000_000
     day = 86_400
@@ -3557,17 +3247,21 @@ def test_freshness_polls_due_dms_and_group_dms_before_any_channel(monkeypatch):
             "conversations.history": [empty] * 6,
         }
     )
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=14),
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
+        history_window=timedelta(hours=4),
+        freshness_warm_window=timedelta(days=14),
         freshness_window_by_type={
             "im": timedelta(hours=4), "mpim": timedelta(hours=4),
             "private_channel": timedelta(hours=3), "public_channel": timedelta(hours=2),
         },
-        sync_users=False, sync_members=False, use_existing_conversations=True,
-        freshness_priority=True, sync_thread_replies=False, sleep=lambda seconds: None,
-    ).sync_all()
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        sync_thread_replies=False,
+    )
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     assert polled == [
@@ -3605,9 +3299,6 @@ def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every
     after its last poll is polled at once, ahead of everything; the rest are due
     every twenty hours. One never polled is due at once.
     """
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     t = 1_790_000_000
     day = 86_400
@@ -3651,14 +3342,18 @@ def test_freshness_polls_a_never_written_dm_on_first_contact_and_otherwise_every
             "conversations.history": [empty] * 4,
         }
     )
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=14),
-        sync_users=False, sync_members=False, use_existing_conversations=True,
-        freshness_priority=True, discover_new_direct_conversations=True,
-        sync_thread_replies=False, sleep=lambda seconds: None,
-    ).sync_all()
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
+        history_window=timedelta(hours=4),
+        freshness_warm_window=timedelta(days=14),
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        discover_new_direct_conversations=True,
+        sync_thread_replies=False,
+    )
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     assert polled == ["D_NEVER_POLLED", "D_FIRST_CONTACT", "G_EMPTY_DUE"]
@@ -3671,9 +3366,6 @@ def test_freshness_polls_channels_on_their_own_slower_intervals(monkeypatch):
     minutes, quieter warm member public channels stay on thirty minutes, and
     member public channels are never polled every pass. A hot private channel
     still is."""
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     t = 1_790_000_000
 
@@ -3712,17 +3404,21 @@ def test_freshness_polls_channels_on_their_own_slower_intervals(monkeypatch):
             "conversations.history": [empty] * 4,
         }
     )
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=30),
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
+        history_window=timedelta(hours=4),
+        freshness_warm_window=timedelta(days=30),
         freshness_window_by_type={
             "im": timedelta(hours=4), "mpim": timedelta(hours=4),
             "private_channel": timedelta(hours=3), "public_channel": timedelta(hours=2),
         },
-        sync_users=False, sync_members=False, use_existing_conversations=True,
-        freshness_priority=True, sync_thread_replies=False, sleep=lambda seconds: None,
-    ).sync_all()
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        sync_thread_replies=False,
+    )
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     # The hot private channel every pass; the warm private channel and active
@@ -3792,9 +3488,6 @@ def test_freshness_schedules_member_public_channels_with_dms_not_behind_the_publ
     how overdue they are, outside the public cap; only non-member public
     channels go last, capped.
     """
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     t = 1_790_000_000
     day = 86_400
@@ -3831,18 +3524,22 @@ def test_freshness_schedules_member_public_channels_with_dms_not_behind_the_publ
             "conversations.history": [empty, empty, empty],
         }
     )
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), freshness_warm_window=timedelta(days=14),
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
+        history_window=timedelta(hours=4),
+        freshness_warm_window=timedelta(days=14),
         freshness_window_by_type={
             "im": timedelta(hours=4), "mpim": timedelta(hours=4),
             "private_channel": timedelta(hours=3), "public_channel": timedelta(hours=2),
         },
         freshness_limit_by_type={"public_channel": 1},
-        sync_users=False, sync_members=False, use_existing_conversations=True,
-        freshness_priority=True, sync_thread_replies=False, sleep=lambda seconds: None,
-    ).sync_all()
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        sync_thread_replies=False,
+    )
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     # His channel is polled even though the cap of one takes only the busiest
@@ -3873,9 +3570,6 @@ def test_freshness_due_intervals_fit_the_oauth_token_and_can_be_tightened(monkey
 def test_freshness_keeps_20_day_quiet_dms_in_the_ten_minute_warm_tier(monkeypatch):
     """A DM quiet for 20 days stays in the 30-day warm tier (10m poll) instead
     of dropping into the 4h cool tier."""
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     t = 1_790_000_000
     day = 86_400
@@ -3910,14 +3604,17 @@ def test_freshness_keeps_20_day_quiet_dms_in_the_ten_minute_warm_tier(monkeypatc
             "conversations.history": [empty] * 2,
         }
     )
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
         history_window=timedelta(hours=4),
         freshness_warm_window=timedelta(days=30),
-        sync_users=False, sync_members=False, use_existing_conversations=True,
-        freshness_priority=True, sync_thread_replies=False, sleep=lambda seconds: None,
-    ).sync_all()
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        sync_thread_replies=False,
+    )
 
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     assert polled == ["D_45D_DUE", "D_20D_DUE"]
@@ -3999,9 +3696,6 @@ def test_a_poll_only_freshness_pass_lists_direct_conversations_to_find_new_ones(
     # 2026-09-30 waited ~8 hours to land. A poll-only pass therefore lists every DM, group
     # DM and private channel itself -- about eight calls at 1,000 a page -- and streams
     # any id we have never cached, in full, in the same pass.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     warehouse = FakeWarehouse(
         states={("zrl", "T1", "conversation", "D_KNOWN"): {
             "cursor_ts": "1500.000000", "status": "ok", "updated_at": datetime.fromtimestamp(1900, tz=UTC),
@@ -4033,11 +3727,8 @@ def test_a_poll_only_freshness_pass_lists_direct_conversations_to_find_new_ones(
         }
     )
 
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, warehouse, client,
         now=lambda: datetime.fromtimestamp(2000, tz=UTC),
         history_window=timedelta(minutes=10),
         sync_users=False,
@@ -4047,8 +3738,7 @@ def test_a_poll_only_freshness_pass_lists_direct_conversations_to_find_new_ones(
         conversation_types=("im", "mpim", "private_channel"),
         discover_new_direct_conversations=True,
         sync_thread_replies=False,
-        sleep=lambda seconds: None,
-    ).sync_all()
+    )
 
     list_calls = [params for method, params in client.calls if method == "conversations.list"]
     assert list_calls and list_calls[0]["types"] == "im,mpim,private_channel"
@@ -4066,9 +3756,6 @@ def test_a_freshness_pass_stops_polling_at_its_time_budget(monkeypatch):
     OAuth token's rate limit, so a backlog of thousands would make one run poll
     for twenty minutes while hot DMs waited behind it. A pass stops at its time
     budget instead and the next one resumes from the most overdue."""
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     now = datetime.fromtimestamp(1_790_000_000, tz=UTC)
     warehouse = FakeWarehouse()
     warehouse.conversation_payloads = [{"id": f"D{i}", "user": "U1", "is_im": True} for i in range(5)]
@@ -4081,14 +3768,18 @@ def test_a_freshness_pass_stops_polling_at_its_time_budget(monkeypatch):
         }
     )
     ticks = iter(range(0, 1000, 100))  # every read of the clock is 100 seconds later
-    SlackSyncRunner(
-        settings=settings, warehouse=warehouse, logger=NullLogger(),
-        client_factory=lambda account: client, now=lambda: now,
-        history_window=timedelta(hours=4), sync_users=False, sync_members=False,
-        use_existing_conversations=True, freshness_priority=True, sync_thread_replies=False,
-        sleep=lambda seconds: None,
-        freshness_pass_budget=timedelta(seconds=240), monotonic=lambda: float(next(ticks)),
-    ).sync_all()
+    _sync_all(
+        monkeypatch, warehouse, client,
+        now=lambda: now,
+        history_window=timedelta(hours=4),
+        sync_users=False,
+        sync_members=False,
+        use_existing_conversations=True,
+        freshness_priority=True,
+        sync_thread_replies=False,
+        freshness_pass_budget=timedelta(seconds=240),
+        monotonic=lambda: float(next(ticks)),
+    )
     polled = [params["channel"] for method, params in client.calls if method == "conversations.history"]
     assert len(polled) == 2, polled
 
@@ -4194,9 +3885,6 @@ def test_user_sync_stops_gracefully_on_rate_limit_budget_and_resumes_from_cursor
     # A daily user sync run hitting rate limits used to crash on the short
     # sleep budget. Rate-limit exhaustion must stop cleanly at the last
     # committed cursor so the next run resumes instead of failing the job.
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     identity = {
         "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
         "team.info": [{"ok": True, "team": {"id": "T1", "name": "Hack Club", "domain": "hackclub"}}],
@@ -4211,12 +3899,8 @@ def test_user_sync_stops_gracefully_on_rate_limit_budget_and_resumes_from_cursor
         }
     )
     warehouse = FakeWarehouse()
-    summaries = SlackSyncRunner(
-        settings=settings,
-        warehouse=warehouse,
-        logger=NullLogger(),
-        client_factory=lambda account: first,
-        sleep=lambda seconds: None,
+    summaries = _sync_all(
+        monkeypatch, warehouse, first,
         sync_users=True,
         sync_members=False,
         use_existing_conversations=True,
@@ -4224,7 +3908,7 @@ def test_user_sync_stops_gracefully_on_rate_limit_budget_and_resumes_from_cursor
         sync_thread_replies=False,
         user_sync_budget=timedelta(hours=3),
         max_rate_limit_sleep_seconds=10,
-    ).sync_all()
+    )
 
     assert [s.users_written for s in summaries] == [1]
     cursors = [u for u in warehouse.state_updates if u["object_type"] == "user_list"]
@@ -4238,12 +3922,8 @@ def test_user_sync_stops_gracefully_on_rate_limit_budget_and_resumes_from_cursor
         }
     )
     resumed = FakeWarehouse(states={("zrl", "T1", "user_list", "users"): cursors[-1]})
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=resumed,
-        logger=NullLogger(),
-        client_factory=lambda account: second,
-        sleep=lambda seconds: None,
+    _sync_all(
+        monkeypatch, resumed, second,
         sync_users=True,
         sync_members=False,
         use_existing_conversations=True,
@@ -4251,16 +3931,13 @@ def test_user_sync_stops_gracefully_on_rate_limit_budget_and_resumes_from_cursor
         sync_thread_replies=False,
         user_sync_budget=timedelta(hours=3),
         max_rate_limit_sleep_seconds=1800,
-    ).sync_all()
+    )
     assert [params.get("cursor") for method, params in second.calls if method == "users.list"] == ["c1"]
     assert [row["user_id"] for row in resumed.users] == ["U2"]
     assert len([u for u in resumed.state_updates if u["object_type"] == "user_list_pass"]) == 1
 
 
 def test_user_sync_paces_fast_pages_without_delaying_slow_pages(monkeypatch):
-    monkeypatch.setenv("SLACK_ACCOUNTS", "zrl")
-    monkeypatch.setenv("SLACK_ZRL_TOKEN", "xoxp-test-token")
-    settings = load_settings(require_postgres=False, require_gmail=False, require_slack=True)
     client = FakeSlackClient(
         {
             "auth.test": [{"ok": True, "team_id": "T1", "team": "Hack Club", "user_id": "U1"}],
@@ -4276,11 +3953,8 @@ def test_user_sync_paces_fast_pages_without_delaying_slow_pages(monkeypatch):
     # page2 slow -> now_mono=17.0 (14s > 3s, sleeps 0s), page3_start=17.0
     ticks = iter([0.0, 0.5, 3.0, 17.0, 17.0])
     sleeps: list[float] = []
-    SlackSyncRunner(
-        settings=settings,
-        warehouse=FakeWarehouse(),
-        logger=NullLogger(),
-        client_factory=lambda account: client,
+    _sync_all(
+        monkeypatch, FakeWarehouse(), client,
         sleep=sleeps.append,
         sync_users=True,
         sync_members=False,
@@ -4290,5 +3964,5 @@ def test_user_sync_paces_fast_pages_without_delaying_slow_pages(monkeypatch):
         user_sync_budget=timedelta(hours=3),
         user_page_interval_seconds=3.0,
         monotonic=lambda: next(ticks, 100.0),
-    ).sync_all()
+    )
     assert sleeps == [2.5]
