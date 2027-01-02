@@ -506,6 +506,10 @@ def test_android_wrapper_timeout_stops_process_tree_and_waits_for_pdw_exit(tmp_p
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # A shell cannot trap a signal that was ignored when it started. In a run
+        # started in the background SIGINT is ignored, and Dagster copies that to
+        # SIGTERM in every worker that runs a job in-process.
+        preexec_fn=lambda: signal.signal(signal.SIGTERM, signal.SIG_DFL),
     )
     try:
         # Long enough for a busy host, and half the fake children's 60 s: a
